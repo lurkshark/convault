@@ -26,6 +26,15 @@ At implementation commit `91ba4d9`, all 24 nextest evals passed with zero skippe
 
 Fireweed recorded fail-first evals, independent audits and passing implementation runs for all three changes. The first implementation was restored from its saved attempt after a setup commit fixed the Cargo boundary hook for registry dependencies and the macOS scratch interpreter. [Round trip](changes/archive/0001-roundtrip-monty-callback.md) · [Dispatch limits](changes/archive/0002-bound-monty-dispatch.md) · [Interruption](changes/archive/0003-interrupt-monty-session.md)
 
+### Review follow-up
+
+- CV-002 now caps raw version stdout at 256 bytes, discards version stderr, and terminates a rejected probe. Before the fix, a one-megabyte version banner was copied into the CLI diagnostic. The regression verifies prompt rejection with a bounded diagnostic, including when stdout stays open. [Worker startup](changes/archive/0004-bound-worker-version-response.md)
+- CV-005 keeps caller interruption and deadlines active through bound input construction and final JSON conversion. Real-worker evals cover a zero deadline and interruption after the final worker reply arrives. [Invocation deadline](changes/archive/0005-honor-invocation-through-conversion.md)
+
+With both fixes applied at `52d7415`, all 32 evals passed with zero skipped on the worker recorded below. The CLI printed `"roundtrip-ok"`. Full Fireweed CI passed with the follow-up change in the queue. `cargo fmt --all --check` and `cargo clippy --all-targets --offline --locked -- -D warnings` also passed.
+
+The remaining review change supplies host operations per invocation and replaces direct use of Monty's unstable graph representation. Fireweed reported P07 because five applied changes are awaiting approval on the shared base. [Queued change](changes/0006-bind-fixture-operations.md)
+
 ### Tested host and worker
 
 | Component | Observed on 2026-12-05 |
@@ -40,7 +49,7 @@ Fireweed recorded fail-first evals, independent audits and passing implementatio
 
 ### Reproduce the gate
 
-Run from the workspace root with an absolute path to the matching worker. The commands below use the tested installation.
+Run from the workspace root with an absolute path to the matching worker. On a fresh Cargo cache, run `cargo fetch --locked` once before using the offline commands. The commands below use the tested installation.
 
 ```sh
 export MONTY_BINARY=/Users/joel/.local/bin/monty
