@@ -1,6 +1,6 @@
 ---
 module: views
-phase: audit
+phase: impl
 run: 20261205T082622-b2cbd97f4aa12d24cf16f041
 ---
 
@@ -38,7 +38,11 @@ Task, goal and Assessment briefs MUST identify omitted content and included refe
 - `cargo test --offline --workspace --tests --no-run` compiled all workspace test targets.
 - `packages/views/src/internal/markdown.rs` is the disposable Markdown delegate for both read entry points. Brief assembly and budgeting are implementation-writable in `packages/views/src/internal.rs`, and `packages/views/src/internal/brief_delivery.rs` holds the disposable invocation delivery delegate.
 - The views evals check the virtual OS entry point directly. Monty callback integration is assigned to `execute-saved-procedures`.
+## Audit
+
+No findings; checked VW-004, VW-005
 ## Provenance
 
 - evals 2026-12-05T08:33:02.213847Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=18 failing=10 passing=8
+- audit 2026-12-05T08:33:24.41974Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
