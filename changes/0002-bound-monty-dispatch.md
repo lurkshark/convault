@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: audit
+phase: impl
 run: 20261205T192854-982842098890cf5a89e97170
 ---
 
@@ -37,7 +37,11 @@ Output counts all UTF-8 print bytes across the invocation, including line ending
 - `fireweed verify bound-monty-dispatch` passed the fail-first gate using Rust 1.98.0, nextest 0.9.150, and Monty 1.7.0. Of 21 evals, 9 passed and 12 failed. CV-003 had four failures for missing categories. CV-004 had eight failures for missing preflight checks, unenforced host budgets, or missing computation-limit classification.
 - All six CV-001 and CV-002 evals passed. The new evals also confirmed that an unchecked invalid callback leaves the record absent in the same invocation and that a program at the proposed host limits returns its ordinary JSON result.
 - The disposable `packages/context-vault/src/internal/limits.rs` stub exposes the baseline through the retained API. The implementation phase can replace it and update the preflight, dispatch, and conversion paths in `packages/context-vault/src/internal.rs`.
+## Audit
+
+No findings; checked CV-003, CV-004
 ## Provenance
 
 - evals 2026-12-05T19:33:42.585695Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=21 failing=12 passing=9
+- audit 2026-12-05T19:33:59.427302Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
