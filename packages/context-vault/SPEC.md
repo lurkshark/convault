@@ -23,6 +23,9 @@ A mistyped fixture_add_observation(17) MUST produce a typing failure before any 
 ### CV-004
 The host MUST produce a bounded failure for excessive source, bound input bytes, result size or nesting, printed output, fixture call count and guest computation. A program within the limits can still complete and return its ordinary result.
 
+### CV-005
+Invocations MUST start with fresh globals. Interrupting an executing worker MUST return an interruption outcome with its observed exit confirmation. After confirmed cleanup the next session MUST be able to complete a typed callback and have no access to the interrupted session's globals.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -32,3 +35,5 @@ The host MUST produce a bounded failure for excessive source, bound input bytes,
 - bound-monty-dispatch: Output counts all UTF-8 print bytes across the invocation, including line endings. The fixture call limit counts callback attempts and excludes module and stub imports.
 
 - bound-monty-dispatch: `FixtureError::kind` exposes typed categories for worker selection, typing, callback validation, unknown callbacks, denied host access, budget failures, and other execution failures. An uncaught host callback type error has a distinct category from a guest-raised `TypeError`.
+
+- interrupt-monty-session: `run_fixture_interruptible` starts a caller-supplied timeout when it acquires the checkout and accepts a future that resolves to request interruption. `FixtureErrorKind::Interrupted` distinguishes a caller request from a deadline and carries the observed exit confirmation.

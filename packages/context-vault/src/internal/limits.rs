@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, error::Error, fmt, path::Path};
+use std::{collections::BTreeMap, error::Error, fmt, future::pending, path::Path};
 
 use monty_pool::PoolError;
 use monty_types::{
@@ -22,7 +22,7 @@ pub(super) async fn run_fixture(
     type_check: bool,
     limits: FixtureLimits,
 ) -> Result<Value, FixtureError> {
-    internal::run_fixture(worker, source, args, type_check, limits).await
+    internal::run_fixture(worker, source, args, type_check, limits, None, pending()).await
 }
 
 pub(super) fn check_input(

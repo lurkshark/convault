@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    future::{pending, ready},
+    future::{Future, pending, ready},
     io,
     path::Path,
     time::Duration,
@@ -15,10 +15,14 @@ use monty_types::{
     MontyUuid, NamedValues, ResourceLimits,
 };
 use serde_json::Value;
-use tokio::{process::Command, sync::Notify, time::timeout};
+use tokio::{
+    process::Command,
+    sync::Notify,
+    time::{sleep, timeout},
+};
 
 use crate::{
-    FixtureError, FixtureErrorKind, FixtureLimit, FixtureLimits,
+    FixtureError, FixtureErrorKind, FixtureInterruption, FixtureLimit, FixtureLimits,
     limits::{ExecutionError, categorized_error, charge, check_input, limit_error, result_to_json},
 };
 
@@ -29,6 +33,7 @@ const READ_RECORD: &str = "fixture.read_record";
 const RECORD_ID: &str = "obs_fixture";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const INVOCATION_TIMEOUT: Duration = Duration::from_secs(10);
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 const FIXTURE_MEMORY: usize = 32 * 1024 * 1024;
 
 pub(super) async fn run_fixture(
@@ -37,6 +42,8 @@ pub(super) async fn run_fixture(
     args: &BTreeMap<String, String>,
     type_check: bool,
     limits: FixtureLimits,
+    invocation_timeout: Option<Duration>,
+    interrupt: impl Future<Output = ()> + Send,
 ) -> Result<Value, FixtureError> {
     let worker_error = |source| FixtureError::Worker {
         path: worker.to_owned(),
@@ -46,6 +53,8 @@ pub(super) async fn run_fixture(
     check_input(source, args, limits).map_err(FixtureError::Execution)?;
 
     let mut config = PoolConfig::subprocess(worker);
+    // Each invocation owns its pool and needs only the worker it checks out.
+    config.min_processes = 0;
     config.max_processes = 1;
     config.request_timeout = Some(REQUEST_TIMEOUT);
     config.checkout_timeout = Some(REQUEST_TIMEOUT);
@@ -70,12 +79,19 @@ pub(super) async fn run_fixture(
         ..ReplConfig::default()
     };
     let result = match pool.checkout(&repl).await {
-        Ok(checkout) => execute(checkout, source, args, limits)
-            .await
-            .map_err(FixtureError::Execution),
+        Ok(checkout) => execute(
+            checkout,
+            source,
+            args,
+            limits,
+            invocation_timeout,
+            interrupt,
+        )
+        .await
+        .map_err(FixtureError::Execution),
         Err(error) => Err(worker_error(io::Error::other(error))),
     };
-    pool.close().await;
+    let _ = timeout(CLEANUP_TIMEOUT, pool.close()).await;
     result
 }
 
@@ -116,7 +132,10 @@ async fn execute(
     source: &str,
     args: &BTreeMap<String, String>,
     limits: FixtureLimits,
+    invocation_timeout: Option<Duration>,
+    interrupt: impl Future<Output = ()> + Send,
 ) -> Result<Value, ExecutionError> {
+    let deadline = sleep(invocation_timeout.unwrap_or(INVOCATION_TIMEOUT));
     let mut inputs = NamedValues::new();
     inputs.push(
         "args",
@@ -142,24 +161,53 @@ async fn execute(
     };
     let result = tokio::select! {
         biased;
+        () = interrupt => {
+            return Err(interrupt_checkout(checkout, FixtureInterruption::Requested).await);
+        }
+        () = deadline => {
+            if invocation_timeout.is_some() {
+                return Err(interrupt_checkout(checkout, FixtureInterruption::Deadline).await);
+            }
+            Err(limit_error(FixtureLimit::GuestExecution))
+        }
         () = print_exceeded.notified() => Err(limit_error(FixtureLimit::PrintBytes)),
-        result = timeout(
-            INVOCATION_TIMEOUT,
-            drive(&mut checkout, source, inputs, limits.max_fixture_calls, &mut on_print),
-        ) => result.unwrap_or_else(|_| Err(limit_error(FixtureLimit::GuestExecution))),
+        result = drive(&mut checkout, source, inputs, limits.max_fixture_calls, &mut on_print) => result,
     }
     .and_then(|value| result_to_json(value.as_ref(), limits));
 
     match result {
         Ok(value) => {
-            checkout.finish().await?;
+            timeout(CLEANUP_TIMEOUT, checkout.finish())
+                .await
+                .map_err(|_| limit_error(FixtureLimit::GuestExecution))??;
             Ok(value)
         }
         Err(error) => {
-            let _ = timeout(REQUEST_TIMEOUT, checkout.terminate()).await;
+            discard_checkout(checkout).await;
             Err(error)
         }
     }
+}
+
+async fn interrupt_checkout(checkout: Checkout, reason: FixtureInterruption) -> ExecutionError {
+    let worker_exit_confirmed = discard_checkout(checkout).await;
+    let message = match reason {
+        FixtureInterruption::Requested => "fixture invocation interrupted by caller",
+        FixtureInterruption::Deadline => "fixture invocation deadline elapsed",
+    };
+    categorized_error(
+        FixtureErrorKind::Interrupted {
+            reason,
+            worker_exit_confirmed,
+        },
+        message,
+    )
+}
+
+async fn discard_checkout(checkout: Checkout) -> bool {
+    timeout(CLEANUP_TIMEOUT, checkout.terminate())
+        .await
+        .is_ok_and(|status| status.is_some())
 }
 
 async fn drive(
