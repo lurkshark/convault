@@ -74,9 +74,7 @@ pub(crate) fn apply(
         &std::time::SystemTime::now,
         |database| authorize_replay(database, session.mode, batch, plan),
         |write| {
-            if plan.destination != store::identity(write.database)? {
-                return Err(reject(DestinationMismatch));
-            }
+            check_destination(write.database, plan)?;
             if plan.batch_hash != hash {
                 return Err(reject(BatchChanged));
             }
@@ -123,6 +121,7 @@ fn authorize_replay(
     batch: &ImportBatch,
     plan: &ImportPlan,
 ) -> Result<(), VaultError> {
+    check_destination(database, plan)?;
     if mode == Mode::Policy {
         return Ok(());
     }
@@ -170,6 +169,13 @@ fn authorize_replay(
     } else {
         Err(VaultError::ImportRejected { conflicts })
     }
+}
+
+fn check_destination(database: &Connection, plan: &ImportPlan) -> Result<(), VaultError> {
+    if plan.destination != store::identity(database)? {
+        return Err(reject(ImportConflictCode::DestinationMismatch));
+    }
+    Ok(())
 }
 
 fn reject(code: ImportConflictCode) -> VaultError {

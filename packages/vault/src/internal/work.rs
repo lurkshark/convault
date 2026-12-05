@@ -436,11 +436,7 @@ pub(crate) fn apply_set_task_state(
                 field: "revoke_claim",
             });
         }
-        TaskState::Claimed => {
-            let live = work_store::live_attempt(write.database, &task.id)?
-                .ok_or_else(|| claim_replaced(&task.id))?;
-            close_attempt(write, live.attempt, AttemptOutcome::Revoked)?;
-        }
+        TaskState::Claimed => revoke_claim(write, &task.id)?,
         TaskState::Ready | TaskState::Blocked => {}
     }
     task.state = match args.state {
@@ -449,6 +445,40 @@ pub(crate) fn apply_set_task_state(
         OpenTaskState::Cancelled => TaskState::Cancelled,
     };
     save_task_transition(write, task, &args.reason)
+}
+
+pub(super) fn block_restored_claims(write: &Write<'_, '_>) -> Result<(), VaultError> {
+    let claimed = {
+        let mut statement = write
+            .database
+            .prepare(
+                "SELECT h.item_id FROM record_heads h
+                 JOIN record_versions v USING (item_id, revision)
+                 WHERE h.kind = 'task' AND json_extract(v.record_json, '$.state') = 'claimed'
+                 ORDER BY h.item_id",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(storage_error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
+    };
+    for task_id in claimed {
+        let Record::Task(mut task) = record_store::read(write.database, &task_id, None)? else {
+            return Err(invalid_stored_kind());
+        };
+        validate_date("updated_at", Some(&task.updated_at))?;
+        revoke_claim(write, &task.id)?;
+        task.state = TaskState::Blocked;
+        save_task_transition(write, task, "Restored work requires reconciliation")?;
+    }
+    Ok(())
+}
+
+fn revoke_claim(write: &Write<'_, '_>, task_id: &str) -> Result<(), VaultError> {
+    let live = work_store::live_attempt(write.database, task_id)?
+        .ok_or_else(|| claim_replaced(task_id))?;
+    close_attempt(write, live.attempt, AttemptOutcome::Revoked)
 }
 
 fn owned_claim(

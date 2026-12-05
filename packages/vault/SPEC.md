@@ -109,6 +109,12 @@ Planning MUST report creates, updates, unchanged entries and blocking conflicts.
 ### VLT-030
 Same-origin imports MUST compare base revisions and accept only authorized authored edits. Preserve immutable observations, protected metadata, workflow state, epoch and unrelated claims. Preserve safe unknown extensions across export. Failures leave records, authority, receipts and feed intact.
 
+### VLT-031
+Backing up an open WAL vault and restoring the snapshot MUST preserve committed content, history, attempts and vault ID. Restore into a fresh destination with a new change epoch, invalid checkpoints and revoked, blocked claims. An old import plan is invalid in the restored epoch even when its earlier receipt exists. The source stays usable with its original ownership. A failed backup or restore leaves no usable partial destination.
+
+### VLT-032
+Opening or initializing an older supported database MUST preserve an independently readable pre-migration backup before transactional schema changes. Preserve data and identity, complete the upgrade once, support fresh and current vaults, and reject unknown newer versions without mutation.
+
 ## Decisions
 
 - bind-local-vault: Vault IDs and change-log epochs are distinct Rust types with opaque string views
@@ -184,3 +190,7 @@ revision while preserving its authored content freshness.
 - exchange-vault-snapshots: A current record's envelope revision serves as the base revision for same-origin edits. Import plans bind the supplied batch to the destination vault and epoch and report blocking conflicts with a code and subject.
 
 - exchange-vault-snapshots: Foreign policy records and policy-mode procedures are staged unless a policy session explicitly adopts them. Successful apply uses one actor-scoped request receipt.
+
+- recover-vault-database: `Vault::backup` takes a destination file path. `Vault::restore` takes a snapshot file and a destination directory that must not already exist, and returns the opened vault.
+
+- recover-vault-database: Store the schema version in SQLite's `user_version` pragma and report an unknown version with `VaultError::UnsupportedSchemaVersion`. Publish the pre-migration backup as `vault.pre-migration.sqlite3` beside `vault.sqlite3`.
