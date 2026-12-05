@@ -34,5 +34,6 @@ Each provider change records fail-first results and passing implementation verif
 
 - `cargo test --offline --locked --workspace` passed all 60 cases. To repeat just the three process scenarios, run `cargo test --offline -p app --test sentry_work`.
 - `cargo fmt --all -- --check` and `fireweed ci origin/main..HEAD` passed. Fireweed reported one advisory on the length of the vault spec’s Decisions section (326 words against a 300-word guideline).
+- The runtime and app Sentry evals read fixtures from the active package working directory. Both passed using the same Cargo target directory that reproduced the missing-fixture failure after a Fireweed scratch checkout was removed.
 - Verified on macOS arm64 with Rust 1.98.0, Monty client and worker 1.7.0, Fireweed 0.3.1 and cargo-nextest 0.9.150. A query through the locked bundled rusqlite library returned SQLite 3.54.1. The vault uses WAL, foreign keys on each connection and a three-second busy timeout.
 - The roadmap selects a Rust host. A real Rust import and callback probe established the client/worker pairing and the need for Rust 1.98. The runtime resolves the worker executable before launching it. The Fireweed hooks support registry dependencies and the system Python used in a clean macOS scratch checkout.
