@@ -44,6 +44,24 @@ pub enum GoalDecision {
     Abandoned,
 }
 
+/// States a planner can switch between before evaluating a goal.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenGoalState {
+    Active,
+    Paused,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetGoalState {
+    pub goal_id: String,
+    pub expected_revision: u64,
+    pub state: OpenGoalState,
+    pub reason: String,
+    pub request_id: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FinishGoal {
@@ -104,6 +122,11 @@ pub struct CompleteResult {
 }
 
 impl VaultSession<'_> {
+    /// Pauses or resumes planning work under a nonterminal goal.
+    pub fn set_goal_state(&self, args: SetGoalState) -> Result<EditResult<Goal>, VaultError> {
+        crate::goal_state::set_goal_state(self, args)
+    }
+
     /// Previews the next eligible task without acquiring it.
     pub fn peek_next_task(&self, args: PeekNextTask) -> Result<Option<Task>, VaultError> {
         self.peek_next_task_with_clock(args, &std::time::SystemTime::now)

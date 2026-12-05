@@ -831,6 +831,81 @@ fn test_vlt_013_completion_commits_evidence_and_closes_only_the_claim() {
 }
 
 #[test]
+fn test_vlt_012_paused_goal_excludes_its_ready_task_until_resumed() {
+    use vault::{OpenGoalState, SetGoalState};
+
+    let root = TestDirectory::new();
+    let vault = Vault::initialize(&root.0).unwrap();
+    let planner = vault.session(PLANNER, Mode::Work);
+    let worker = vault.session(WORKER, Mode::Work);
+    let reader = vault.session(OTHER, Mode::Read);
+    let goal = planner.ensure_goal(goal("checkout")).unwrap().item;
+    let ready = planner
+        .ensure_task(task(&goal.id, "trace", 10))
+        .unwrap()
+        .item;
+    let pause = SetGoalState {
+        goal_id: goal.id.clone(),
+        expected_revision: goal.revision,
+        state: OpenGoalState::Paused,
+        reason: "Wait for the upstream trace.".into(),
+        request_id: "pause-checkout".into(),
+    };
+    assert!(matches!(
+        reader.set_goal_state(pause.clone()),
+        Err(VaultError::CapabilityDenied {
+            operation: "set_goal_state"
+        })
+    ));
+    let paused = planner.set_goal_state(pause.clone()).unwrap();
+    assert_eq!(paused.item.state, GoalState::Paused);
+    assert_eq!(
+        planner.set_goal_state(pause.clone()).unwrap().item,
+        paused.item
+    );
+    assert_eq!(read(&reader, &ready.id, None), Record::Task(ready.clone()));
+    assert!(
+        reader
+            .peek_next_task(PeekNextTask::default())
+            .unwrap()
+            .is_none()
+    );
+    assert!(worker.claim_next_task(claim("paused")).unwrap().is_none());
+    assert!(reader.list_task_attempts(&ready.id).unwrap().is_empty());
+
+    let mut resume = SetGoalState {
+        state: OpenGoalState::Active,
+        reason: "Trace is available.".into(),
+        request_id: "resume-checkout".into(),
+        ..pause
+    };
+    assert!(matches!(planner.set_goal_state(resume.clone()),
+        Err(VaultError::RevisionConflict { current_revision, .. }) if current_revision == paused.item.revision));
+    resume.expected_revision = paused.item.revision;
+    assert_eq!(
+        planner.set_goal_state(resume).unwrap().item.state,
+        GoalState::Active
+    );
+    assert_eq!(
+        reader
+            .peek_next_task(PeekNextTask::default())
+            .unwrap()
+            .unwrap()
+            .id,
+        ready.id
+    );
+    assert_eq!(
+        worker
+            .claim_next_task(claim("resumed"))
+            .unwrap()
+            .unwrap()
+            .task
+            .id,
+        ready.id
+    );
+}
+
+#[test]
 fn test_vlt_013_expiry_and_replacement_do_not_let_an_old_worker_complete() {
     let root = TestDirectory::new();
     let seconds = Arc::new(AtomicU64::new(1_800_000_000));

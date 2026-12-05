@@ -6,6 +6,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+#[path = "internal/goal_state.rs"]
+mod goal_state;
 mod internal;
 #[path = "internal/observation.rs"]
 mod observation;
