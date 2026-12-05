@@ -9,6 +9,8 @@ use vault::{CommitReceipt, VaultSession};
 #[path = "internal/execution_report.rs"]
 mod execution_report;
 mod internal;
+#[path = "internal/invocation.rs"]
+mod invocation;
 
 /// Subprocess pool for executing fresh Python sessions.
 pub struct Runtime {
@@ -47,6 +49,70 @@ impl Runtime {
     ) -> ExecutionReport {
         execution_report::execute(self, session, source, args, limits)
     }
+
+    /// Executes source and reports metadata for it and any procedures it invokes.
+    pub fn execute_with_metadata(
+        &mut self,
+        session: &VaultSession<'_>,
+        source: &str,
+        args: Map<String, Value>,
+        limits: Limits,
+    ) -> InvocationReport {
+        invocation::execute(self, session, source, args, limits)
+    }
+
+    /// Runs the current revision of an alias against the selected session.
+    /// An expected revision guards against running a changed definition.
+    pub fn run(
+        &mut self,
+        session: &VaultSession<'_>,
+        alias: &str,
+        args: Map<String, Value>,
+        expected_revision: Option<u64>,
+        limits: Limits,
+    ) -> InvocationReport {
+        invocation::run(self, session, alias, args, expected_revision, limits)
+    }
+
+    /// Returns the guest module stub and the declaration of injected globals.
+    pub fn guest_stubs() -> GuestStubs {
+        invocation::guest_stubs()
+    }
+}
+
+/// Outcome and accounting from the same invocation, including on failure.
+#[derive(Debug)]
+pub struct InvocationReport {
+    pub execution: ExecutionReport,
+    pub metadata: InvocationMetadata,
+}
+
+#[derive(Debug)]
+pub struct InvocationMetadata {
+    pub invocation_id: String,
+    /// Resolved procedure definitions in invocation order.
+    pub procedures: Vec<ResolvedProcedure>,
+    /// Dispatched guest host operations, including virtual OS reads.
+    pub host_calls: usize,
+    /// UTF-8 bytes of delivered text and compact JSON bytes of delivered structured reads.
+    pub returned_bytes: usize,
+    /// Compact JSON size of the final value, or zero on failure.
+    pub result_bytes: usize,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct ResolvedProcedure {
+    pub alias: String,
+    pub revision: u64,
+    pub source_hash: String,
+}
+
+#[derive(Debug)]
+pub struct GuestStubs {
+    /// The contents of `context.pyi`.
+    pub context: String,
+    /// Python type declarations for injected globals in guest source.
+    pub prelude: String,
 }
 
 /// Whether the invocation recovered or committed any mutations.

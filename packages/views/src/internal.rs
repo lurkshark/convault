@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value, json};
 use vault::{
@@ -49,6 +49,22 @@ pub(super) fn get_task_context(
         .chain(attempts.iter().flat_map(|attempt| &attempt.links));
     let evidence = linked_records(session, links.clone(), "evidenced_by")?;
     let assessments = linked_records(session, links, "informed_by")?;
+    let mut dependencies = Vec::new();
+    for task_id in &task.payload.depends_on {
+        let Record::Task(predecessor) = read_record(session, task_id, None)? else {
+            return Err(wrong_kind());
+        };
+        let execution = session.read_task_execution(ReadItem {
+            item_id: predecessor.id.clone(),
+            revision: Some(predecessor.revision),
+        })?;
+        dependencies.push(json!({
+            "item_id": predecessor.id,
+            "revision": predecessor.revision,
+            "state": predecessor.state,
+            "result": execution.result,
+        }));
+    }
 
     fit_brief(
         json!({
@@ -59,6 +75,7 @@ pub(super) fn get_task_context(
             "evidence": evidence,
             "assessments": assessments,
             "attempts": attempts,
+            "dependencies": dependencies,
         }),
         task_id,
         max_bytes,
@@ -207,19 +224,18 @@ fn linked_records<'a>(
 }
 
 fn fit_brief(mut brief: Value, item_id: &str, max_bytes: usize) -> Result<Value, ViewError> {
-    if brief.to_string().len() <= max_bytes {
+    let mut seen = HashSet::new();
+    brief["included"] = record_projections(&brief)
+        .filter(|(id, revision, _)| seen.insert((*id, *revision)))
+        .map(|(id, revision, _)| json!({ "item_id": id, "revision": revision }))
+        .collect::<Value>();
+    brief["omitted"] = json!([]);
+    if set_encoded_bytes(&mut brief) <= max_bytes {
         return Ok(brief);
     }
 
-    if let Some(tasks) = brief.get_mut("tasks").and_then(Value::as_array_mut) {
-        for task in tasks {
-            omit_evidence_bodies(task);
-        }
-    } else {
-        omit_evidence_bodies(&mut brief);
-    }
-
-    let minimum_required_bytes = brief.to_string().len();
+    omit_observation_bodies(&mut brief);
+    let minimum_required_bytes = set_encoded_bytes(&mut brief);
     if minimum_required_bytes > max_bytes {
         return Err(ViewError::BudgetExceeded {
             item_id: item_id.into(),
@@ -230,10 +246,100 @@ fn fit_brief(mut brief: Value, item_id: &str, max_bytes: usize) -> Result<Value,
     Ok(brief)
 }
 
-fn omit_evidence_bodies(section: &mut Value) {
-    if let Some(evidence) = section.get_mut("evidence").and_then(Value::as_array_mut) {
-        for observation in evidence.iter_mut().filter_map(Value::as_object_mut) {
-            observation.remove("body");
+fn set_encoded_bytes(brief: &mut Value) -> usize {
+    brief["encoded_bytes"] = json!(0);
+    let bytes_without_digits = brief.to_string().len() - 1;
+    // The reported size can add another digit to its own encoding.
+    let mut bytes = bytes_without_digits + 1;
+    loop {
+        let size = bytes_without_digits + bytes.ilog10() as usize + 1;
+        if size == bytes {
+            brief["encoded_bytes"] = json!(size);
+            return size;
+        }
+        bytes = size;
+    }
+}
+
+fn array(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+pub(super) fn record_projections(brief: &Value) -> impl Iterator<Item = (&str, u64, &Value)> {
+    [&brief["goal"], &brief["assessment"]]
+        .into_iter()
+        .chain(array(&brief["basis"]).map(|entry| &entry["record"]))
+        .chain(
+            std::iter::once(brief)
+                .chain(array(&brief["tasks"]))
+                .flat_map(|section| {
+                    std::iter::once(&section["task"]).chain(
+                        [
+                            "concerns",
+                            "guardrails",
+                            "evidence",
+                            "assessments",
+                            "dependencies",
+                        ]
+                        .into_iter()
+                        .flat_map(|field| array(&section[field])),
+                    )
+                }),
+        )
+        .filter_map(|record| {
+            let id = record["id"]
+                .as_str()
+                .or_else(|| record["item_id"].as_str())?;
+            Some((id, record["revision"].as_u64()?, record))
+        })
+}
+
+fn omit_observation_bodies(brief: &mut Value) {
+    let mut savings_by_revision = BTreeMap::new();
+    for (id, revision, record) in record_projections(brief) {
+        if record["kind"] == "observation"
+            && let Some(body) = record.get("body")
+        {
+            *savings_by_revision.entry((id, revision)).or_insert(0) +=
+                r#",\"body\":"#.len() + body.to_string().len();
         }
     }
+
+    let mut omitted = Vec::new();
+    for ((id, revision), savings) in savings_by_revision {
+        // One reference accounts for every occurrence of the same omitted field.
+        let entry = json!({ "item_id": id, "revision": revision, "field": "body" });
+        if savings > entry.to_string().len() + usize::from(!omitted.is_empty()) {
+            omitted.push(entry);
+        }
+    }
+
+    let revisions: HashSet<_> = omitted
+        .iter()
+        .map(|entry| (entry["item_id"].as_str(), entry["revision"].as_u64()))
+        .collect();
+    let remove_body = |record: &mut Value| {
+        if revisions.contains(&(record["id"].as_str(), record["revision"].as_u64()))
+            && let Some(record) = record.as_object_mut()
+        {
+            record.remove("body");
+        }
+    };
+
+    if let Some(tasks) = brief.get_mut("tasks").and_then(Value::as_array_mut) {
+        for task in tasks {
+            if let Some(evidence) = task["evidence"].as_array_mut() {
+                evidence.iter_mut().for_each(remove_body);
+            }
+        }
+    }
+    if let Some(evidence) = brief.get_mut("evidence").and_then(Value::as_array_mut) {
+        evidence.iter_mut().for_each(remove_body);
+    }
+    if let Some(basis) = brief.get_mut("basis").and_then(Value::as_array_mut) {
+        for entry in basis {
+            remove_body(&mut entry["record"]);
+        }
+    }
+    brief["omitted"] = Value::Array(omitted);
 }

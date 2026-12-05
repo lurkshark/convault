@@ -1,7 +1,9 @@
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Rows, Transaction, params};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Change, ItemSummary, ListItems, Observation, Record, RecordKind, VaultError};
+use crate::{
+    Change, ItemSummary, ListItems, Observation, Record, RecordKind, SearchText, VaultError,
+};
 
 use super::{requests::Write, storage_error, time::compare_utc};
 
@@ -73,6 +75,36 @@ pub(crate) fn read_observation(
     revision: Option<u64>,
 ) -> Result<Observation, VaultError> {
     read_version(database, item_id, revision, Some(RecordKind::Observation))
+}
+
+pub(crate) fn require_content_revision(
+    database: &Connection,
+    item_id: &str,
+    content_revision: u64,
+) -> Result<i64, VaultError> {
+    let selected = i64::try_from(content_revision).unwrap_or(-1);
+    let exists = database
+        .query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM record_versions
+                WHERE item_id = h.item_id AND json_extract(record_json, '$.content_revision') = ?2
+             )
+             FROM record_heads h WHERE h.item_id = ?1",
+            params![item_id, selected],
+            |row| row.get::<_, bool>(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    match exists {
+        Some(true) => Ok(selected),
+        Some(false) => Err(VaultError::MissingRevision {
+            item_id: item_id.into(),
+            revision: content_revision,
+        }),
+        None => Err(VaultError::MissingItem {
+            item_id: item_id.into(),
+        }),
+    }
 }
 
 fn read_version<T: DeserializeOwned>(
@@ -155,7 +187,7 @@ pub(crate) fn summaries(
              ORDER BY h.item_id LIMIT ?6",
         )
         .map_err(storage_error)?;
-    let mut rows = statement
+    let rows = statement
         .query(params![
             after,
             args.kind.map(kind_name),
@@ -165,6 +197,40 @@ pub(crate) fn summaries(
             (args.limit + 1) as i64,
         ])
         .map_err(storage_error)?;
+    read_summaries(rows)
+}
+
+pub(crate) fn search_summaries(
+    database: &Connection,
+    args: &SearchText,
+    after: &str,
+    phrase: &str,
+) -> Result<Vec<ItemSummary>, VaultError> {
+    let mut statement = database
+        .prepare(
+            "SELECT v.record_json
+             FROM record_search
+             JOIN record_versions v ON v.sequence = record_search.rowid
+             JOIN record_heads h ON (h.item_id, h.revision) = (v.item_id, v.revision)
+             WHERE record_search MATCH ?1
+               AND h.item_id > ?2 AND (?3 IS NULL OR h.kind = ?3)
+               AND (?4 IS NULL OR json_extract(v.record_json, '$.payload.goal_id') = ?4)
+             ORDER BY h.item_id LIMIT ?5",
+        )
+        .map_err(storage_error)?;
+    let rows = statement
+        .query(params![
+            phrase,
+            after,
+            args.kind.map(kind_name),
+            args.goal_id,
+            (args.limit + 1) as i64,
+        ])
+        .map_err(storage_error)?;
+    read_summaries(rows)
+}
+
+fn read_summaries(mut rows: Rows<'_>) -> Result<Vec<ItemSummary>, VaultError> {
     let mut summaries = Vec::new();
     while let Some(row) = rows.next().map_err(storage_error)? {
         let json: String = row.get(0).map_err(storage_error)?;

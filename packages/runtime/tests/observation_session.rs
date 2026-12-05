@@ -419,7 +419,7 @@ fn test_run_002_denies_unsupplied_host_operations() {
     std::fs::write(&host_file, "outside the guest").expect("write host file");
     let mut runtime = Runtime::new().expect("open Monty 1.7.0 pool");
     for source in [
-        "import context\nprint('before failure')\ncontext.save_procedure",
+        "import context\nprint('before failure')\ncontext.execute_sql('SELECT 1')",
         "from pathlib import Path\nprint('before failure')\nPath(args['path']).read_text()",
     ] {
         let error = run(&mut runtime, &session, source, json!({"path": host_file}))

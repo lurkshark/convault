@@ -169,6 +169,8 @@ pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
     create_record_schema(&transaction)?;
     work_store::create_schema(&transaction)?;
     create_continuation_schema(&transaction)?;
+    create_evidence_schema(&transaction)?;
+    create_procedure_schema(&transaction)?;
     transaction.commit().map_err(storage_error)?;
     Ok(Vault {
         id,
@@ -215,15 +217,27 @@ pub(super) fn open_with_lock_wait(
     let has_continuation = database
         .table_exists(Some("main"), "consumer_checkpoints")
         .map_err(storage_error)?;
-    if !has_records || !has_work || !has_continuation {
+    let has_evidence = database
+        .table_exists(Some("main"), "record_search")
+        .map_err(storage_error)?;
+    let has_procedures = database
+        .table_exists(Some("main"), "procedure_heads")
+        .map_err(storage_error)?;
+    if !has_records || !has_work || !has_continuation || !has_evidence || !has_procedures {
         let transaction = database
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
         if !has_records {
             create_record_schema(&transaction)?;
         }
-        work_store::create_schema(&transaction)?;
-        create_continuation_schema(&transaction)?;
+        if !has_records || !has_work || !has_continuation {
+            work_store::create_schema(&transaction)?;
+            create_continuation_schema(&transaction)?;
+        }
+        create_evidence_schema(&transaction)?;
+        if !has_procedures {
+            create_procedure_schema(&transaction)?;
+        }
         transaction.commit().map_err(storage_error)?;
     }
 
@@ -330,6 +344,96 @@ fn create_continuation_schema(database: &Connection) -> Result<(), VaultError> {
             SELECT item_id, revision, json_extract(details_json, '$') FROM work_revisions
             WHERE json_type(details_json) = 'text'
             ON CONFLICT (item_id, revision) DO NOTHING;",
+        )
+        .map_err(storage_error)
+}
+
+fn create_procedure_schema(database: &Connection) -> Result<(), VaultError> {
+    database
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS procedure_revisions (
+                alias TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK (revision > 0),
+                summary_json TEXT NOT NULL,
+                code TEXT NOT NULL,
+                PRIMARY KEY (alias, revision)
+            );
+            CREATE TABLE IF NOT EXISTS procedure_heads (
+                alias TEXT PRIMARY KEY NOT NULL,
+                revision INTEGER NOT NULL,
+                FOREIGN KEY (alias, revision) REFERENCES procedure_revisions (alias, revision)
+            );",
+        )
+        .map_err(storage_error)
+}
+
+fn create_evidence_schema(database: &Connection) -> Result<(), VaultError> {
+    // Recheck under the writer lock because another handle may have migrated the vault.
+    if database
+        .table_exists(Some("main"), "record_search")
+        .map_err(storage_error)?
+    {
+        return Ok(());
+    }
+    database
+        .execute_batch(
+            "CREATE TABLE materialization_events (
+                sequence INTEGER PRIMARY KEY,
+                actor TEXT NOT NULL,
+                invocation_id TEXT NOT NULL,
+                returned_at TEXT NOT NULL,
+                content_json TEXT NOT NULL
+            );
+            CREATE INDEX materializations_by_invocation
+                ON materialization_events (actor, invocation_id, sequence);
+            CREATE TABLE check_reports (
+                sequence INTEGER PRIMARY KEY,
+                item_id TEXT NOT NULL REFERENCES record_heads (item_id),
+                content_revision INTEGER NOT NULL,
+                report_json TEXT NOT NULL
+            );
+            CREATE INDEX checks_by_content_revision
+                ON check_reports (item_id, content_revision, sequence);
+
+            CREATE VIEW record_search_text AS
+            SELECT sequence, item_id, revision,
+                   json_extract(record_json, '$.title') AS title,
+                   json_extract(record_json, '$.summary') AS summary,
+                   json_extract(record_json, '$.body') AS body,
+                   (SELECT group_concat(value, char(10)) FROM json_each(record_json, '$.tags')) AS tags,
+                   (SELECT group_concat(atom, char(10)) FROM json_tree(record_json, '$.payload')
+                    WHERE type = 'text' AND (
+                        (path = '$.payload' AND key IN (
+                            'action', 'expected_result', 'conclusion', 'instruction',
+                            'outcome', 'rationale', 'scope', 'uncertainty', 'basis_note'
+                        ))
+                        OR path = '$.payload.acceptance_criteria'
+                        OR fullkey = '$.payload.triage.rationale'
+                        OR fullkey GLOB '$.payload.scope.*'
+                    )) AS payload_text
+            FROM record_versions;
+
+            CREATE VIRTUAL TABLE record_search USING fts5(
+                title, summary, body, tags, payload_text, content='', contentless_delete=1
+            );
+            INSERT INTO record_search (rowid, title, summary, body, tags, payload_text)
+            SELECT text.sequence, text.title, text.summary, text.body, text.tags, text.payload_text
+            FROM record_heads h JOIN record_search_text text USING (item_id, revision);
+
+            CREATE TRIGGER record_search_insert AFTER INSERT ON record_heads BEGIN
+                INSERT INTO record_search (rowid, title, summary, body, tags, payload_text)
+                SELECT sequence, title, summary, body, tags, payload_text FROM record_search_text
+                WHERE item_id = new.item_id AND revision = new.revision;
+            END;
+            CREATE TRIGGER record_search_update AFTER UPDATE OF revision ON record_heads BEGIN
+                DELETE FROM record_search WHERE rowid = (
+                    SELECT sequence FROM record_versions
+                    WHERE item_id = old.item_id AND revision = old.revision
+                );
+                INSERT INTO record_search (rowid, title, summary, body, tags, payload_text)
+                SELECT sequence, title, summary, body, tags, payload_text FROM record_search_text
+                WHERE item_id = new.item_id AND revision = new.revision;
+            END;",
         )
         .map_err(storage_error)
 }

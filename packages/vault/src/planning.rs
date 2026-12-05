@@ -150,6 +150,87 @@ impl Default for ListItems {
     }
 }
 
+/// A full-text search over current records in the selected vault.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchText {
+    pub query: String,
+    pub kind: Option<RecordKind>,
+    pub goal_id: Option<String>,
+    pub cursor: Option<String>,
+    #[serde(default = "default_page_limit")]
+    pub limit: usize,
+}
+
+/// Inclusive, one-based line numbers in the returned text view.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct LineRange {
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+/// Host metadata for content delivered to a caller.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Materialization {
+    pub item_id: String,
+    pub revision: u64,
+    pub operation: String,
+    pub bytes: usize,
+    pub line_range: Option<LineRange>,
+}
+
+/// A delivery attributed to the session's actor and the host's invocation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MaterializationEvent {
+    pub actor: String,
+    pub invocation_id: String,
+    pub returned_at: String,
+    pub content: Materialization,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MaterializationReport {
+    pub events: Vec<MaterializationEvent>,
+    /// Number of distinct (item ID, semantic revision) pairs delivered.
+    pub distinct_revisions: usize,
+}
+
+/// Caller-supplied v0.2 arguments for reporting a recheck.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordCheck {
+    pub item_id: String,
+    pub expected_content_revision: u64,
+    pub outcome: CheckOutcome,
+    pub method: String,
+    pub scope: String,
+    pub evidence_ids: Vec<String>,
+    pub note: String,
+    pub request_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckOutcome {
+    Confirmed,
+    Contradicted,
+    Inconclusive,
+}
+
+/// An attributed report about one authored content revision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CheckReport {
+    pub item_id: String,
+    pub content_revision: u64,
+    pub outcome: CheckOutcome,
+    pub method: String,
+    pub scope: String,
+    pub evidence_ids: Vec<String>,
+    pub note: String,
+    pub actor: String,
+    pub reported_at: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Changes {
@@ -283,6 +364,44 @@ impl VaultSession<'_> {
 
     pub fn list_items(&self, args: ListItems) -> Result<ItemPage, VaultError> {
         planner::list_items(self, args)
+    }
+
+    /// Returns a bounded page of summaries and a continuation for the same search.
+    pub fn search_text(&self, args: SearchText) -> Result<ItemPage, VaultError> {
+        crate::evidence::search_text(self, args)
+    }
+
+    /// Registers returned content using the host's invocation ID and the session actor.
+    pub fn register_materialization(
+        &self,
+        invocation_id: &str,
+        content: Materialization,
+    ) -> Result<(), VaultError> {
+        crate::evidence::register_materialization(self, invocation_id, content)
+    }
+
+    /// Recovers deliveries and their distinct revision count for this actor and invocation.
+    pub fn materializations(
+        &self,
+        invocation_id: &str,
+    ) -> Result<MaterializationReport, VaultError> {
+        crate::evidence::materializations(self, invocation_id)
+    }
+
+    /// Stores an explicit check, or replays its original result for the same request.
+    pub fn record_check(&self, args: RecordCheck) -> Result<CheckReport, VaultError> {
+        crate::evidence::record_check(self, args)
+    }
+
+    /// Recovers reports attributed to the exact content revision in the selected vault.
+    ///
+    /// A missing revision is reported in content revision units.
+    pub fn list_check_reports(
+        &self,
+        item_id: &str,
+        content_revision: u64,
+    ) -> Result<Vec<CheckReport>, VaultError> {
+        crate::evidence::list_check_reports(self, item_id, content_revision)
     }
 
     /// Reads the semantic changes committed in this vault.
@@ -437,7 +556,7 @@ impl VaultSession<'_> {
     /// Executes a v0.2 batch envelope with one outer request ID.
     ///
     /// Supported commands are add_observation, set_observation_state, ensure_goal,
-    /// ensure_task, record_triage, update_item, link_items, set_task_state,
+    /// ensure_task, record_triage, record_check, update_item, link_items, set_task_state,
     /// set_goal_state, finish_goal, complete_task, checkpoint_consumer,
     /// create_assessment and set_assessment_state. Each command has an operation,
     /// arguments and optional alias. References use `{"$ref": "alias.field"}`

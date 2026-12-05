@@ -32,6 +32,12 @@ Every exec envelope MUST include commit_status (none, committed, partial) and co
 ### APP-006
 Across CLI processes a discarded completion reply MUST replay its original result and changed arguments conflict. Run the supplied completion batch with a stale token, observe unchanged evidence, feed, owner and missing receipt, then complete it successfully. Page filtered changes through identical commit timestamps and an empty matching page while new events arrive. An interrupted planner resumes from its explicitly acknowledged cursor while reads leave the feed quiet. Preserve the explicit evaluation with the external episode still open.
 
+### APP-007
+Independent CLI processes MUST run a saved read procedure twice with validated args and fresh globals, discover and describe it, and expose resolved revision and hash. Verify read ceilings and lower-privilege callers, including direct, batch and virtual-write denial, traversal and cross-vault isolation. Exercise the supplied guest examples through production services.
+
+### APP-008
+On the same support task corpus, structured queries and bounded Markdown reads MUST answer the same historical evidence question. Compare evidence IDs, returned bytes and host calls from the two real runs. Acquire the task with builtin.worker.next, verify its no-post guardrail and save a support-response draft citing the evidence. Prove a post-claim brief failure is recoverable in a fresh process.
+
 ## Decisions
 
 - execute-local-program: An execution against an uninitialized directory reports `VAULT_NOT_INITIALIZED` in its JSON envelope, with a generated invocation ID and `vault_id` set to null.
@@ -43,3 +49,7 @@ Across CLI processes a discarded completion reply MUST replay its original resul
 - execute-local-program: The guest receives an empty `args` object by default. An args file must contain a JSON object and is bounded by the runtime's default memory budget. Python source is capped at 256 KiB.
 
 - recover-cli-execution: Report replay identity on each receipt using the boolean replayed field. The caller can inspect that field after losing an earlier response while the historical result stays identical.
+
+- compare-retrieval-paths: `run ALIAS` accepts its JSON object through `--args-file FILE` and its current-revision guard through `--expected-revision REVISION`.
+
+- compare-retrieval-paths: CLI invocation envelopes expose the runtime's resolved procedures and counters under `metadata.procedures`, `metadata.host_calls`, `metadata.returned_bytes`, and `metadata.result_bytes`. The runtime invocation ID occupies the existing top-level `invocation_id` field.

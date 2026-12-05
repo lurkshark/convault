@@ -1,3 +1,7 @@
+#[path = "work_context/bounded_briefs.rs"]
+mod bounded_briefs;
+#[path = "work_context/markdown.rs"]
+mod markdown;
 mod support;
 
 use std::time::{Duration, UNIX_EPOCH};
@@ -16,9 +20,13 @@ use views::{ViewError, get_assessment_context, get_goal_context, get_task_contex
 const MAX_BYTES: usize = 24_000;
 
 fn capture(work: &VaultSession<'_>, name: &str) -> Observation {
+    capture_text(work, name, format!("Synthetic trace from {name}."))
+}
+
+fn capture_text(work: &VaultSession<'_>, name: &str, body: String) -> Observation {
     work.add_observation(AddObservation {
         title: format!("{name} trace"),
-        body: format!("Synthetic trace from {name}."),
+        body,
         source: SourceRef {
             service: "test-runner".into(),
             namespace: "checkout".into(),

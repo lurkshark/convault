@@ -8,81 +8,176 @@ use serde_json::{Map, Value, json};
 use vault::{AddObservation, ListDeferredTriggers, ReadItem, SourceRef, VaultError, VaultSession};
 use views::ViewError;
 
-use super::{failure, limit_error, values};
+use super::{builtins, failure, limit_error, procedures, signatures, values};
 use crate::ExecutionError;
 use crate::execution_report::CommitLog;
 
-type Operation = fn(&VaultSession<'_>, &CallArgs, usize, &CommitLog) -> Result<Value, CallError>;
+type Handler = fn(&VaultSession<'_>, &CallArgs, usize, &Host<'_>) -> Result<Value, CallError>;
+
+enum Operation {
+    Read(Handler),
+    Text(Handler),
+    Write(Handler),
+    RunProcedure,
+}
+
+pub(super) struct Host<'a> {
+    pub id: &'a str,
+    pub commits: &'a CommitLog,
+}
+
+impl Host<'_> {
+    fn views<'a, 'vault>(
+        &'a self,
+        session: &'a VaultSession<'vault>,
+    ) -> views::InvocationView<'a, 'vault> {
+        views::InvocationView::new(session, self.id)
+    }
+}
 
 // Use the retained vault request types for field validation and defaults.
 macro_rules! vault_operation {
     (write $method:ident($input_type:ident), $positional:literal, [$($name:literal),* $(,)?]) => {
-        (stringify!($method), |session, args, budget, commits| {
+        (stringify!($method), Operation::Write(|session, args, budget, host| {
             let input = bind_json(args, [$($name),*], $positional, budget)?;
             let input: vault::$input_type = serde_json::from_value(input).map_err(|error| error.to_string())?;
-            commits.before_mutation(stringify!($method), &input.request_id)?;
+            host.commits.before_mutation(stringify!($method), &input.request_id)?;
             Ok(serde_json::to_value(session.$method(input)?)?)
-        })
+        }))
     };
     ($method:ident, $positional:literal, [$($name:literal),* $(,)?]) => {
-        (stringify!($method), |session, args, budget, _| {
+        (stringify!($method), Operation::Read(|session, args, budget, _| {
             let input = bind_json(args, [$($name),*], $positional, budget)?;
             let input = serde_json::from_value(input).map_err(|error| error.to_string())?;
             Ok(serde_json::to_value(session.$method(input)?)?)
-        })
+        }))
     };
 }
 
 const OPERATIONS: &[(&str, Operation)] = &[
-    ("add_observation", |session, args, _, commits| {
-        let input = add_observation(args)?;
-        commits.before_mutation("add_observation", &input.request_id)?;
-        Ok(serde_json::to_value(session.add_observation(input)?)?)
-    }),
-    ("read_item", |session, args, _, _| {
-        Ok(serde_json::to_value(
-            session.read_record(read_item(args)?)?,
-        )?)
-    }),
-    ("get_receipt", |session, args, _, _| {
-        get_receipt(session, args)
-    }),
-    ("was_replayed", |_, args, _, commits| {
-        bind(args, [], 0)?;
-        Ok(json!(commits.was_replayed()))
-    }),
-    ("read_live_claim", |session, args, _, _| {
-        let [id] = bind(args, ["task_id"], 1)?;
-        Ok(serde_json::to_value(
-            session.read_live_claim(string(id, "task_id")?)?,
-        )?)
-    }),
-    ("read_state_reason", |session, args, _, _| {
-        Ok(serde_json::to_value(
-            session.read_state_reason(read_item(args)?)?,
-        )?)
-    }),
-    ("get_consumer_checkpoint", |session, args, _, _| {
-        let [id] = bind(args, ["consumer_id"], 1)?;
-        Ok(serde_json::to_value(
-            session.get_consumer_checkpoint(string(id, "consumer_id")?)?,
-        )?)
-    }),
-    ("list_deferred_triggers", |session, args, _, _| {
-        list_deferred_triggers(session, args)
-    }),
+    (
+        "describe",
+        Operation::Read(|session, args, _, _| {
+            let [topic] = bind(args, ["topic"], 1)?;
+            describe(session, optional_string(topic, "topic")?.as_deref())
+        }),
+    ),
+    ("read_text", Operation::Text(read_text)),
+    vault_operation!(
+        search_text,
+        1,
+        ["query", "kind", "goal_id", "cursor", "limit"]
+    ),
+    vault_operation!(write record_check(RecordCheck), 1, [
+        "item_id", "expected_content_revision", "outcome", "method", "scope",
+        "evidence_ids", "note", "request_id"
+    ]),
+    vault_operation!(write save_procedure(SaveProcedure), 0, [
+        "alias", "description", "parameters", "code", "mode", "expected_revision", "request_id"
+    ]),
+    (
+        "list_procedures",
+        Operation::Read(|session, _, _, _| Ok(serde_json::to_value(procedures::list(session)?)?)),
+    ),
+    (
+        "read_procedure",
+        Operation::Read(|session, args, _, _| {
+            let [alias, revision] = bind(args, ["alias", "revision"], 2)?;
+            Ok(serde_json::to_value(procedures::read(
+                session,
+                string(alias, "alias")?,
+                optional_integer(revision, "revision")?,
+            )?)?)
+        }),
+    ),
+    ("run_procedure", Operation::RunProcedure),
+    (
+        "list_inbox",
+        Operation::Read(|session, args, _, _| {
+            let (cursor, limit) = inbox_args(args)?;
+            builtins::inbox(session, cursor.as_deref(), limit)
+        }),
+    ),
+    (
+        "list_due_reviews",
+        Operation::Read(|session, args, _, _| {
+            let (due_at, cursor, limit) = due_args(args)?;
+            builtins::review_due(session, due_at, cursor.as_deref(), limit)
+        }),
+    ),
+    (
+        "add_observation",
+        Operation::Write(|session, args, _, host| {
+            let input = add_observation(args)?;
+            host.commits
+                .before_mutation("add_observation", &input.request_id)?;
+            Ok(serde_json::to_value(session.add_observation(input)?)?)
+        }),
+    ),
+    (
+        "read_item",
+        Operation::Read(|session, args, _, _| {
+            Ok(serde_json::to_value(
+                session.read_record(read_item(args)?)?,
+            )?)
+        }),
+    ),
+    (
+        "get_receipt",
+        Operation::Read(|session, args, _, _| get_receipt(session, args)),
+    ),
+    (
+        "was_replayed",
+        Operation::Read(|_, args, _, host| {
+            bind(args, [], 0)?;
+            Ok(json!(host.commits.was_replayed()))
+        }),
+    ),
+    (
+        "read_live_claim",
+        Operation::Read(|session, args, _, _| {
+            let [id] = bind(args, ["task_id"], 1)?;
+            Ok(serde_json::to_value(
+                session.read_live_claim(string(id, "task_id")?)?,
+            )?)
+        }),
+    ),
+    (
+        "read_state_reason",
+        Operation::Read(|session, args, _, _| {
+            Ok(serde_json::to_value(
+                session.read_state_reason(read_item(args)?)?,
+            )?)
+        }),
+    ),
+    (
+        "get_consumer_checkpoint",
+        Operation::Read(|session, args, _, _| {
+            let [id] = bind(args, ["consumer_id"], 1)?;
+            Ok(serde_json::to_value(
+                session.get_consumer_checkpoint(string(id, "consumer_id")?)?,
+            )?)
+        }),
+    ),
+    (
+        "list_deferred_triggers",
+        Operation::Read(|session, args, _, _| list_deferred_triggers(session, args)),
+    ),
     vault_operation!(list_revisions, 1, ["item_id", "cursor", "limit"]),
-    ("apply_batch", |session, args, budget, commits| {
-        let input = bind_json(args, ["commands", "request_id"], 1, budget)?;
-        let key = input["request_id"]
-            .as_str()
-            .ok_or("request_id must be a str")?;
-        if !input["commands"].is_array() {
-            return Err("commands must be a list".into());
-        }
-        commits.before_mutation("apply_batch", key)?;
-        Ok(serde_json::to_value(session.apply_batch(input)?)?)
-    }),
+    (
+        "apply_batch",
+        Operation::Write(|session, args, budget, host| {
+            let input = bind_json(args, ["commands", "request_id"], 1, budget)?;
+            let key = input["request_id"]
+                .as_str()
+                .ok_or("request_id must be a str")?;
+            if !input["commands"].is_array() {
+                return Err("commands must be a list".into());
+            }
+            host.commits.before_mutation("apply_batch", key)?;
+            Ok(serde_json::to_value(session.apply_batch(input)?)?)
+        }),
+    ),
     vault_operation!(write checkpoint_consumer(CheckpointConsumer), 1, ["consumer_id", "cursor", "expected_cursor", "request_id"]),
     vault_operation!(
         write ingest_trigger(IngestTrigger),
@@ -254,25 +349,40 @@ const OPERATIONS: &[(&str, Operation)] = &[
             "request_id",
         ]
     ),
-    ("get_task_context", |session, args, _, _| {
-        let (id, max_bytes) = brief_args(args, "task_id")?;
-        Ok(views::get_task_context(session, id, max_bytes)?)
-    }),
-    ("get_goal_context", |session, args, _, _| {
-        let (id, max_bytes) = brief_args(args, "goal_id")?;
-        Ok(views::get_goal_context(session, id, max_bytes)?)
-    }),
-    ("get_assessment_context", |session, args, _, _| {
-        let (id, max_bytes) = brief_args(args, "assessment_id")?;
-        Ok(views::get_assessment_context(session, id, max_bytes)?)
-    }),
+    (
+        "get_task_context",
+        Operation::Read(|session, args, _, host| {
+            let (id, max_bytes) = brief_args(args, "task_id")?;
+            Ok(host.views(session).get_task_context(id, max_bytes)?)
+        }),
+    ),
+    (
+        "get_goal_context",
+        Operation::Read(|session, args, _, host| {
+            let (id, max_bytes) = brief_args(args, "goal_id")?;
+            Ok(host.views(session).get_goal_context(id, max_bytes)?)
+        }),
+    ),
+    (
+        "get_assessment_context",
+        Operation::Read(|session, args, _, host| {
+            let (id, max_bytes) = brief_args(args, "assessment_id")?;
+            Ok(host.views(session).get_assessment_context(id, max_bytes)?)
+        }),
+    ),
 ];
+
+pub(super) const RUN_PROCEDURE: &str = "context.run_procedure";
+
+pub(super) fn operation_names() -> impl Iterator<Item = &'static str> {
+    OPERATIONS.iter().map(|&(name, _)| name)
+}
 
 pub(super) fn module() -> MontyObject {
     MontyObject::module(
         "context",
         MontyUuid::from_u128(1),
-        OPERATIONS.iter().map(|&(name, _)| {
+        operation_names().map(|name| {
             (
                 MontyObject::string(name),
                 MontyObject::function(format!("context.{name}"), None),
@@ -281,26 +391,132 @@ pub(super) fn module() -> MontyObject {
     )
 }
 
+fn describe(session: &VaultSession<'_>, topic: Option<&str>) -> Result<Value, CallError> {
+    let Some(topic) = topic else {
+        return Ok(json!({
+            "operations": operation_names().collect::<Vec<_>>(),
+            "api_version": vault::PROCEDURE_API_VERSION,
+            "prelude": signatures::PRELUDE,
+        }));
+    };
+    if let Some(signature) = signatures::get(topic) {
+        return Ok(json!({"name": topic, "signature": signature.declaration}));
+    }
+    Ok(serde_json::to_value(
+        procedures::read(session, topic, None)?.summary,
+    )?)
+}
+
 pub(super) fn call(
     session: &VaultSession<'_>,
+    host: &Host<'_>,
     name: &str,
     args: &CallArgs,
     diagnostics: &mut HashMap<String, ExecutionError>,
     budget: &mut usize,
-    commits: &CommitLog,
-) -> Result<ResumeValue, ExecutionError> {
+) -> Result<(ResumeValue, usize), ExecutionError> {
     let Some(operation) = name.strip_prefix("context.") else {
-        return Ok(ResumeValue::NotFound);
+        return Ok((ResumeValue::NotFound, 0));
     };
-    let Some(&(_, handler)) = OPERATIONS.iter().find(|&&(name, _)| name == operation) else {
-        return Ok(ResumeValue::NotFound);
+    let Some((_, dispatch)) = OPERATIONS.iter().find(|&&(name, _)| name == operation) else {
+        return Ok((ResumeValue::NotFound, 0));
     };
-    let result = handler(session, args, *budget, commits).and_then(|mut value| {
+    let handler = match *dispatch {
+        Operation::Read(handler) | Operation::Text(handler) | Operation::Write(handler) => handler,
+        Operation::RunProcedure => unreachable!("procedure dispatch runs a fresh session"),
+    };
+    let result = signatures::check(operation, args).and_then(|()| {
+        let mut value = handler(session, args, *budget, host)?;
         populate_record_payload(session, operation, &mut value)?;
-        Ok(value)
+        let bytes = match dispatch {
+            Operation::Read(_) => values::encoded_size(&value),
+            Operation::Text(_) => value.as_str().expect("text response").len(),
+            _ => 0,
+        };
+        if bytes > *budget {
+            return Err(
+                limit_error("memory", "host read exceeded the available memory budget").into(),
+            );
+        }
+        if matches!(operation, "read_item" | "peek_next_task") && !value.is_null() {
+            let record = record_revision(&value);
+            session.register_materialization(
+                host.id,
+                vault::Materialization {
+                    item_id: record.item_id,
+                    revision: record.revision.expect("materialized revision"),
+                    operation: operation.into(),
+                    bytes,
+                    line_range: None,
+                },
+            )?;
+        }
+        Ok((value, bytes))
     });
+    resume(name, result, diagnostics, budget)
+}
+
+pub(super) fn os_call(
+    session: &VaultSession<'_>,
+    host: &Host<'_>,
+    name: &str,
+    args: &CallArgs,
+    diagnostics: &mut HashMap<String, ExecutionError>,
+    budget: &mut usize,
+) -> Result<(ResumeValue, usize), ExecutionError> {
+    let denied = || {
+        (
+            exception(
+                ExcType::PermissionError,
+                format!("virtual filesystem denied {name}"),
+            ),
+            0,
+        )
+    };
+    if name != "Path.read_text" {
+        return Ok(denied());
+    }
+    let Some(MontyNode::Path(path)) = args.arg(0).map(node) else {
+        return Ok(denied());
+    };
+    let result = match host.views(session).read_virtual_text(path) {
+        Ok(text) if text.len() > *budget => Err(limit_error(
+            "memory",
+            "virtual read exceeded the available memory budget",
+        )
+        .into()),
+        Ok(text) => {
+            let bytes = text.len();
+            Ok((Value::String(text), bytes))
+        }
+        // Reject paths outside the virtual namespace without delegating to an OS handler.
+        Err(ViewError::Vault(VaultError::ValidationError { field: "path" })) => {
+            return Ok(denied());
+        }
+        Err(error) => Err(error.into()),
+    };
+    resume(name, result, diagnostics, budget)
+}
+
+pub(super) fn response(
+    name: &str,
+    result: Result<Value, CallError>,
+    diagnostics: &mut HashMap<String, ExecutionError>,
+    budget: &mut usize,
+) -> Result<(ResumeValue, usize), ExecutionError> {
+    // A procedure result is the guest's own computed value. Its reads have
+    // already been accounted for by their host callbacks.
+    resume(name, result.map(|value| (value, 0)), diagnostics, budget)
+}
+
+fn resume(
+    name: &str,
+    result: Result<(Value, usize), CallError>,
+    diagnostics: &mut HashMap<String, ExecutionError>,
+    budget: &mut usize,
+) -> Result<(ResumeValue, usize), ExecutionError> {
     let response = match result {
-        Ok(value) => ResumeValue::Return(values::from_json(value)),
+        Ok((value, bytes)) => return Ok((ResumeValue::Return(values::from_json(value)), bytes)),
         Err(CallError::Host(error)) if error.code == "LIMIT_EXCEEDED" => return Err(error),
         Err(CallError::Host(error)) => {
             let diagnostic = json!({
@@ -327,11 +543,64 @@ pub(super) fn call(
             exception(ExcType::TypeError, format!("{name}: {message}"))
         }
     };
-    Ok(response)
+    Ok((response, 0))
 }
 
 fn exception(kind: ExcType, message: String) -> ResumeValue {
     ResumeValue::Error(MontyException::new(kind, Some(message)))
+}
+
+fn read_text(
+    session: &VaultSession<'_>,
+    args: &CallArgs,
+    _: usize,
+    host: &Host<'_>,
+) -> Result<Value, CallError> {
+    let [path, start, end] = bind(args, ["path", "start_line", "end_line"], 3)?;
+    let start = start
+        .map(|value| usize_arg(value, "start_line"))
+        .transpose()?
+        .unwrap_or(1);
+    let end = match end.map(node) {
+        None | Some(MontyNode::None) => None,
+        Some(value) => Some(
+            usize::try_from(unsigned_integer(value, "end_line")?)
+                .map_err(|_| "end_line is too large")?,
+        ),
+    };
+    Ok(Value::String(host.views(session).read_text(
+        string(path, "path")?,
+        start,
+        end,
+    )?))
+}
+
+fn usize_arg(value: ObjectRef<'_>, name: &str) -> Result<usize, String> {
+    usize::try_from(unsigned_integer(node(value), name)?)
+        .map_err(|_| format!("{name} is too large"))
+}
+
+pub(super) fn procedure_call(
+    args: &CallArgs,
+    budget: usize,
+) -> Result<(String, Map<String, Value>, Option<u64>), CallError> {
+    signatures::check("run_procedure", args)?;
+    let [alias, data, revision] = bind(args, ["alias", "args", "expected_revision"], 3)?;
+    let alias = string(alias, "alias")?;
+    let data = data.ok_or("missing required argument 'args'")?;
+    if !matches!(node(data), MontyNode::Dict(_)) {
+        return Err(VaultError::ValidationError { field: "args" }.into());
+    }
+    let mut budget = budget;
+    let data = argument_json(data, "args", &mut budget)?;
+    let Value::Object(data) = data else {
+        unreachable!()
+    };
+    Ok((
+        alias.into(),
+        data,
+        optional_integer(revision, "expected_revision")?,
+    ))
 }
 
 fn add_observation(args: &CallArgs) -> Result<AddObservation, String> {
@@ -407,14 +676,18 @@ fn source_ref(source: Option<ObjectRef<'_>>) -> Result<SourceRef, String> {
 
 fn read_item(args: &CallArgs) -> Result<ReadItem, String> {
     let [item_id, revision] = bind(args, ["item_id", "revision"], 2)?;
-    let revision = match revision.map(node) {
-        None | Some(MontyNode::None) => None,
-        Some(value) => Some(unsigned_integer(value, "revision")?),
-    };
+    let revision = optional_integer(revision, "revision")?;
     Ok(ReadItem {
         item_id: string(item_id, "item_id")?.into(),
         revision,
     })
+}
+
+fn optional_integer(value: Option<ObjectRef<'_>>, name: &str) -> Result<Option<u64>, String> {
+    match value.map(node) {
+        None | Some(MontyNode::None) => Ok(None),
+        Some(value) => unsigned_integer(value, name).map(Some),
+    }
 }
 
 fn unsigned_integer(value: &MontyNode, name: &str) -> Result<u64, String> {
@@ -445,18 +718,51 @@ fn get_receipt(session: &VaultSession<'_>, args: &CallArgs) -> Result<Value, Cal
     Ok(serde_json::to_value(receipt)?)
 }
 
-fn list_deferred_triggers(session: &VaultSession<'_>, args: &CallArgs) -> Result<Value, CallError> {
+fn inbox_args(args: &CallArgs) -> Result<(Option<String>, usize), CallError> {
+    let [cursor, limit] = bind(args, ["cursor", "limit"], 0)?;
+    Ok((optional_string(cursor, "cursor")?, page_limit(limit)?))
+}
+
+fn due_args(args: &CallArgs) -> Result<(Option<i128>, Option<String>, usize), CallError> {
     let [due_at, cursor, limit] = bind(args, ["due_at", "cursor", "limit"], 0)?;
     let due_at = optional_string(due_at, "due_at")?
         .as_deref()
         .map(|text| parse_cutoff(text).ok_or(VaultError::ValidationError { field: "due_at" }))
         .transpose()?;
-    let limit = match limit {
-        Some(limit) => usize::try_from(unsigned_integer(node(limit), "limit")?)
-            .map_err(|_| "limit is too large")?,
-        None => 50,
-    };
-    let cursor = optional_string(cursor, "cursor")?;
+    Ok((
+        due_at,
+        optional_string(cursor, "cursor")?,
+        page_limit(limit)?,
+    ))
+}
+
+fn page_limit(limit: Option<ObjectRef<'_>>) -> Result<usize, CallError> {
+    let limit = limit
+        .map(|value| usize_arg(value, "limit"))
+        .transpose()?
+        .unwrap_or(50);
+    if !(1..=200).contains(&limit) {
+        return Err(VaultError::ValidationError { field: "limit" }.into());
+    }
+    Ok(limit)
+}
+
+fn list_deferred_triggers(session: &VaultSession<'_>, args: &CallArgs) -> Result<Value, CallError> {
+    let (due_at, cursor, limit) = due_args(args)?;
+    Ok(serde_json::to_value(deferred_page(
+        session,
+        due_at,
+        cursor.as_deref(),
+        limit,
+    )?)?)
+}
+
+pub(super) fn deferred_page(
+    session: &VaultSession<'_>,
+    due_at: Option<i128>,
+    cursor: Option<&str>,
+    limit: usize,
+) -> Result<vault::ItemPage, CallError> {
     let (cutoff, cursor) = match cursor {
         Some(cursor) => {
             let invalid = VaultError::ValidationError { field: "cursor" };
@@ -495,7 +801,7 @@ fn list_deferred_triggers(session: &VaultSession<'_>, args: &CallArgs) -> Result
     if let Some(next) = &mut page.next_cursor {
         *next = format!("{cutoff}:{next}");
     }
-    Ok(serde_json::to_value(page)?)
+    Ok(page)
 }
 
 const NANOS_PER_DAY: i128 = 86_400_000_000_000;
@@ -681,13 +987,7 @@ fn bind_json<const N: usize>(
             }
             continue;
         };
-        let value = values::argument_to_json(value, &mut budget).map_err(|error| {
-            if error.code == "LIMIT_EXCEEDED" {
-                CallError::Host(error)
-            } else {
-                CallError::Argument(format!("{name}: {}", error.message))
-            }
-        })?;
+        let value = argument_json(value, name, &mut budget)?;
         match (name, &value) {
             ("source", Value::Object(source)) => {
                 if let Some(key) = source.keys().find(|key| {
@@ -707,6 +1007,16 @@ fn bind_json<const N: usize>(
         input.insert(name.into(), value);
     }
     Ok(Value::Object(input))
+}
+
+fn argument_json(value: ObjectRef<'_>, name: &str, budget: &mut usize) -> Result<Value, CallError> {
+    values::argument_to_json(value, budget).map_err(|error| {
+        if error.code == "LIMIT_EXCEEDED" {
+            CallError::Host(error)
+        } else {
+            CallError::Argument(format!("{name}: {}", error.message))
+        }
+    })
 }
 
 fn bind<'a, const N: usize>(
@@ -759,7 +1069,7 @@ fn optional_string(value: Option<ObjectRef<'_>>, name: &str) -> Result<Option<St
     }
 }
 
-enum CallError {
+pub(super) enum CallError {
     Argument(String),
     Host(ExecutionError),
 }
@@ -811,12 +1121,20 @@ impl From<ViewError> for CallError {
                     "minimum_required_bytes": minimum_required_bytes,
                 }),
             ),
-            _ => failure("VIEW_ERROR", "brief lookup failed"),
+            ViewError::TextLimitExceeded {
+                ref path,
+                max_bytes,
+            } => structured_error(
+                "TEXT_LIMIT_EXCEEDED",
+                error.to_string(),
+                json!({"path": path, "max_bytes": max_bytes}),
+            ),
+            _ => failure("VIEW_ERROR", "view lookup failed"),
         })
     }
 }
 
-fn vault_error(error: VaultError) -> ExecutionError {
+pub(super) fn vault_error(error: VaultError) -> ExecutionError {
     let (code, details) = match &error {
         VaultError::MissingVault => ("NOT_FOUND", json!({})),
         VaultError::MissingItem { item_id } => ("NOT_FOUND", json!({ "item_id": item_id })),
@@ -864,7 +1182,11 @@ fn vault_error(error: VaultError) -> ExecutionError {
     structured_error(code, error.to_string(), details)
 }
 
-fn structured_error(code: &'static str, message: String, details: Value) -> ExecutionError {
+pub(super) fn structured_error(
+    code: &'static str,
+    message: String,
+    details: Value,
+) -> ExecutionError {
     let Value::Object(details) = details else {
         unreachable!("host error details are objects");
     };
