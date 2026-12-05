@@ -15,7 +15,7 @@ name: context-vault
 With a matching worker, a checked program MUST be able to import ctx, use its supplied module stub, and pass the caller's bound args body to fixture_add_observation. A subsequent fixture_read_record in the same invocation returns the same plain nested record including body, integer revision, tags and source provenance. The host returns the guest's final plain value. The cv probe exits successfully on the supplied roundtrip.py fixture and reports its result.
 
 ### CV-002
-The host MUST require an existing absolute worker executable whose successful version response matches monty-runtime 1.7.0. Missing, relative and incompatible worker paths fail before guest execution.
+The host MUST require an existing absolute worker executable whose successful version response matches monty-runtime 1.7.0. Missing, relative and incompatible worker paths fail before guest execution. An oversized version reply MUST fail with a bounded diagnostic, before starting a session.
 
 ### CV-003
 A mistyped fixture_add_observation(17) MUST produce a typing failure before any fixture callback runs when checking is enabled. With checking disabled the same call MUST reach host validation and fail with a type error before creating a record. A request for an unknown callback and an attempt to read a host file MUST both fail without performing the requested operation.
@@ -37,3 +37,5 @@ Invocations MUST start with fresh globals. Interrupting an executing worker MUST
 - bound-monty-dispatch: `FixtureError::kind` exposes typed categories for worker selection, typing, callback validation, unknown callbacks, denied host access, budget failures, and other execution failures. An uncaught host callback type error has a distinct category from a guest-raised `TypeError`.
 
 - interrupt-monty-session: `run_fixture_interruptible` starts a caller-supplied timeout when it acquires the checkout and accepts a future that resolves to request interruption. `FixtureErrorKind::Interrupted` distinguishes a caller request from a deadline and carries the observed exit confirmation.
+
+- bound-worker-version-response: The version probe accepts at most 256 bytes of raw stdout, including whitespace.

@@ -4,6 +4,7 @@ use std::{
     future::{Future, pending, ready},
     io,
     path::Path,
+    process::Stdio,
     time::Duration,
 };
 
@@ -16,6 +17,7 @@ use monty_types::{
 };
 use serde_json::Value;
 use tokio::{
+    io::AsyncReadExt,
     process::Command,
     sync::Notify,
     time::{sleep, timeout},
@@ -31,6 +33,7 @@ const MODULE_STUB: &str = include_str!("../../../handoff/runtime/scripts/ctx_fix
 const ADD_OBSERVATION: &str = "fixture.add_observation";
 const READ_RECORD: &str = "fixture.read_record";
 const RECORD_ID: &str = "obs_fixture";
+const MAX_WORKER_VERSION_BYTES: usize = 256;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const INVOCATION_TIMEOUT: Duration = Duration::from_secs(10);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -103,24 +106,49 @@ async fn validate_worker(worker: &Path) -> io::Result<()> {
         ));
     }
 
-    let output = timeout(
-        REQUEST_TIMEOUT,
-        Command::new(worker)
-            .arg("--version")
-            .kill_on_drop(true)
-            .output(),
-    )
+    let mut child = Command::new(worker)
+        .arg("--version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    // Read one extra byte to detect overflow without waiting for EOF.
+    let mut stdout = child
+        .stdout
+        .take()
+        .expect("worker version stdout is piped")
+        .take((MAX_WORKER_VERSION_BYTES + 1) as u64);
+    let mut response = Vec::new();
+    let status = timeout(REQUEST_TIMEOUT, async {
+        stdout.read_to_end(&mut response).await?;
+        if response.len() > MAX_WORKER_VERSION_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("worker --version stdout exceeds {MAX_WORKER_VERSION_BYTES} bytes"),
+            ));
+        }
+        child.wait().await
+    })
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "worker --version timed out"))??;
+    .unwrap_or_else(|_| {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "worker --version timed out",
+        ))
+    });
+    drop(stdout);
+    if status.is_err() {
+        let _ = timeout(CLEANUP_TIMEOUT, child.kill()).await;
+    }
+    let status = status?;
     let expected = format!("monty-runtime {MONTY_VERSION}");
-    let version = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() || version.trim() != expected {
+    let version = String::from_utf8_lossy(&response);
+    if !status.success() || version.trim() != expected {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "expected {expected:?} from --version, got {:?} ({})",
-                version.trim(),
-                output.status
+                "expected {expected:?} from --version, got {:?} ({status})",
+                version.trim()
             ),
         ));
     }
