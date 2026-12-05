@@ -21,6 +21,9 @@ mod observation;
 #[path = "internal/planner.rs"]
 mod planner;
 mod planning;
+mod portability;
+#[path = "internal/portability.rs"]
+mod portability_service;
 #[path = "internal/procedures.rs"]
 mod procedures;
 mod records;
@@ -30,6 +33,7 @@ mod work_service;
 
 pub use invocation::VaultSession;
 pub use planning::*;
+pub use portability::*;
 pub use records::*;
 pub use work::*;
 
@@ -378,6 +382,8 @@ pub enum VaultError {
         expected_cursor: Option<String>,
         current_cursor: Option<String>,
     },
+    /// The import could not be applied because one or more checks failed.
+    ImportRejected { conflicts: Vec<ImportConflict> },
     /// The vault operation failed in the storage layer.
     Storage(Box<dyn Error + Send + Sync>),
 }
@@ -421,6 +427,13 @@ impl fmt::Display for VaultError {
             Self::DeadlineExceeded => formatter.write_str("vault invocation deadline exceeded"),
             Self::CheckpointConflict { consumer_id, .. } => {
                 write!(formatter, "checkpoint changed for consumer {consumer_id}")
+            }
+            Self::ImportRejected { conflicts } => {
+                write!(
+                    formatter,
+                    "import has {} blocking conflicts",
+                    conflicts.len()
+                )
             }
             Self::Storage(error) => write!(formatter, "vault storage error: {error}"),
         }
