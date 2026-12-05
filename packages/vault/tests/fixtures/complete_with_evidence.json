@@ -1,0 +1,40 @@
+{
+  "request_id": "worker-1:attempt-7:finish",
+  "commands": [
+    {
+      "op": "add_observation",
+      "as": "evidence",
+      "args": {
+        "title": "Synthetic regression test output",
+        "body": "Synthetic output: checkout empty-response regression passed.",
+        "source": {
+          "service": "local-tool",
+          "namespace": "example/repository",
+          "object_type": "test-run",
+          "object_id": "run-7"
+        },
+        "source_version": "run-7",
+        "capture_selector": "stdout",
+        "is_partial": false
+      }
+    },
+    {
+      "op": "complete_task",
+      "as": "completion",
+      "args": {
+        "task_id": "REPLACE_WITH_CLAIMED_TASK_ID",
+        "claim_token": "REPLACE_WITH_CURRENT_CLAIM_TOKEN",
+        "result": {
+          "summary": "Regression check completed.",
+          "evaluation": "The targeted regression passed; wider impact remains for goal review."
+        },
+        "observation_ids": [
+          {
+            "$ref": "evidence.item.id"
+          }
+        ],
+        "external_refs": []
+      }
+    }
+  ]
+}

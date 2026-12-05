@@ -1,9 +1,14 @@
 //! Typed worker operations on a selected vault session.
 
+use std::time::SystemTime;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{BasisRef, EditResult, Goal, RecordLink, Task, VaultError, VaultSession, work_service};
+use crate::{
+    BasisRef, ClaimSummary, EditResult, Goal, Observation, RecordLink, Task, VaultError,
+    VaultSession, continuation, work_service,
+};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +100,8 @@ pub struct Claim {
 pub enum AttemptOutcome {
     Succeeded,
     Expired,
+    Released,
+    Revoked,
 }
 
 /// A task attempt's public history, including any submitted evidence.
@@ -119,6 +126,72 @@ pub struct CompleteResult {
     pub attempt_id: String,
     pub goal_paused: bool,
     pub needs_goal_reassessment: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewClaim {
+    pub task_id: String,
+    pub claim_token: String,
+    #[serde(default = "default_lease_seconds")]
+    pub lease_seconds: u64,
+    pub request_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleasedTaskState {
+    Ready,
+    Blocked,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseClaim {
+    pub task_id: String,
+    pub claim_token: String,
+    pub next_state: ReleasedTaskState,
+    pub reason: String,
+    pub not_before: Option<String>,
+    pub request_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenTaskState {
+    Ready,
+    Blocked,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetTaskState {
+    pub task_id: String,
+    pub expected_revision: u64,
+    pub state: OpenTaskState,
+    pub reason: String,
+    #[serde(default)]
+    pub revoke_claim: bool,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportAttemptEvidence {
+    pub task_id: String,
+    pub attempt_id: String,
+    /// Capture fields from add_observation, without a child request ID.
+    pub observation: Map<String, Value>,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AttemptEvidenceResult {
+    pub observation: Observation,
+    pub attempt: TaskAttempt,
+    /// A late report pins its Observation on the attempt with a `late_evidence` link.
+    pub late: bool,
 }
 
 impl VaultSession<'_> {
@@ -193,5 +266,68 @@ impl VaultSession<'_> {
     /// Reads a local task's attempts in attempt-number order.
     pub fn list_task_attempts(&self, task_id: &str) -> Result<Vec<TaskAttempt>, VaultError> {
         work_service::list_task_attempts(self, task_id)
+    }
+}
+
+impl VaultSession<'_> {
+    /// Reads the live owner and deadline at the current host time.
+    pub fn read_live_claim(&self, task_id: &str) -> Result<Option<ClaimSummary>, VaultError> {
+        self.read_live_claim_with_clock(task_id, &SystemTime::now)
+    }
+
+    /// Reads current ownership using a host-supplied clock.
+    pub fn read_live_claim_with_clock(
+        &self,
+        task_id: &str,
+        clock: &dyn Fn() -> SystemTime,
+    ) -> Result<Option<ClaimSummary>, VaultError> {
+        continuation::read_live_claim(self, task_id, clock)
+    }
+
+    /// Renews the caller's live claim and returns its public lease metadata.
+    pub fn renew_claim(&self, args: RenewClaim) -> Result<ClaimSummary, VaultError> {
+        self.renew_claim_with_clock(args, &SystemTime::now)
+    }
+
+    pub fn renew_claim_with_clock(
+        &self,
+        args: RenewClaim,
+        clock: &dyn Fn() -> SystemTime,
+    ) -> Result<ClaimSummary, VaultError> {
+        continuation::renew_claim(self, args, clock)
+    }
+
+    /// Releases the caller's live claim to ready or blocked.
+    pub fn release_claim(&self, args: ReleaseClaim) -> Result<EditResult<Task>, VaultError> {
+        self.release_claim_with_clock(args, &SystemTime::now)
+    }
+
+    pub fn release_claim_with_clock(
+        &self,
+        args: ReleaseClaim,
+        clock: &dyn Fn() -> SystemTime,
+    ) -> Result<EditResult<Task>, VaultError> {
+        continuation::release_claim(self, args, clock)
+    }
+
+    /// Preserves evidence on the caller's attempt, including a closed attempt.
+    pub fn report_attempt_evidence(
+        &self,
+        args: ReportAttemptEvidence,
+    ) -> Result<AttemptEvidenceResult, VaultError> {
+        self.report_attempt_evidence_with_clock(args, &SystemTime::now)
+    }
+
+    pub fn report_attempt_evidence_with_clock(
+        &self,
+        args: ReportAttemptEvidence,
+        clock: &dyn Fn() -> SystemTime,
+    ) -> Result<AttemptEvidenceResult, VaultError> {
+        continuation::report_attempt_evidence(self, args, clock)
+    }
+
+    /// Changes an open task's state with an optimistic revision check.
+    pub fn set_task_state(&self, args: SetTaskState) -> Result<EditResult<Task>, VaultError> {
+        continuation::set_task_state(self, args)
     }
 }

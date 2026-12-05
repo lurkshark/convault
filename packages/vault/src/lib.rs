@@ -6,6 +6,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+#[path = "internal/continuation.rs"]
+mod continuation;
 #[path = "internal/goal_state.rs"]
 mod goal_state;
 mod internal;
@@ -60,6 +62,14 @@ impl Vault {
     /// Opens the vault at the supplied directory.
     pub fn open(directory: &Path) -> Result<Self, VaultError> {
         internal::open(directory).map(|inner| Self { inner })
+    }
+
+    /// Opens a selected vault with a host-supplied SQLite writer lock wait budget.
+    pub fn open_with_lock_wait(
+        directory: &Path,
+        lock_wait: std::time::Duration,
+    ) -> Result<Self, VaultError> {
+        continuation::open_with_lock_wait(directory, lock_wait)
     }
 
     /// Returns the selected vault's ID.
@@ -168,6 +178,7 @@ pub enum RecordKind {
 #[serde(rename_all = "snake_case")]
 pub enum ObservationState {
     Recorded,
+    Archived,
 }
 
 /// Recorded provider metadata and the hash of the immutable body.
@@ -252,7 +263,7 @@ pub enum VaultError {
     },
     /// The matching claim passed its host deadline.
     LeaseExpired { task_id: String },
-    /// The caller does not hold the current claim with the supplied token.
+    /// The presented claim or attempt does not authorize this caller.
     ClaimReplaced { task_id: String },
     /// The goal still owns at least one nonterminal task.
     GoalHasOpenTasks { goal_id: String },
@@ -264,6 +275,14 @@ pub enum VaultError {
     SourceVersionConflict { item_id: String },
     /// A successful request with this key had a different operation or arguments.
     IdempotencyConflict { request_id: String },
+    /// The writer could not obtain the storage lock within the host's wait budget.
+    Busy,
+    /// The consumer position did not match the expected cursor.
+    CheckpointConflict {
+        consumer_id: String,
+        expected_cursor: Option<String>,
+        current_cursor: Option<String>,
+    },
     /// The vault operation failed in the storage layer.
     Storage(Box<dyn Error + Send + Sync>),
 }
@@ -302,6 +321,10 @@ impl fmt::Display for VaultError {
             }
             Self::IdempotencyConflict { request_id } => {
                 write!(formatter, "request key already used: {request_id}")
+            }
+            Self::Busy => formatter.write_str("vault writer lock wait expired"),
+            Self::CheckpointConflict { consumer_id, .. } => {
+                write!(formatter, "checkpoint changed for consumer {consumer_id}")
             }
             Self::Storage(error) => write!(formatter, "vault storage error: {error}"),
         }

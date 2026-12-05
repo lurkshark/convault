@@ -1,12 +1,14 @@
 //! Typed planner operations on a selected vault session.
 
+use std::time::SystemTime;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    Assessment, BasisRef, Goal, ItemState, ItemSummary, Observation, PolicyItem, PolicyKind,
-    Record, RecordKind, SourceRef, Task, TriageDisposition, Trigger, VaultError, VaultSession,
-    full_capture, planner,
+    Assessment, BasisRef, Goal, ItemState, ItemSummary, Observation, ObservationState, PolicyItem,
+    PolicyKind, Record, RecordKind, SourceRef, Task, TriageDisposition, Trigger, VaultError,
+    VaultSession, continuation, full_capture, planner,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -294,5 +296,165 @@ impl VaultSession<'_> {
         request_id: &str,
     ) -> Result<Option<RequestReceipt>, VaultError> {
         planner::get_receipt(self, request_id)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetObservationState {
+    pub item_id: String,
+    pub expected_revision: u64,
+    pub state: ObservationState,
+    pub request_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssessmentDecision {
+    Superseded,
+    Retracted,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetAssessmentState {
+    pub assessment_id: String,
+    pub expected_revision: u64,
+    pub state: AssessmentDecision,
+    pub reason: String,
+    pub replacement_id: Option<String>,
+    pub expected_replacement_revision: Option<u64>,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AssessmentStateResult {
+    pub item: Assessment,
+    pub replacement: Option<Assessment>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkItems {
+    pub source_id: String,
+    pub relation: String,
+    pub target_id: String,
+    pub expected_revision: u64,
+    pub target_revision: Option<u64>,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListRevisions {
+    pub item_id: String,
+    pub cursor: Option<String>,
+    #[serde(default = "default_page_limit")]
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct ListDeferredTriggers {
+    pub due_at: SystemTime,
+    pub cursor: Option<String>,
+    pub limit: usize,
+}
+
+fn default_page_limit() -> usize {
+    ListItems::default().limit
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointConsumer {
+    pub consumer_id: String,
+    pub cursor: String,
+    pub expected_cursor: Option<String>,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CheckpointResult {
+    pub cursor: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BatchResult {
+    pub results: Vec<Value>,
+    pub aliases: Map<String, Value>,
+}
+
+impl VaultSession<'_> {
+    /// Lists revision summaries for a single item. Use exact reads for full records.
+    pub fn list_revisions(&self, args: ListRevisions) -> Result<ItemPage, VaultError> {
+        continuation::list_revisions(self, args)
+    }
+
+    /// Lists deferred triggers whose review time is due at the supplied host time.
+    pub fn list_deferred_triggers(
+        &self,
+        args: ListDeferredTriggers,
+    ) -> Result<ItemPage, VaultError> {
+        continuation::list_deferred_triggers(self, args)
+    }
+
+    pub fn set_observation_state(
+        &self,
+        args: SetObservationState,
+    ) -> Result<EditResult<Observation>, VaultError> {
+        continuation::set_observation_state(self, args)
+    }
+
+    pub fn set_assessment_state(
+        &self,
+        args: SetAssessmentState,
+    ) -> Result<AssessmentStateResult, VaultError> {
+        continuation::set_assessment_state(self, args)
+    }
+
+    pub fn link_items(&self, args: LinkItems) -> Result<EditResult<Record>, VaultError> {
+        continuation::link_items(self, args)
+    }
+
+    /// Reads the reason recorded by a lifecycle transition at the selected revision.
+    pub fn read_state_reason(&self, args: ReadItem) -> Result<Option<String>, VaultError> {
+        continuation::read_state_reason(self, args)
+    }
+
+    /// Reads a consumer's last explicit checkpoint in this vault.
+    pub fn get_consumer_checkpoint(&self, consumer_id: &str) -> Result<Option<String>, VaultError> {
+        continuation::get_consumer_checkpoint(self, consumer_id)
+    }
+
+    /// Advances a consumer's durable cursor using compare-and-set.
+    pub fn checkpoint_consumer(
+        &self,
+        args: CheckpointConsumer,
+    ) -> Result<CheckpointResult, VaultError> {
+        continuation::checkpoint_consumer(self, args)
+    }
+
+    /// Executes a v0.2 batch envelope with one outer request ID.
+    ///
+    /// Supported commands are add_observation, set_observation_state, ensure_goal,
+    /// ensure_task, record_triage, update_item, link_items, set_task_state,
+    /// set_goal_state, finish_goal, complete_task, checkpoint_consumer,
+    /// create_assessment and set_assessment_state. Each command has an operation,
+    /// arguments and optional alias. References use `{"$ref": "alias.field"}`
+    /// to select from an earlier command result.
+    ///
+    /// The compact UTF-8 JSON envelope can contain 1 to 100 commands and at most
+    /// 2 MiB. Aliases are unique lowercase identifiers. Only the outer envelope
+    /// carries a request ID.
+    pub fn apply_batch(&self, envelope: Value) -> Result<BatchResult, VaultError> {
+        self.apply_batch_with_clock(envelope, &SystemTime::now)
+    }
+
+    pub fn apply_batch_with_clock(
+        &self,
+        envelope: Value,
+        clock: &dyn Fn() -> SystemTime,
+    ) -> Result<BatchResult, VaultError> {
+        continuation::apply_batch(self, envelope, clock)
     }
 }
