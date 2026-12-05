@@ -1,6 +1,7 @@
 ---
+audit_rounds: 1
 module: context-vault
-phase: audit
+phase: evals
 run: 20261205T225406-2e65fe5b5e6b18601f696ac5
 ---
 
@@ -46,4 +47,9 @@ An actor that is empty or consists only of whitespace, and an empty mutation req
 ## Provenance
 
 - evals 2026-12-05T23:01:18.01168Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=56 failing=15 passing=41
+- audit 2026-12-05T23:03:01.926982Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
+## Audit
+
+- CV-008: "Atomically commit current state, exact history, semantic events and the actor-scoped receipt." — Assert the persisted event alongside the item, history and receipt after successful commit and rollback.
+- CV-008: "Match requests by operation and canonical validated semantic arguments before stale-state checks." — Assert replay after state changes and conflict when a different mutation uses the same key.
