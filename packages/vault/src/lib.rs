@@ -21,6 +21,8 @@ mod observation;
 #[path = "internal/planner.rs"]
 mod planner;
 mod planning;
+#[path = "internal/procedures.rs"]
+mod procedures;
 mod records;
 mod work;
 #[path = "internal/work.rs"]
@@ -103,6 +105,55 @@ pub enum Mode {
     Policy,
 }
 
+/// Host API version stamped on each saved procedure revision.
+pub const PROCEDURE_API_VERSION: &str = "context-vault/0.2";
+
+/// Caller-supplied definition of a procedure revision.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveProcedure {
+    pub alias: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+    pub code: String,
+    pub mode: Mode,
+    /// Zero creates an alias. A replacement must name the current revision.
+    pub expected_revision: u64,
+    pub request_id: String,
+}
+
+/// Metadata for one procedure revision, suitable for source-free discovery.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProcedureSummary {
+    pub alias: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+    pub mode: Mode,
+    pub api_version: String,
+    pub revision: u64,
+    pub source_hash: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_by: String,
+    pub updated_at: String,
+}
+
+/// An immutable procedure definition including the exact source bytes as UTF-8.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ProcedureRevision {
+    #[serde(flatten)]
+    pub summary: ProcedureSummary,
+    pub code: String,
+}
+
+/// Validates argument data using the resolved schema of a saved or bundled procedure.
+pub fn validate_procedure_args(
+    parameters: &serde_json::Value,
+    args: &serde_json::Value,
+) -> Result<(), VaultError> {
+    procedures::validate_args(parameters, args)
+}
+
 /// The compact outcome of an invocation's successful mutation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommitReceipt {
@@ -124,6 +175,32 @@ impl VaultSession<'_> {
         on_commit: &'invocation (dyn Fn(CommitReceipt) + Sync),
     ) -> VaultSession<'invocation> {
         invocation::bind(self, deadline, on_commit)
+    }
+
+    /// Uses the lesser of the caller and procedure modes with the same invocation binding.
+    pub fn with_procedure_mode(&self, mode: Mode) -> VaultSession<'_> {
+        procedures::narrow(self, mode)
+    }
+
+    /// Saves a user procedure revision or returns the original result on request replay.
+    /// Revision conflicts identify the procedure by alias in `item_id`.
+    pub fn save_procedure(&self, args: SaveProcedure) -> Result<ProcedureRevision, VaultError> {
+        procedures::save(self, args)
+    }
+
+    /// Reads the current or exact revision of a user procedure in this vault.
+    /// Missing-item and missing-revision errors carry the alias in `item_id`.
+    pub fn read_procedure(
+        &self,
+        alias: &str,
+        revision: Option<u64>,
+    ) -> Result<ProcedureRevision, VaultError> {
+        procedures::read(self, alias, revision)
+    }
+
+    /// Lists current user procedure metadata from this vault.
+    pub fn list_procedures(&self) -> Result<Vec<ProcedureSummary>, VaultError> {
+        procedures::list(self)
     }
 
     /// Saves a capture or recovers its original result on request replay.
