@@ -192,6 +192,11 @@ context.add_observation(**args['observation'])
     target = VaultCli(vault.binary, root / "target")
     adopted = root / "adopted.json"
     before = feed(target)
+    denied = root / "work-plan.json"
+    plan(target, bundle, denied, mode="work", adopt=True)
+    conflict(target, denied, "capability_denied", {"record": guardrail["id"]}, mode="policy")
+    assert feed(target) == before and target.list_ids("guardrail") == set()
+
     target_id = plan(target, bundle, adopted, mode="policy", adopt=True)["vault_id"]
     assert target_id != source_id and feed(target) == before
     # Apply rechecks authority even though the plan was reviewed under policy mode.

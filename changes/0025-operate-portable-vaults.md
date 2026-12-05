@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: app
-phase: evals
+phase: audit
 run: 20261205T165858-03697b9c7fbd8474874f98ca
 set:
     depends_on:
@@ -45,6 +45,7 @@ A cleanly installed CLI MUST discover the pinned real Monty worker outside the d
 
 - evals 2026-12-05T17:06:17.594081Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=21 failing=4 passing=17
 - audit 2026-12-05T17:07:54.401855Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- evals 2026-12-05T17:08:25.06838Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=21 failing=4 passing=17
 
 ## Audit
 
