@@ -1,0 +1,37 @@
+agent:
+    commands:
+        worker:
+            - codex
+            - exec
+            - '{prompt}'
+    default: worker
+audit:
+    enabled: true
+base: main
+fireweed: '>=0.3, <0.4'
+hooks:
+    boundaries: python3 .fireweed/rust-cargo.py boundaries
+    eval: python3 .fireweed/rust-cargo.py eval {module_dir} {report}
+    setup: python3 .fireweed/rust-cargo.py setup
+module_defaults:
+    disposable:
+        - src/internal.rs
+        - src/internal/**
+    evals:
+        - tests/**
+    interface:
+        - src/lib.rs
+modules:
+    - packages/*
+protected:
+    - .fireweed/**
+    - fireweed.yaml
+    - AGENTS.md
+    - SYSTEM.md
+    - .cargo/**
+    - Cargo.toml
+    - rust-toolchain.toml
+remote: origin
+version: 1
+worker_writable:
+    - Cargo.lock
