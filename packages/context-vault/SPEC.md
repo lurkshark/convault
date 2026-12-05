@@ -17,6 +17,18 @@ With a matching worker, a checked program MUST be able to import ctx, use its su
 ### CV-002
 The host MUST require an existing absolute worker executable whose successful version response matches monty-runtime 1.7.0. Missing, relative and incompatible worker paths fail before guest execution.
 
+### CV-003
+A mistyped fixture_add_observation(17) MUST produce a typing failure before any fixture callback runs when checking is enabled. With checking disabled the same call MUST reach host validation and fail with a type error before creating a record. A request for an unknown callback and an attempt to read a host file MUST both fail without performing the requested operation.
+
+### CV-004
+The host MUST produce a bounded failure for excessive source, bound input bytes, result size or nesting, printed output, fixture call count and guest computation. A program within the limits can still complete and return its ordinary result.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
+
+- bound-monty-dispatch: `run_fixture` uses finite defaults, and `run_fixture_with_limits` accepts explicit host budgets. Source and bound argument limits count UTF-8 bytes, result size counts compact JSON bytes, and depth starts at zero at the result root.
+
+- bound-monty-dispatch: Output counts all UTF-8 print bytes across the invocation, including line endings. The fixture call limit counts callback attempts and excludes module and stub imports.
+
+- bound-monty-dispatch: `FixtureError::kind` exposes typed categories for worker selection, typing, callback validation, unknown callbacks, denied host access, budget failures, and other execution failures. An uncaught host callback type error has a distinct category from a guest-raised `TypeError`.

@@ -1,17 +1,26 @@
-use std::{collections::BTreeMap, error::Error, fs, io, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    future::{pending, ready},
+    io,
+    path::Path,
+    time::Duration,
+};
 
 use monty_pool::{
-    Checkout, Pool, PoolConfig, PoolError, ReplConfig, ResumeValue, TurnEvent, on_print_sync,
+    Checkout, OnPrint, Pool, PoolConfig, PoolError, PrintFuture, ReplConfig, ResumeValue, TurnEvent,
 };
 use monty_types::{
     CallArgs, ExcType, IMPORT_CALL, IMPORT_STUBS_CALL, MONTY_VERSION, MontyException, MontyObject,
-    MontyUuid, NamedValues, ObjectRef, ResourceLimits,
-    unstable::{MontyNode, child, node},
+    MontyUuid, NamedValues, ResourceLimits,
 };
-use serde_json::{Number, Value};
-use tokio::{process::Command, time::timeout};
+use serde_json::Value;
+use tokio::{process::Command, sync::Notify, time::timeout};
 
-use crate::FixtureError;
+use crate::{
+    FixtureError, FixtureErrorKind, FixtureLimit, FixtureLimits,
+    limits::{ExecutionError, categorized_error, charge, check_input, limit_error, result_to_json},
+};
 
 const MODULE: &str = "ctx";
 const MODULE_STUB: &str = include_str!("../../../handoff/runtime/scripts/ctx_fixture.pyi");
@@ -19,6 +28,7 @@ const ADD_OBSERVATION: &str = "fixture.add_observation";
 const READ_RECORD: &str = "fixture.read_record";
 const RECORD_ID: &str = "obs_fixture";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const INVOCATION_TIMEOUT: Duration = Duration::from_secs(10);
 const FIXTURE_MEMORY: usize = 32 * 1024 * 1024;
 
 pub(super) async fn run_fixture(
@@ -26,12 +36,14 @@ pub(super) async fn run_fixture(
     source: &str,
     args: &BTreeMap<String, String>,
     type_check: bool,
+    limits: FixtureLimits,
 ) -> Result<Value, FixtureError> {
     let worker_error = |source| FixtureError::Worker {
         path: worker.to_owned(),
         source,
     };
     validate_worker(worker).await.map_err(worker_error)?;
+    check_input(source, args, limits).map_err(FixtureError::Execution)?;
 
     let mut config = PoolConfig::subprocess(worker);
     config.max_processes = 1;
@@ -42,9 +54,29 @@ pub(super) async fn run_fixture(
         .await
         .map_err(|error| worker_error(io::Error::other(error)))?;
 
-    let result = execute(&pool, source, args, type_check).await;
+    let repl = ReplConfig {
+        script_name: "fixture.py".into(),
+        type_check,
+        type_check_stubs: Some("args: dict[str, str]\n".into()),
+        limits: Some(ResourceLimits {
+            max_memory: Some(FIXTURE_MEMORY),
+            max_feed_duration: Some(Duration::from_secs(2)),
+            max_turn_duration: Some(Duration::from_secs(1)),
+            max_recursion_depth: 100,
+            max_suspensions: 32,
+            max_total_sleep: Some(Duration::ZERO),
+            ..ResourceLimits::default()
+        }),
+        ..ReplConfig::default()
+    };
+    let result = match pool.checkout(&repl).await {
+        Ok(checkout) => execute(checkout, source, args, limits)
+            .await
+            .map_err(FixtureError::Execution),
+        Err(error) => Err(worker_error(io::Error::other(error))),
+    };
     pool.close().await;
-    result.map_err(FixtureError::Execution)
+    result
 }
 
 async fn validate_worker(worker: &Path) -> io::Result<()> {
@@ -80,26 +112,11 @@ async fn validate_worker(worker: &Path) -> io::Result<()> {
 }
 
 async fn execute(
-    pool: &Pool,
+    mut checkout: Checkout,
     source: &str,
     args: &BTreeMap<String, String>,
-    type_check: bool,
-) -> Result<Value, Box<dyn Error + Send + Sync>> {
-    let repl = ReplConfig {
-        script_name: "fixture.py".into(),
-        type_check,
-        type_check_stubs: Some("args: dict[str, str]\n".into()),
-        limits: Some(ResourceLimits {
-            max_memory: Some(FIXTURE_MEMORY),
-            max_feed_duration: Some(Duration::from_secs(2)),
-            max_turn_duration: Some(Duration::from_secs(1)),
-            max_recursion_depth: 100,
-            max_suspensions: 32,
-            max_total_sleep: Some(Duration::ZERO),
-            ..ResourceLimits::default()
-        }),
-        ..ReplConfig::default()
-    };
+    limits: FixtureLimits,
+) -> Result<Value, ExecutionError> {
     let mut inputs = NamedValues::new();
     inputs.push(
         "args",
@@ -111,25 +128,36 @@ async fn execute(
         })),
     );
 
-    let mut checkout = pool.checkout(&repl).await?;
-    match timeout(
-        Duration::from_secs(10),
-        drive(&mut checkout, source, inputs),
-    )
-    .await
-    {
-        Ok(Ok(value)) => {
+    let print_exceeded = Notify::new();
+    let mut print_remaining = limits.max_print_bytes;
+    let mut on_print = |_, text: &str| -> PrintFuture {
+        if let Some(remaining) = print_remaining.checked_sub(text.len()) {
+            print_remaining = remaining;
+            Box::pin(ready(()))
+        } else {
+            print_exceeded.notify_one();
+            // Stop reading this turn so the host can discard the checkout immediately.
+            Box::pin(pending())
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        () = print_exceeded.notified() => Err(limit_error(FixtureLimit::PrintBytes)),
+        result = timeout(
+            INVOCATION_TIMEOUT,
+            drive(&mut checkout, source, inputs, limits.max_fixture_calls, &mut on_print),
+        ) => result.unwrap_or_else(|_| Err(limit_error(FixtureLimit::GuestExecution))),
+    }
+    .and_then(|value| result_to_json(value.as_ref(), limits));
+
+    match result {
+        Ok(value) => {
             checkout.finish().await?;
-            let mut remaining = FIXTURE_MEMORY;
-            Ok(to_json(value.as_ref(), 0, &mut remaining)?)
+            Ok(value)
         }
-        Ok(Err(error)) => {
-            checkout.terminate().await;
-            Err(error.into())
-        }
-        Err(_) => {
-            checkout.terminate().await;
-            Err(io::Error::new(io::ErrorKind::TimedOut, "fixture invocation timed out").into())
+        Err(error) => {
+            let _ = timeout(REQUEST_TIMEOUT, checkout.terminate()).await;
+            Err(error)
         }
     }
 }
@@ -138,11 +166,12 @@ async fn drive(
     checkout: &mut Checkout,
     source: &str,
     inputs: NamedValues,
-) -> Result<MontyObject, PoolError> {
+    mut calls_remaining: usize,
+    on_print: OnPrint<'_>,
+) -> Result<MontyObject, ExecutionError> {
     let mut fixture = Fixture::default();
-    let mut on_print = on_print_sync(|_, _| {});
     let mut event = checkout
-        .feed(source, inputs, vec![], false, &mut on_print)
+        .feed(source, inputs, vec![], false, on_print)
         .await?;
     loop {
         event = match event {
@@ -153,25 +182,59 @@ async fn drive(
                 object_id,
                 ..
             } => {
+                charge(&mut calls_remaining, 1, FixtureLimit::FixtureCalls)?;
                 let answer = if object_id.is_some() {
-                    exception(ExcType::TypeError, "host objects are not exposed")
+                    Err("host objects are not exposed")
                 } else {
                     fixture.call(&function_name, &args)
                 };
-                checkout.resume(answer, &mut on_print).await?
+                match answer {
+                    Ok(ResumeValue::NotFound) => checkout
+                        .resume(ResumeValue::NotFound, on_print)
+                        .await
+                        .map_err(|error| {
+                            categorize_rejection(error, FixtureErrorKind::UnknownCallback, |exc| {
+                                exc.exc_type() == ExcType::NameError
+                            })
+                        })?,
+                    Ok(answer) => checkout.resume(answer, on_print).await?,
+                    Err(message) => checkout
+                        .resume(exception(ExcType::TypeError, message), on_print)
+                        .await
+                        .map_err(|error| {
+                            categorize_rejection(error, FixtureErrorKind::CallbackType, |exc| {
+                                exc.exc_type() == ExcType::TypeError
+                                    && exc.message() == Some(message)
+                            })
+                        })?,
+                }
             }
             TurnEvent::OsCall {
                 function_name,
                 args,
                 ..
             } => {
-                checkout
-                    .resume(os_call(&function_name, &args), &mut on_print)
-                    .await?
+                let answer = os_call(&function_name, &args);
+                let denied = matches!(answer, ResumeValue::NotHandled);
+                checkout.resume(answer, on_print).await.map_err(|error| {
+                    categorize_rejection(error, FixtureErrorKind::HostAccessDenied, |exc| {
+                        denied
+                            && match exc.exc_type() {
+                                ExcType::PermissionError => exc.message().is_some_and(|message| {
+                                    message.starts_with("Permission denied: ")
+                                }),
+                                ExcType::RuntimeError => {
+                                    let expected = format!(
+                                        "'{function_name}' is not supported in this environment"
+                                    );
+                                    exc.message() == Some(expected.as_str())
+                                }
+                                _ => false,
+                            }
+                    })
+                })?
             }
-            TurnEvent::NameLookup { .. } => {
-                checkout.resume_name_lookup(None, &mut on_print).await?
-            }
+            TurnEvent::NameLookup { .. } => checkout.resume_name_lookup(None, on_print).await?,
             TurnEvent::ResolveFutures {
                 pending_call_ids, ..
             } => {
@@ -184,10 +247,29 @@ async fn drive(
                         )
                     })
                     .collect();
-                checkout.resume_futures(answers, &mut on_print).await?
+                checkout.resume_futures(answers, on_print).await?
             }
         };
     }
+}
+
+fn categorize_rejection(
+    error: PoolError,
+    kind: FixtureErrorKind,
+    matches_rejection: impl FnOnce(&MontyException) -> bool,
+) -> ExecutionError {
+    // A guest can catch a rejection and explicitly raise its own exception during the
+    // same resume. Monty marks the explicit raise in the innermost traceback frame.
+    if let PoolError::Runtime(exception) = &error
+        && exception
+            .traceback()
+            .last()
+            .is_some_and(|frame| !frame.hide_caret)
+        && matches_rejection(exception)
+    {
+        return categorized_error(kind, error);
+    }
+    error.into()
 }
 
 #[derive(Default)]
@@ -196,14 +278,17 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn call(&mut self, name: &str, args: &CallArgs) -> ResumeValue {
+    fn call(&mut self, name: &str, args: &CallArgs) -> Result<ResumeValue, &'static str> {
+        if !matches!(name, ADD_OBSERVATION | READ_RECORD) {
+            return Ok(ResumeValue::NotFound);
+        }
         if args.args().len() != 1 || args.kwargs().len() != 0 {
-            return exception(ExcType::TypeError, "expected one positional argument");
+            return Err("expected one positional argument");
         }
         let Some(value) = args.arg(0).and_then(|arg| arg.as_str()) else {
-            return exception(ExcType::TypeError, "expected a string argument");
+            return Err("expected a string argument");
         };
-        match name {
+        Ok(match name {
             ADD_OBSERVATION if value.len() <= 4096 => {
                 let record = dict([
                     ("id", MontyObject::string(RECORD_ID)),
@@ -233,7 +318,7 @@ impl Fixture {
             },
             READ_RECORD => exception(ExcType::KeyError, "unknown fixture record"),
             _ => ResumeValue::NotFound,
-        }
+        })
     }
 }
 
@@ -288,60 +373,4 @@ fn dict(pairs: impl IntoIterator<Item = (&'static str, MontyObject)>) -> MontyOb
 
 fn exception(kind: ExcType, message: &str) -> ResumeValue {
     ResumeValue::Error(MontyException::new(kind, Some(message.into())))
-}
-
-fn to_json(value: ObjectRef<'_>, depth: usize, remaining: &mut usize) -> io::Result<Value> {
-    if depth >= 128 {
-        return Err(io::Error::other(
-            "guest result is too deeply nested for JSON",
-        ));
-    }
-    // Monty can share nodes. Charge each copy when expanding the graph into a JSON tree.
-    charge_json(remaining, size_of::<Value>())?;
-    match node(value) {
-        MontyNode::None => Ok(Value::Null),
-        MontyNode::Bool(boolean) => Ok(Value::Bool(*boolean)),
-        MontyNode::String(string) => {
-            charge_json(remaining, string.len())?;
-            Ok(Value::String(string.clone()))
-        }
-        MontyNode::Int(integer) => Ok(Value::from(*integer)),
-        MontyNode::BigInt(integer) => i64::try_from(integer)
-            .map(Value::from)
-            .or_else(|_| u64::try_from(integer).map(Value::from))
-            .map_err(|_| io::Error::other("guest integer is outside the JSON number range")),
-        MontyNode::Float(float) => Number::from_f64(*float)
-            .map(Value::Number)
-            .ok_or_else(|| io::Error::other("guest result contains a non-finite float")),
-        MontyNode::List(items) | MontyNode::Tuple(items) => items
-            .iter()
-            .map(|id| to_json(child(value, *id), depth + 1, remaining))
-            .collect::<io::Result<_>>()
-            .map(Value::Array),
-        MontyNode::Dict(pairs) => pairs
-            .iter()
-            .map(|(key, id)| {
-                let key = child(value, *key)
-                    .as_str()
-                    .ok_or_else(|| io::Error::other("guest JSON object keys must be strings"))?;
-                charge_json(remaining, size_of::<String>() + key.len())?;
-                Ok((
-                    key.to_owned(),
-                    to_json(child(value, *id), depth + 1, remaining)?,
-                ))
-            })
-            .collect::<io::Result<_>>()
-            .map(Value::Object),
-        _ => Err(io::Error::other(format!(
-            "guest result contains a value of type {} that cannot be represented as JSON",
-            value.type_name()
-        ))),
-    }
-}
-
-fn charge_json(remaining: &mut usize, bytes: usize) -> io::Result<()> {
-    *remaining = remaining
-        .checked_sub(bytes)
-        .ok_or_else(|| io::Error::other("guest result exceeds the JSON conversion budget"))?;
-    Ok(())
 }
