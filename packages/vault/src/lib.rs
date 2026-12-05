@@ -13,9 +13,13 @@ mod observation;
 mod planner;
 mod planning;
 mod records;
+mod work;
+#[path = "internal/work.rs"]
+mod work_service;
 
 pub use planning::*;
 pub use records::*;
+pub use work::*;
 
 /// An opaque identity assigned by the host when a vault is initialized.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -244,6 +248,12 @@ pub enum VaultError {
         expected_revision: u64,
         current_revision: u64,
     },
+    /// The matching claim passed its host deadline.
+    LeaseExpired { task_id: String },
+    /// The caller does not hold the current claim with the supplied token.
+    ClaimReplaced { task_id: String },
+    /// The goal still owns at least one nonterminal task.
+    GoalHasOpenTasks { goal_id: String },
     /// An argument did not meet the operation's validation requirements.
     ValidationError { field: &'static str },
     /// The bound mode does not permit the operation.
@@ -274,6 +284,13 @@ impl fmt::Display for VaultError {
                 formatter,
                 "item {item_id} has revision {current_revision}, expected {expected_revision}"
             ),
+            Self::LeaseExpired { task_id } => write!(formatter, "claim for task {task_id} expired"),
+            Self::ClaimReplaced { task_id } => {
+                write!(formatter, "claim for task {task_id} does not match")
+            }
+            Self::GoalHasOpenTasks { goal_id } => {
+                write!(formatter, "goal {goal_id} has open tasks")
+            }
             Self::ValidationError { field } => write!(formatter, "invalid argument: {field}"),
             Self::CapabilityDenied { operation } => {
                 write!(formatter, "operation not permitted: {operation}")

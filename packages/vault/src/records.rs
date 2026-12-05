@@ -153,6 +153,12 @@ pub struct GoalPayload {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GoalResolution {
+    pub evaluation: String,
+    pub external_refs: Vec<Map<String, Value>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TaskPayload {
     pub goal_id: String,
     pub dedupe_key: String,
@@ -162,6 +168,23 @@ pub struct TaskPayload {
     pub required_capabilities: Vec<String>,
     pub priority: i64,
     pub not_before: Option<String>,
+}
+
+/// Execution metadata from a specific task revision.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TaskExecution {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim_summary: Option<ClaimSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Map<String, Value>>,
+}
+
+/// Public lease metadata. The claim token is returned separately to its owner.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ClaimSummary {
+    pub attempt_id: String,
+    pub owner: String,
+    pub expires_at: String,
 }
 
 pub type Trigger = PlannerRecord<TriggerState, TriggerPayload>;
