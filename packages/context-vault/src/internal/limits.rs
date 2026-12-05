@@ -175,7 +175,40 @@ pub(super) async fn result_to_json(
     value: ObjectRef<'_>,
     limits: FixtureLimits,
 ) -> Result<Value, ExecutionError> {
-    JsonBudget::new(limits).decode_json(value, 0).await
+    JsonBudget::new(limits).decode_json(value, 0, false).await
+}
+
+pub(super) async fn json_input(
+    value: &Value,
+    max_bytes: usize,
+) -> Result<MontyObject, ExecutionError> {
+    JsonBudget::new(FixtureLimits {
+        max_result_bytes: max_bytes,
+        ..FixtureLimits::default()
+    })
+    .encode_json(value, 0)
+    .await
+    .map_err(|error| {
+        if execution_error_kind(error.as_ref())
+            == FixtureErrorKind::Limit(FixtureLimit::ResultBytes)
+        {
+            limit_error(FixtureLimit::ArgsBytes)
+        } else {
+            error
+        }
+    })
+}
+
+pub(super) struct CallBudget(JsonBudget);
+
+impl CallBudget {
+    pub(super) fn new() -> Self {
+        Self(JsonBudget::new(FixtureLimits::default()))
+    }
+
+    pub(super) async fn decode(&mut self, value: ObjectRef<'_>) -> Result<Value, ExecutionError> {
+        self.0.decode_json(value, 0, true).await
+    }
 }
 
 pub(super) async fn operation_reply(
@@ -185,10 +218,8 @@ pub(super) async fn operation_reply(
     let mut budget = JsonBudget::new(FixtureLimits::default());
     match result {
         Ok(value) => {
-            let mut reply = OwnedReply(value);
-            Ok(ResumeValue::Return(
-                budget.encode_reply(&mut reply.0, 0).await?,
-            ))
+            let reply = OwnedReply(value);
+            Ok(ResumeValue::Return(budget.encode_json(&reply.0, 0).await?))
         }
         Err(message) => {
             budget.check_value(0).await?;
@@ -238,6 +269,7 @@ impl JsonBudget {
         &mut self,
         value: ObjectRef<'_>,
         depth: usize,
+        strict: bool,
     ) -> Result<Value, ExecutionError> {
         self.check_value(depth).await?;
         let kind = value.type_name();
@@ -254,21 +286,32 @@ impl JsonBudget {
                 Ok(Value::String(self.copy_string(string).await?))
             }
             "int" => {
-                let number = guest_integer(value)?;
+                let number = if strict {
+                    Number::from(
+                        value
+                            .as_int()
+                            .ok_or("integer argument is outside the signed 64-bit range")?,
+                    )
+                } else {
+                    guest_integer(value)?
+                };
                 self.charge_number(&number)?;
                 Ok(Value::Number(number))
             }
-            "float" if let Some(float) = value.as_float() => {
+            "float" if !strict && let Some(float) = value.as_float() => {
                 let number =
                     Number::from_f64(float).ok_or("guest result contains a non-finite float")?;
                 self.charge_number(&number)?;
                 Ok(Value::Number(number))
             }
-            "list" | "tuple" if let Some(items) = value.items() => {
+            "list" | "tuple"
+                if (kind == "list" || !strict)
+                    && let Some(items) = value.items() =>
+            {
                 self.charge_container(items.len())?;
                 let mut array = Vec::new();
                 for item in items {
-                    array.push(Box::pin(self.decode_json(item, depth + 1)).await?);
+                    array.push(Box::pin(self.decode_json(item, depth + 1, strict)).await?);
                 }
                 Ok(Value::Array(array))
             }
@@ -284,7 +327,7 @@ impl JsonBudget {
                         .ok_or("guest JSON object keys must be strings")?;
                     self.charge_key()?;
                     let key = self.copy_string(key).await?;
-                    let item = Box::pin(self.decode_json(item, depth + 1)).await?;
+                    let item = Box::pin(self.decode_json(item, depth + 1, strict)).await?;
                     object.insert(key, item);
                 }
                 Ok(Value::Object(object))
@@ -293,9 +336,9 @@ impl JsonBudget {
         }
     }
 
-    async fn encode_reply(
+    async fn encode_json(
         &mut self,
-        value: &mut Value,
+        value: &Value,
         depth: usize,
     ) -> Result<MontyObject, ExecutionError> {
         self.check_value(depth).await?;
@@ -312,15 +355,12 @@ impl JsonBudget {
                 self.charge_number(number)?;
                 host_number(number)?
             }
-            Value::String(string) => {
-                self.check_string(string).await?;
-                MontyObject::string(mem::take(string))
-            }
+            Value::String(string) => MontyObject::string(self.copy_string(string).await?),
             Value::Array(items) => {
                 self.charge_container(items.len())?;
                 let mut array = Vec::new();
                 for item in items {
-                    array.push(Box::pin(self.encode_reply(item, depth + 1)).await?);
+                    array.push(Box::pin(self.encode_json(item, depth + 1)).await?);
                 }
                 MontyObject::list(array)
             }
@@ -330,13 +370,12 @@ impl JsonBudget {
                 for (key, item) in entries {
                     self.charge_key()?;
                     let key = self.copy_string(key).await?;
-                    let item = Box::pin(self.encode_reply(item, depth + 1)).await?;
+                    let item = Box::pin(self.encode_json(item, depth + 1)).await?;
                     pairs.push((MontyObject::string(key), item));
                 }
                 MontyObject::dict(pairs)
             }
         };
-        *value = Value::Null;
         Ok(converted)
     }
 

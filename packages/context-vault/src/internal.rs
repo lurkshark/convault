@@ -29,13 +29,12 @@ use crate::{
     FixtureError, FixtureErrorKind, FixtureInterruption, FixtureLimit, FixtureLimits,
     FixtureOperations,
     limits::{
-        ExecutionError, HostWork, categorized_error, charge, check_input, limit_error,
+        ExecutionError, HostWork, categorized_error, charge, check_input, json_input, limit_error,
         operation_reply, result_to_json,
     },
 };
 
 const MODULE: &str = "ctx";
-const MODULE_STUB: &str = include_str!("../../../handoff/runtime/scripts/ctx_fixture.pyi");
 const ADD_OBSERVATION: &str = "fixture.add_observation";
 const READ_RECORD: &str = "fixture.read_record";
 const RECORD_ID: &str = "obs_fixture";
@@ -75,12 +74,70 @@ pub(super) async fn run_with_operations(
     operations: &mut dyn FixtureOperations,
     (invocation_timeout, interrupt): (Option<Duration>, impl Future<Output = ()> + Send),
 ) -> Result<Value, FixtureError> {
+    run_session(
+        worker,
+        GuestProgram {
+            source,
+            args: GuestArgs::Strings(args),
+            type_check,
+        },
+        limits,
+        &mut FixtureDispatch(operations),
+        None,
+        (invocation_timeout, interrupt),
+    )
+    .await
+}
+
+pub(super) struct GuestProgram<'a> {
+    pub source: &'a str,
+    pub args: GuestArgs<'a>,
+    pub type_check: bool,
+}
+
+pub(super) enum GuestArgs<'a> {
+    Strings(&'a BTreeMap<String, String>),
+    Json(&'a Value),
+}
+
+pub(super) trait GuestModule: Send {
+    const STUB: &'static str;
+    const FUNCTIONS: &'static [(&'static str, &'static str)];
+
+    fn call<'a>(
+        &'a mut self,
+        name: &'a str,
+        args: &'a CallArgs,
+    ) -> impl Future<Output = Result<Callback, ExecutionError>> + Send + 'a;
+}
+
+pub(super) enum Callback {
+    Reply(ResumeValue),
+    Unknown,
+    Invalid(&'static str),
+}
+
+pub(super) async fn run_session(
+    worker: &Path,
+    program: GuestProgram<'_>,
+    limits: FixtureLimits,
+    module: &mut impl GuestModule,
+    prints: Option<&mut String>,
+    (invocation_timeout, interrupt): (Option<Duration>, impl Future<Output = ()> + Send),
+) -> Result<Value, FixtureError> {
     let worker_error = |source| FixtureError::Worker {
         path: worker.to_owned(),
         source,
     };
     validate_worker(worker).await.map_err(worker_error)?;
-    check_input(source, args, limits).map_err(FixtureError::Execution)?;
+    let input_check = match program.args {
+        GuestArgs::Strings(args) => check_input(program.source, args, limits),
+        GuestArgs::Json(_) if program.source.len() > limits.max_source_bytes => {
+            Err(limit_error(FixtureLimit::SourceBytes))
+        }
+        GuestArgs::Json(_) => Ok(()),
+    };
+    input_check.map_err(FixtureError::Execution)?;
 
     let mut config = PoolConfig::subprocess(worker);
     // Each invocation owns its pool and needs only the worker it checks out.
@@ -94,9 +151,19 @@ pub(super) async fn run_with_operations(
         .map_err(|error| worker_error(io::Error::other(error)))?;
 
     let repl = ReplConfig {
-        script_name: "fixture.py".into(),
-        type_check,
-        type_check_stubs: Some("args: dict[str, str]\n".into()),
+        script_name: match program.args {
+            GuestArgs::Strings(_) => "fixture.py",
+            GuestArgs::Json(_) => "exec.py",
+        }
+        .into(),
+        type_check: program.type_check,
+        type_check_stubs: Some(
+            match program.args {
+                GuestArgs::Strings(_) => "args: dict[str, str]\n",
+                GuestArgs::Json(_) => "from typing import Any\nargs: Any\n",
+            }
+            .into(),
+        ),
         limits: Some(ResourceLimits {
             max_memory: Some(FIXTURE_MEMORY),
             max_feed_duration: Some(Duration::from_secs(2)),
@@ -111,12 +178,11 @@ pub(super) async fn run_with_operations(
     let result = match pool.checkout(&repl).await {
         Ok(checkout) => execute(
             checkout,
-            source,
-            args,
+            program,
             limits,
-            operations,
-            invocation_timeout,
-            interrupt,
+            module,
+            prints,
+            (invocation_timeout, interrupt),
         )
         .await
         .map_err(FixtureError::Execution),
@@ -185,12 +251,11 @@ async fn validate_worker(worker: &Path) -> io::Result<()> {
 
 async fn execute(
     mut checkout: Checkout,
-    source: &str,
-    args: &BTreeMap<String, String>,
+    program: GuestProgram<'_>,
     limits: FixtureLimits,
-    operations: &mut dyn FixtureOperations,
-    invocation_timeout: Option<Duration>,
-    interrupt: impl Future<Output = ()> + Send,
+    module: &mut impl GuestModule,
+    mut prints: Option<&mut String>,
+    (invocation_timeout, interrupt): (Option<Duration>, impl Future<Output = ()> + Send),
 ) -> Result<Value, ExecutionError> {
     let deadline = sleep(invocation_timeout.unwrap_or(INVOCATION_TIMEOUT));
     let expires_at = deadline.deadline();
@@ -209,6 +274,9 @@ async fn execute(
     let mut on_print = |_, text: &str| -> PrintFuture {
         if let Some(remaining) = print_remaining.checked_sub(text.len()) {
             print_remaining = remaining;
+            if let Some(output) = prints.as_deref_mut() {
+                output.push_str(text);
+            }
             Box::pin(ready(()))
         } else {
             print_exceeded.notify_one();
@@ -230,10 +298,17 @@ async fn execute(
         () = print_exceeded.notified() => Err(limit_error(FixtureLimit::PrintBytes)),
         result = async {
             let result = async {
-                let inputs = bind_inputs(args).await;
+                let inputs = match program.args {
+                    GuestArgs::Strings(args) => bind_inputs(args).await,
+                    GuestArgs::Json(args) => {
+                        let mut inputs = NamedValues::new();
+                        inputs.push("args", json_input(args, limits.max_args_bytes).await?);
+                        inputs
+                    }
+                };
                 yield_now().await;
                 let value = drive(
-                    &mut checkout, source, inputs, limits.max_fixture_calls, operations, &mut on_print,
+                    &mut checkout, program.source, inputs, limits.max_fixture_calls, module, &mut on_print,
                 ).await?;
                 result_to_json(value.as_ref(), limits).await
             }.await;
@@ -292,12 +367,12 @@ async fn discard_checkout(checkout: Checkout) -> bool {
         .is_ok_and(|status| status.is_some())
 }
 
-async fn drive(
+async fn drive<M: GuestModule>(
     checkout: &mut Checkout,
     source: &str,
     inputs: NamedValues,
     mut calls_remaining: usize,
-    operations: &mut dyn FixtureOperations,
+    module: &mut M,
     on_print: OnPrint<'_>,
 ) -> Result<MontyObject, ExecutionError> {
     let mut event = checkout
@@ -316,12 +391,12 @@ async fn drive(
             } => {
                 charge(&mut calls_remaining, 1, FixtureLimit::FixtureCalls)?;
                 let answer = if object_id.is_some() {
-                    Err("host objects are not exposed")
+                    Callback::Invalid("host objects are not exposed")
                 } else {
-                    FixtureCall::parse(&function_name, &args)
+                    module.call(&function_name, &args).await?
                 };
                 match answer {
-                    Ok(None) => checkout
+                    Callback::Unknown => checkout
                         .resume(ResumeValue::NotFound, on_print)
                         .await
                         .map_err(|error| {
@@ -329,12 +404,11 @@ async fn drive(
                                 exc.exc_type() == ExcType::NameError
                             })
                         })?,
-                    Ok(Some(call)) => {
-                        let reply = call.reply(operations).await?;
+                    Callback::Reply(reply) => {
                         yield_now().await;
                         checkout.resume(reply, on_print).await?
                     }
-                    Err(message) => checkout
+                    Callback::Invalid(message) => checkout
                         .resume(exception(ExcType::TypeError, message), on_print)
                         .await
                         .map_err(|error| {
@@ -350,7 +424,7 @@ async fn drive(
                 args,
                 ..
             } => {
-                let answer = os_call(&function_name, &args).await;
+                let answer = os_call::<M>(&function_name, &args).await;
                 let denied = matches!(answer, ResumeValue::NotHandled);
                 checkout.resume(answer, on_print).await.map_err(|error| {
                     categorize_rejection(error, FixtureErrorKind::HostAccessDenied, |exc| {
@@ -406,6 +480,24 @@ fn categorize_rejection(
         return categorized_error(kind, error);
     }
     error.into()
+}
+
+struct FixtureDispatch<'a>(&'a mut dyn FixtureOperations);
+
+impl GuestModule for FixtureDispatch<'_> {
+    const STUB: &'static str = include_str!("../../../handoff/runtime/scripts/ctx_fixture.pyi");
+    const FUNCTIONS: &'static [(&'static str, &'static str)] = &[
+        ("fixture_add_observation", ADD_OBSERVATION),
+        ("fixture_read_record", READ_RECORD),
+    ];
+
+    async fn call(&mut self, name: &str, args: &CallArgs) -> Result<Callback, ExecutionError> {
+        match FixtureCall::parse(name, args) {
+            Ok(None) => Ok(Callback::Unknown),
+            Ok(Some(call)) => Ok(Callback::Reply(call.reply(self.0).await?)),
+            Err(message) => Ok(Callback::Invalid(message)),
+        }
+    }
 }
 
 enum FixtureCall<'a> {
@@ -481,22 +573,18 @@ impl FixtureOperations for Fixture {
     }
 }
 
-async fn os_call(name: &str, args: &CallArgs) -> ResumeValue {
+async fn os_call<M: GuestModule>(name: &str, args: &CallArgs) -> ResumeValue {
     match name {
         IMPORT_CALL if args.arg(0).and_then(|arg| arg.as_str()) == Some(MODULE) => {
             ResumeValue::Return(MontyObject::module(
                 MODULE,
                 MontyUuid::from_u128(1),
-                [
+                M::FUNCTIONS.iter().map(|&(attribute, operation)| {
                     (
-                        MontyObject::string("fixture_add_observation"),
-                        MontyObject::function(ADD_OBSERVATION, None),
-                    ),
-                    (
-                        MontyObject::string("fixture_read_record"),
-                        MontyObject::function(READ_RECORD, None),
-                    ),
-                ],
+                        MontyObject::string(attribute),
+                        MontyObject::function(operation, None),
+                    )
+                }),
             ))
         }
         IMPORT_CALL => ResumeValue::NotFound,
@@ -512,7 +600,7 @@ async fn os_call(name: &str, args: &CallArgs) -> ResumeValue {
                     return exception(ExcType::TypeError, "module name must be a string");
                 };
                 let stub = if name == MODULE {
-                    MontyObject::string(MODULE_STUB)
+                    MontyObject::string(M::STUB)
                 } else {
                     MontyObject::none()
                 };

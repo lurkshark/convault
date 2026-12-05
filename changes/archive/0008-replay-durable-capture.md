@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: context-vault
-phase: impl
+phase: applied
 run: 20261205T225406-2e65fe5b5e6b18601f696ac5
 ---
 
@@ -49,12 +49,15 @@ Observation events in `changes` appear in `value.items` with `seq`, `subject_typ
 - The evals exercise the checkout and dispatch through the retained CLI entry point and Rust API. The rollback checks compare persisted row counts over all tables without requiring private table names. The evals read events through a fresh process and compare their sequences with the corresponding mutation receipts. The archive transition provides a stale revision and a second mutation name to test replay ordering.
 - After the audit findings were addressed, `fireweed verify replay-durable-capture` passed the evals gate with Monty 1.7.0. Of 57 evals, 41 passed. All 12 capture evals failed on the missing CLI dispatch or Rust stub, and four initialization evals found schema 2 where they expected 3.
 - Implementation can replace `packages/context-vault/src/internal/execute.rs` for the execution report, operation dispatch and fault handling, extend `packages/context-vault/src/internal.rs` and `packages/context-vault/src/internal/limits.rs` for the shared bounded Monty session, and add the numbered migration and transactional storage in `packages/context-vault/src/internal/store.rs`. The CLI can delegate to the Rust API from `packages/context-vault/src/internal/probe.rs`. All of these files are implementation-writable.
+- Implementation verification passed with Monty 1.7.0 and all 57 evals green. The capture example ran in independent CLI processes on fresh and upgraded v2 vaults, with v1 upgrade and rollback coverage retained. The Rust fault evals confirmed precommit rollback, postcommit reply recovery and receipt preservation on later execution failures.
+
 ## Provenance
 
 - evals 2026-12-05T23:01:18.01168Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=56 failing=15 passing=41
 - audit 2026-12-05T23:03:01.926982Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-05T23:07:04.787845Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=57 failing=16 passing=41
 - audit 2026-12-05T23:07:39.789826Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-05T23:15:14.619664Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=57 failing=0 passing=57
 
 ## Audit
 
