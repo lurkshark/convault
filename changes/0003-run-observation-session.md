@@ -1,8 +1,13 @@
 ---
 module: runtime
+phase: audit
+run: 20261205T033847-579d34304d1f709d7c891923
 set:
-  depends_on: [vault]
-  interface: [src/lib.rs, Cargo.toml]
+    depends_on:
+        - vault
+    interface:
+        - src/lib.rs
+        - Cargo.toml
 ---
 
 ## Motivation
@@ -15,10 +20,10 @@ Expose Rust execution of program source and a JSON args object against a caller-
 
 ## Added
 
-### new:observation-session
+### RUN-001
 A fresh Monty session MUST support import context, injected args, and the v0.2 add_observation, read_item and get_receipt signatures in handoff/contracts/context_api.pyi. Host results must cross as plain Python values. Accept supported positional and keyword arguments and reject unknown, duplicate or missing arguments before any mutation. Source cannot supply host metadata, change vault or enlarge the caller's capabilities. Map structured vault failures to stable error codes.
 
-### new:isolated-execution
+### RUN-002
 Each invocation MUST start with fresh Python globals. The host captures guest print output separately from the last expression and converts supported JSON values without losing types. Only explicitly supplied host operations are callable. Apply bounded memory, host calls and execution time to guest computation. Subsequent invocations can read committed data through the bound vault.
 
 ## Modified
@@ -26,3 +31,18 @@ Each invocation MUST start with fresh Python globals. The host captures guest pr
 ## Removed
 
 ## Decisions
+
+- An explicit `MONTY_BINARY` takes precedence over `PATH`, including when the selected executable is missing or mismatched. The runtime reports `WORKER_MISSING` or `WORKER_VERSION_MISMATCH` at construction.
+- Rust callers pass host-selected limits for memory, host calls and guest execution time. Exhaustion reports `LIMIT_EXCEEDED` with `details.resource` set to `memory`, `host_calls` or `time`.
+- Guest call signature errors use `GUEST_ERROR`. Missing items and missing revisions use `NOT_FOUND` with `details.item_id` and, for a missing revision, `details.revision`; captured stdout remains available on an execution error.
+
+## Notes
+
+- `cargo test --offline -p runtime --tests --no-fail-fast` exercised the runtime evals against the stub. The final `fireweed verify run-observation-session --json` accepted four fail-first cases for RUN-001 and six for RUN-002. RUN-001 observed the missing guest execution and error mappings. RUN-002 observed the missing fresh execution, limits and worker selection. Fireweed reported a nonblocking eval-to-disposable line-ratio warning against the stub.
+- The workspace Cargo boundary hook and runtime formatting check passed.
+- The retained API in `packages/runtime/src/lib.rs` delegates to the disposable `packages/runtime/src/internal.rs`. Replace that stub to implement worker discovery and pool checkout, fresh execution and budgets, guest value conversion, and the bound vault calls and error translation.
+- The installed worker reported `monty-runtime 1.7.0`. The standalone pool probe against that worker completed the `context` import and plain dictionary callback. The worker also enforced the finite loop's 10 ms execution budget used by the time-limit eval.
+## Provenance
+
+- evals 2026-12-05T03:46:51.143661Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=10 failing=10 passing=0
+

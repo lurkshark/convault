@@ -9,3 +9,4 @@ monty-pool = "=1.7.0"
 monty-types = "=1.7.0"
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "time", "io-util"] }
+vault = { path = "../vault" }

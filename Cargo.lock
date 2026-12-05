@@ -1044,6 +1044,7 @@ dependencies = [
  "monty-types",
  "serde_json",
  "tokio",
+ "vault",
 ]
 
 [[package]]
