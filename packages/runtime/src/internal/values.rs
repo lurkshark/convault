@@ -52,12 +52,26 @@ fn push_json(value: Value, graph: &mut MontyGraph) -> NodeId {
     graph.push(node)
 }
 
-pub(super) fn to_json(value: ObjectRef<'_>, mut budget: usize) -> Result<Value, ExecutionError> {
+pub(super) fn encoded_size(value: &Value) -> usize {
+    let mut bytes = JsonBytes(usize::MAX);
+    serde_json::to_writer(&mut bytes, value).expect("JSON values can be encoded");
+    usize::MAX - bytes.0
+}
+
+pub(super) fn to_json(
+    value: ObjectRef<'_>,
+    mut budget: usize,
+) -> Result<(Value, usize), ExecutionError> {
     let mut budget = JsonBudget {
         memory: &mut budget,
         encoded: Some(JsonBytes(MAX_RESULT_JSON_BYTES)),
     };
-    convert(value, &mut budget, MAX_RESULT_JSON_DEPTH)
+    let value = convert(value, &mut budget, MAX_RESULT_JSON_DEPTH)?;
+    let remaining = budget
+        .encoded
+        .expect("result conversion uses a size budget")
+        .0;
+    Ok((value, MAX_RESULT_JSON_BYTES - remaining))
 }
 
 pub(super) fn argument_to_json(
