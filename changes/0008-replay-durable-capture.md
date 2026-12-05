@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: context-vault
-phase: evals
+phase: audit
 run: 20261205T225406-2e65fe5b5e6b18601f696ac5
 ---
 
@@ -39,15 +39,21 @@ A rollback before commit MUST leave none of the mutation durable. Lost reply aft
 
 An actor that is empty or consists only of whitespace, and an empty mutation request ID, are invalid.
 
+The initial checked dispatch includes the Observation `set_state` transition from `active` to `archived` with work and an expected revision. For event inspection it includes the read-granted first page of `changes` with empty filters, `after_seq=0`, and a bounded `limit`.
+
+Observation events in `changes` appear in `value.items` with `seq`, `subject_type` (`item`), `kind`, `id`, `revision`, and `change` (`create` or `state_change`). For these single-event mutations, `seq` equals the receipt's `commit_seq`.
+
 ## Notes
 
 - `fireweed verify replay-durable-capture` passed the evals gate. With Monty 1.7.0, `cargo nextest run --offline -p context-vault --no-fail-fast -E 'kind(test)'` ran 56 tests. All 11 new evals failed on the missing CLI dispatch or disposable Rust stub. Four CV-007 evals reached the new version assertion and reported schema 2 instead of 3. The other 41 passed.
-- The evals exercise the checkout and dispatch through the retained CLI entry point and Rust API. The rollback checks compare persisted row counts over all tables without requiring private table names. The exact item and receipt are checked through guest reads, and the event sequence is checked through mutation receipts. Comparing different mutation names and replaying after a revision change require mutation entry points beyond this slice.
+- The evals exercise the checkout and dispatch through the retained CLI entry point and Rust API. The rollback checks compare persisted row counts over all tables without requiring private table names. The evals read events through a fresh process and compare their sequences with the corresponding mutation receipts. The archive transition provides a stale revision and a second mutation name to test replay ordering.
+- After the audit findings were addressed, `fireweed verify replay-durable-capture` passed the evals gate with Monty 1.7.0. Of 57 evals, 41 passed. All 12 capture evals failed on the missing CLI dispatch or Rust stub, and four initialization evals found schema 2 where they expected 3.
 - Implementation can replace `packages/context-vault/src/internal/execute.rs` for the execution report, operation dispatch and fault handling, extend `packages/context-vault/src/internal.rs` and `packages/context-vault/src/internal/limits.rs` for the shared bounded Monty session, and add the numbered migration and transactional storage in `packages/context-vault/src/internal/store.rs`. The CLI can delegate to the Rust API from `packages/context-vault/src/internal/probe.rs`. All of these files are implementation-writable.
 ## Provenance
 
 - evals 2026-12-05T23:01:18.01168Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=56 failing=15 passing=41
 - audit 2026-12-05T23:03:01.926982Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- evals 2026-12-05T23:07:04.787845Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=57 failing=16 passing=41
 
 ## Audit
 

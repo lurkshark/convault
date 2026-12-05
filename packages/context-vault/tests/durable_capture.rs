@@ -32,6 +32,17 @@ ctx.create_item(
 const RECEIPT: &str = "import ctx\nctx.get_receipt(args['request_id'])";
 const CURRENT: &str = "import ctx\nctx.get_item(args['id'])";
 const EXACT: &str = "import ctx\nctx.get_item(args['id'], revision=args['revision'])";
+const CHANGES: &str = r#"
+import ctx
+ctx.changes("capture-eval", filters={}, after_seq=0, limit=10)
+"#;
+const SET_STATE: &str = r#"
+import ctx
+ctx.set_state(
+    args["id"], args["state"], expected_revision=args["revision"],
+    request_id=args["request_id"],
+)
+"#;
 
 #[tokio::test]
 async fn test_cv_008_capture_example_recovers_exact_value_in_independent_processes() {
@@ -108,6 +119,12 @@ async fn assert_capture_roundtrip(case: &CaptureCase, info: &Value) {
         &json!({"value": create["value"], "receipt": receipt}),
     );
 
+    let events = case.events().await;
+    let [event] = events.as_slice() else {
+        panic!("expected one creation event, got {events:?}");
+    };
+    assert_observation_event(event, reference, receipt, "create");
+
     // Reads may maintain retrieval bookkeeping. Compare row counts across replay itself.
     let before_replay = case.row_counts();
     let retried = completed(case.example(ACTOR, "read,work", &args, true).await);
@@ -122,6 +139,104 @@ async fn assert_capture_roundtrip(case: &CaptureCase, info: &Value) {
     assert_domain_error(&conflict["value"], "IDEMPOTENCY_CONFLICT");
     assert_empty_array(&conflict["receipts"]);
     assert_eq!(case.receipt(ACTOR, "read,work", REQUEST).await, looked_up);
+    assert_eq!(case.events().await, events);
+}
+
+#[tokio::test]
+async fn test_cv_008_replay_precedes_stale_revision_and_detects_operation_conflict() {
+    let case = CaptureCase::new();
+    case.initialize().await;
+    let creation_args = capture_args(REQUEST);
+    let created = completed(
+        case.example(ACTOR, "read,work", &creation_args, false)
+            .await,
+    );
+    let create = &created["value"];
+    let create_receipt = assert_created(create, REQUEST);
+    let original = &create["value"];
+    let mut args = original["ref"].clone();
+    args["state"] = json!("archived");
+    args["request_id"] = json!("archive-01");
+
+    let archived = completed(case.script(ACTOR, "work", SET_STATE, &args).await);
+    let archive = &archived["value"];
+    let archive_value = &archive["value"];
+    assert_eq!(archive["ok"].as_bool(), Some(true));
+    assert_eq!(archive_value["item"]["state"], "archived");
+    assert_eq!(archive_value["item"]["body"], BODY);
+    assert_eq!(
+        archive_value["ref"],
+        json!({"vault_id": args["vault_id"], "id": args["id"], "revision": 2})
+    );
+    let archive_receipt = &archive["receipt"];
+    assert_eq!(archive_receipt["request_id"], args["request_id"]);
+    assert_eq!(archive_receipt["operation"], "set_state");
+    assert_eq!(archive_receipt["replayed"].as_bool(), Some(false));
+    assert_eq!(archive_receipt["changed"].as_bool(), Some(true));
+    assert!(
+        archive_receipt["commit_seq"].as_u64().unwrap()
+            > create_receipt["commit_seq"].as_u64().unwrap()
+    );
+    assert_eq!(archived["receipts"], json!([archive_receipt]));
+
+    let events = case.events().await;
+    let [creation, state_change] = events.as_slice() else {
+        panic!("expected the creation and archive events, got {events:?}");
+    };
+    assert_observation_event(creation, &original["ref"], create_receipt, "create");
+    assert_observation_event(
+        state_change,
+        &archive_value["ref"],
+        archive_receipt,
+        "state_change",
+    );
+
+    let replay = completed(case.script(ACTOR, "work", SET_STATE, &args).await);
+    assert_replay(&replay["value"], archive);
+    assert_eq!(replay["receipts"], json!([replay["value"]["receipt"]]));
+    let capture_replay = completed(case.example(ACTOR, "work", &creation_args, false).await);
+    assert_replay(&capture_replay["value"], create);
+
+    // All three calls have valid arguments and expect a revision other than the current one.
+    let mut different_revision = args.clone();
+    different_revision["revision"] = json!(3);
+    let mut other_operation_key = args.clone();
+    other_operation_key["request_id"] = json!(REQUEST);
+    let mut unused_key = args.clone();
+    unused_key["request_id"] = json!("unused-archive-key");
+    for (attempt, code) in [
+        (different_revision, "IDEMPOTENCY_CONFLICT"),
+        (other_operation_key, "IDEMPOTENCY_CONFLICT"),
+        (unused_key, "REVISION_CONFLICT"),
+    ] {
+        let report = completed(case.script(ACTOR, "work", SET_STATE, &attempt).await);
+        assert_domain_error(&report["value"], code);
+        assert_empty_array(&report["receipts"]);
+    }
+
+    let stored = case.receipt(ACTOR, "read,work", REQUEST).await;
+    assert_read(
+        &stored,
+        &json!({"value": original, "receipt": create_receipt}),
+    );
+    let stored = case.receipt(ACTOR, "read,work", "archive-01").await;
+    assert_read(
+        &stored,
+        &json!({"value": archive_value, "receipt": archive_receipt}),
+    );
+    assert_domain_error(
+        &case.receipt(ACTOR, "read,work", "unused-archive-key").await,
+        "NOT_FOUND",
+    );
+
+    let current = completed(case.script(ACTOR, "read", CURRENT, &args).await);
+    assert_read(&current["value"], archive_value);
+    let exact = completed(case.script(ACTOR, "read", EXACT, &args).await);
+    assert_read(
+        &exact["value"],
+        &json!({"ref": original["ref"], "item": original["item"]}),
+    );
+    assert_eq!(case.events().await, events);
 }
 
 #[tokio::test]
@@ -392,15 +507,24 @@ async fn test_cv_009_precommit_fault_rolls_back_and_retry_can_create() {
         &case.receipt(ACTOR, "read,work", REQUEST).await,
         "NOT_FOUND",
     );
+    assert!(
+        case.events().await.is_empty(),
+        "rollback left a semantic event"
+    );
 
     let retried = completed(case.example(ACTOR, "read,work", &args, false).await);
-    assert_created(&retried["value"], REQUEST);
+    let receipt = assert_created(&retried["value"], REQUEST);
     let committed = &retried["value"]["value"];
     let exact = completed(case.script(ACTOR, "read", EXACT, &committed["ref"]).await);
     assert_read(
         &exact["value"],
         &json!({"ref": committed["ref"], "item": committed["item"]}),
     );
+    let events = case.events().await;
+    let [event] = events.as_slice() else {
+        panic!("expected one creation event after retry, got {events:?}");
+    };
+    assert_observation_event(event, &committed["ref"], receipt, "create");
 }
 
 #[tokio::test]
@@ -615,6 +739,15 @@ fn assert_read(envelope: &Value, expected: &Value) {
     assert_eq!(&envelope["value"], expected);
 }
 
+fn assert_observation_event(event: &Value, reference: &Value, receipt: &Value, change: &str) {
+    assert_eq!(event["seq"], receipt["commit_seq"]);
+    assert_eq!(event["subject_type"], "item");
+    assert_eq!(event["kind"], "observation");
+    assert_eq!(event["id"], reference["id"]);
+    assert_eq!(event["revision"], reference["revision"]);
+    assert_eq!(event["change"], change);
+}
+
 fn assert_domain_error(envelope: &Value, code: &str) {
     assert_eq!(envelope["ok"].as_bool(), Some(false), "{envelope}");
     assert_eq!(envelope.get("receipt"), Some(&Value::Null));
@@ -737,6 +870,18 @@ impl CaptureCase {
             .script(actor, grants, RECEIPT, &json!({"request_id": request_id}))
             .await;
         completed(output)["value"].clone()
+    }
+
+    async fn events(&self) -> Vec<Value> {
+        let report = completed(self.script(ACTOR, "read", CHANGES, &Value::Null).await);
+        let envelope = &report["value"];
+        assert_eq!(envelope["ok"].as_bool(), Some(true), "{envelope}");
+        assert_eq!(envelope.get("receipt"), Some(&Value::Null));
+        assert_empty_array(&report["receipts"]);
+        envelope["value"]["items"]
+            .as_array()
+            .expect("semantic events on the first changes page")
+            .clone()
     }
 
     async fn execute(
