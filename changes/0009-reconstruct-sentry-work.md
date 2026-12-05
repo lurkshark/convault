@@ -1,5 +1,6 @@
 ---
 module: app
+already_satisfied: [new:planner-processes, new:worker-processes, new:historical-context]
 ---
 
 ## Motivation
@@ -26,3 +27,7 @@ Across CLI invocations a supported Assessment created before any goal MUST be re
 ## Removed
 
 ## Decisions
+
+## Notes
+
+All three process scenarios ran successfully against the CLI built with the completed runtime adapter at 5354c46. The same driver failed against the earlier 3dd059a CLI on list_items, claim_next_task and create_assessment respectively. Retain the scenarios as app regressions for behavior now supplied by its providers.
