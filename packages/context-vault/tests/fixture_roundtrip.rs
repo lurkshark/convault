@@ -148,14 +148,18 @@ impl Drop for WorkerDirectory {
     }
 }
 
-async fn assert_worker_rejected(worker: &Path) {
+async fn assert_worker_rejected(worker: &Path) -> FixtureError {
     let invalid_source = "def";
-    let outcome = run_fixture(worker, invalid_source, &BTreeMap::new(), true).await;
+    let error = run_fixture(worker, invalid_source, &BTreeMap::new(), true)
+        .await
+        .expect_err("expected worker rejection before parsing guest source");
     assert!(
-        matches!(&outcome, Err(FixtureError::Worker { path, .. }) if path == worker),
-        "expected worker rejection for {} before parsing guest source, got {outcome:?}",
-        worker.display()
+        matches!(&error, FixtureError::Worker { path, .. } if path == worker),
+        "expected worker rejection for {} before parsing guest source, got {:?}",
+        worker.display(),
+        error.kind()
     );
+    error
 }
 
 #[tokio::test]
@@ -218,6 +222,162 @@ async fn test_cv_002_requires_a_successful_exact_worker_version() {
             worker.display()
         );
     }
+}
+
+#[cfg(unix)]
+mod worker_version {
+    use std::{
+        io,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    use tokio::time;
+
+    use super::*;
+
+    #[test]
+    fn test_cv_002_probe_bounds_oversized_version_diagnostic() {
+        let directory = WorkerDirectory::new();
+        let worker = version_worker(
+            &directory,
+            "printf 'synthetic worker help\\n%01048576d\\n' 0",
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_cv"))
+            .arg("probe")
+            .arg(&worker)
+            .output()
+            .expect("run cv probe with a help banner in place of the version");
+
+        assert!(!output.status.success(), "cv accepted a worker help banner");
+        assert_session_not_started(&worker);
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains(worker.to_str().unwrap()));
+        assert!(
+            output.stdout.len() + output.stderr.len() < 4096,
+            "cv emitted {} stdout bytes and {} stderr bytes for the oversized reply",
+            output.stdout.len(),
+            output.stderr.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cv_002_rejects_oversized_version_even_when_it_trims_to_expected() {
+        let directory = WorkerDirectory::new();
+        let version_script = format!("printf '%1048576s%s\\n' '' '{WORKER_VERSION}'");
+        let worker = version_worker(&directory, &version_script);
+
+        assert_worker_rejected(&worker).await;
+        assert_session_not_started(&worker);
+    }
+
+    #[tokio::test]
+    async fn test_cv_002_rejects_oversized_version_before_eof_and_cleans_up() {
+        let directory = WorkerDirectory::new();
+        let worker = version_worker(
+            &directory,
+            r#"printf '%s\n' "$$" > "$0.pid"
+trap '' PIPE
+printf '%01048576d' 0
+exec /bin/sleep 30"#,
+        );
+
+        time::timeout(Duration::from_secs(3), assert_worker_rejected(&worker))
+            .await
+            .expect("reject oversized stdout while the worker keeps the stream open");
+        assert_session_not_started(&worker);
+        assert_version_worker_exited(&worker).await;
+    }
+
+    #[tokio::test]
+    async fn test_cv_002_times_out_a_stalled_version_probe_and_cleans_up() {
+        let directory = WorkerDirectory::new();
+        let worker = version_worker(
+            &directory,
+            "printf '%s\\n' \"$$\" > \"$0.pid\"\nexec /bin/sleep 30",
+        );
+
+        let error = time::timeout(Duration::from_secs(10), assert_worker_rejected(&worker))
+            .await
+            .expect("the worker version probe must have a startup timeout");
+        assert!(
+            matches!(error, FixtureError::Worker { source, .. } if source.kind() == io::ErrorKind::TimedOut),
+            "expected a version probe timeout"
+        );
+        assert_session_not_started(&worker);
+        assert_version_worker_exited(&worker).await;
+    }
+
+    #[tokio::test]
+    async fn test_cv_002_accepts_matching_version_with_large_stderr() {
+        let directory = WorkerDirectory::new();
+        let worker = write_worker(
+            &directory,
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    printf 'synthetic worker stderr\n%01048576d\n' 0 >&2
+fi
+exec "$0.real" "$@"
+"#,
+        );
+        symlink(matching_worker(), worker.with_extension("real")).unwrap();
+
+        let result = run_fixture(&worker, "42", &BTreeMap::new(), true)
+            .await
+            .expect("run a fixture when only stderr is noisy");
+        assert_eq!(result, json!(42));
+    }
+
+    fn version_worker(directory: &WorkerDirectory, version_script: &str) -> PathBuf {
+        let script = format!(
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    {version_script}
+    exit 0
+fi
+: > "$0.started"
+exit 1
+"#
+        );
+        write_worker(directory, &script)
+    }
+
+    fn write_worker(directory: &WorkerDirectory, script: &str) -> PathBuf {
+        let worker = directory.0.join("version-worker");
+        fs::write(&worker, script).unwrap();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        worker
+    }
+
+    fn assert_session_not_started(worker: &Path) {
+        assert!(
+            !worker.with_extension("started").exists(),
+            "a session started after version rejection"
+        );
+    }
+
+    async fn assert_version_worker_exited(worker: &Path) {
+        let pid =
+            fs::read_to_string(worker.with_extension("pid")).expect("read version worker PID");
+        let pid = pid.trim();
+        time::timeout(Duration::from_secs(2), async {
+            while signal_worker("-0", pid) {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the rejected version worker must exit");
+    }
+}
+
+#[cfg(unix)]
+fn signal_worker(signal: &str, pid: &str) -> bool {
+    assert!(pid.parse::<u32>().is_ok_and(|pid| pid > 0));
+    Command::new("/bin/kill")
+        .args([signal, pid])
+        .output()
+        .expect("signal the observed worker PID")
+        .status
+        .success()
 }
 
 fn assert_execution_failure(outcome: Result<Value, FixtureError>, expected: FixtureErrorKind) {
@@ -627,15 +787,5 @@ exec "$0.real" "$@" > "$0.pipe"
             }
             time::sleep(Duration::from_millis(5)).await;
         }
-    }
-
-    fn signal_worker(signal: &str, pid: &str) -> bool {
-        assert!(pid.parse::<u32>().is_ok_and(|pid| pid > 0));
-        Command::new("/bin/kill")
-            .args([signal, pid])
-            .output()
-            .expect("signal the observed worker PID")
-            .status
-            .success()
     }
 }
