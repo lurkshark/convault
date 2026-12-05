@@ -30,10 +30,9 @@ Fireweed recorded fail-first evals, independent audits and passing implementatio
 
 - CV-002 now caps raw version stdout at 256 bytes, discards version stderr, and terminates a rejected probe. Before the fix, a one-megabyte version banner was copied into the CLI diagnostic. The regression verifies prompt rejection with a bounded diagnostic, including when stdout stays open. [Worker startup](changes/archive/0004-bound-worker-version-response.md)
 - CV-005 keeps caller interruption and deadlines active through bound input construction and final JSON conversion. Real-worker evals cover a zero deadline and interruption after the final worker reply arrives. [Invocation deadline](changes/archive/0005-honor-invocation-through-conversion.md)
+- CV-006 lets a Rust caller supply add-observation and read-record operations for one invocation. The checked guest received their nested results, including an exact `u64::MAX`. Invalid calls reached neither operation, and replies exceeding the byte or depth budget failed. The adapter uses Monty 1.7.0's public value APIs. [Operation binding](changes/archive/0006-bind-fixture-operations.md) · [Integration evals](packages/context-vault/tests/support/fixture_operations.rs)
 
-With both fixes applied at `52d7415`, all 32 evals passed with zero skipped on the worker recorded below. The CLI printed `"roundtrip-ok"`. Full Fireweed CI passed with the follow-up change in the queue. `cargo fmt --all --check` and `cargo clippy --all-targets --offline --locked -- -D warnings` also passed.
-
-The remaining review change supplies host operations per invocation and replaces direct use of Monty's unstable graph representation. Fireweed reported P07 because five applied changes are awaiting approval on the shared base. [Queued change](changes/0006-bind-fixture-operations.md)
+At implementation commit `35f18cc`, all 38 evals passed with zero skipped against the worker recorded below. The CLI printed `"roundtrip-ok"`. Full `fireweed ci origin/main..HEAD` passed and the queue was empty. Formatting and Clippy passed with `cargo fmt --all --check` and `cargo clippy --all-targets --offline --locked -- -D warnings`.
 
 ### Tested host and worker
 
