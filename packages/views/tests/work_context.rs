@@ -5,10 +5,11 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{Value, json};
 use support::TestDirectory;
 use vault::{
-    AddObservation, Assessment, BasisRef, Changes, ClaimNextTask, ClaimResult, CompleteTask,
-    CreateAssessment, CreatePolicyItem, EnsureGoal, EnsureTask, FinishGoal, Goal, GoalDecision,
-    Mode, Observation, PolicyItem, PolicyKind, ReadItem, Record, SourceRef, Task, UpdateItem,
-    UpdatePolicyItem, Vault, VaultError, VaultSession,
+    AddObservation, Assessment, AssessmentDecision, BasisRef, Changes, ClaimNextTask, ClaimResult,
+    CompleteTask, CreateAssessment, CreatePolicyItem, EnsureGoal, EnsureTask, FinishGoal, Goal,
+    GoalDecision, LinkItems, Mode, Observation, ObservationState, PeekNextTask, PolicyItem,
+    PolicyKind, ReadItem, Record, SetAssessmentState, SetObservationState, SourceRef, Task,
+    UpdateItem, UpdatePolicyItem, Vault, VaultError, VaultSession,
 };
 use views::{ViewError, get_assessment_context, get_goal_context, get_task_context};
 
@@ -648,5 +649,225 @@ fn test_vw_002_task_brief_rejects_budget_that_cannot_fit_guardrails() {
     assert_eq!(
         view["goal"]["payload"]["acceptance_criteria"],
         json!(goal.payload.acceptance_criteria)
+    );
+}
+
+fn basis_entry<'a>(view: &'a Value, item_id: &str, revision: u64) -> &'a Value {
+    view["basis"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| {
+            entry["link"]["relation"] == "based_on"
+                && entry["link"]["target_id"] == item_id
+                && entry["link"]["target_revision"] == revision
+        })
+        .expect("the original basis link is present")
+}
+
+#[test]
+fn test_vw_003_content_review_compares_each_pinned_revision_with_current_content() {
+    let directory = TestDirectory::new();
+    let vault = Vault::initialize(&directory.0).unwrap();
+    let work = vault.session("analyst", Mode::Work);
+    let original = assess(&work, "retry hypothesis", vec![]);
+    let current = revise_assessment(&work, &original, "The parser rejected the response.");
+    assert!(current.content_revision > original.content_revision);
+    let subject = assess(
+        &work,
+        "checkout assessment",
+        vec![
+            basis(&original.id, original.revision),
+            basis(&current.id, current.revision),
+        ],
+    );
+
+    let reader = vault.session("reviewer", Mode::Read);
+    let view = brief(
+        get_assessment_context(&reader, &subject.id, MAX_BYTES),
+        MAX_BYTES,
+    );
+    assert_eq!(view["assessment"], json!(subject));
+    assert_eq!(view["basis"].as_array().unwrap().len(), 2);
+    let older = basis_entry(&view, &original.id, original.revision);
+    let latest = basis_entry(&view, &current.id, current.revision);
+    assert_eq!(older["record"], json!(original));
+    assert_eq!(latest["record"], json!(current));
+    assert!(latest["review"].is_null());
+    assert_eq!(
+        older["review"]["content_revision"], current.content_revision,
+        "the older pin should identify the current content revision"
+    );
+    assert!(older["review"]["state"].is_null());
+
+    let brief_bytes = serde_json::to_vec(&view).unwrap().len();
+    let budget = brief_bytes - 1;
+    let error = get_assessment_context(&reader, &subject.id, budget)
+        .expect_err("pinned evidence and its review signal must fit together");
+    assert!(matches!(
+        error,
+        ViewError::BudgetExceeded { item_id, max_bytes, minimum_required_bytes }
+            if item_id == subject.id && max_bytes == budget && minimum_required_bytes == brief_bytes
+    ));
+}
+
+#[test]
+fn test_vw_003_lifecycle_review_preserves_history_and_task_eligibility() {
+    let directory = TestDirectory::new();
+    let vault = Vault::initialize(&directory.0).unwrap();
+    let work = vault.session("planner", Mode::Work);
+    let trace = capture(&work, "gateway-run");
+    let hypothesis = assess(&work, "gateway hypothesis", vec![]);
+    let superseded = assess(&work, "earlier interpretation", vec![]);
+    let subject = assess(
+        &work,
+        "checkout assessment",
+        vec![
+            basis(&trace.id, trace.revision),
+            basis(&hypothesis.id, hypothesis.revision),
+            basis(&superseded.id, superseded.revision),
+        ],
+    );
+    let goal = goal(
+        &work,
+        vec![],
+        vec![],
+        vec![basis(&subject.id, subject.revision)],
+    );
+    let task = task(&work, &goal);
+    let eligible_task = || {
+        work.peek_next_task(PeekNextTask { capabilities: None })
+            .unwrap()
+    };
+    assert_eq!(eligible_task(), Some(task.clone()));
+
+    let revised = revise_assessment(&work, &hypothesis, "The gateway trace was inconclusive.");
+    let retracted = work
+        .set_assessment_state(SetAssessmentState {
+            assessment_id: hypothesis.id.clone(),
+            expected_revision: revised.revision,
+            state: AssessmentDecision::Retracted,
+            reason: "The trace came from a different environment.".into(),
+            replacement_id: None,
+            expected_replacement_revision: None,
+            request_id: "retract-gateway-hypothesis".into(),
+        })
+        .unwrap()
+        .item;
+    let archived = work
+        .set_observation_state(SetObservationState {
+            item_id: trace.id.clone(),
+            expected_revision: trace.revision,
+            state: ObservationState::Archived,
+            request_id: "archive-gateway-trace".into(),
+        })
+        .unwrap()
+        .item;
+    let successor = assess(&work, "follow-up interpretation", vec![]);
+    let retired = work
+        .set_assessment_state(SetAssessmentState {
+            assessment_id: superseded.id.clone(),
+            expected_revision: superseded.revision,
+            state: AssessmentDecision::Superseded,
+            reason: "The follow-up covers the missing requests.".into(),
+            replacement_id: Some(successor.id),
+            expected_replacement_revision: Some(successor.revision),
+            request_id: "supersede-earlier-interpretation".into(),
+        })
+        .unwrap()
+        .item;
+    assert_eq!(archived.content_revision, trace.content_revision);
+    assert_eq!(retired.content_revision, superseded.content_revision);
+
+    let reopened = Vault::open(&directory.0).unwrap();
+    let reader = reopened.session("fresh-reviewer", Mode::Read);
+    let view = brief(
+        get_assessment_context(&reader, &subject.id, MAX_BYTES),
+        MAX_BYTES,
+    );
+    assert_eq!(view["assessment"], json!(subject));
+    assert_eq!(view["basis"].as_array().unwrap().len(), 3);
+    assert_eq!(eligible_task(), Some(task));
+    let goal_view = brief(get_goal_context(&reader, &goal.id, MAX_BYTES), MAX_BYTES);
+    assert_eq!(goal_view["goal"], json!(goal));
+
+    let trace_basis = basis_entry(&view, &trace.id, trace.revision);
+    let hypothesis_basis = basis_entry(&view, &hypothesis.id, hypothesis.revision);
+    let earlier_basis = basis_entry(&view, &superseded.id, superseded.revision);
+    assert_eq!(trace_basis["record"], json!(trace));
+    assert_eq!(hypothesis_basis["record"], json!(hypothesis));
+    assert_eq!(earlier_basis["record"], json!(superseded));
+    assert_eq!(
+        [
+            trace_basis["review"]["state"].as_str(),
+            hypothesis_basis["review"]["state"].as_str(),
+            earlier_basis["review"]["state"].as_str(),
+        ],
+        [Some("archived"), Some("retracted"), Some("superseded")],
+        "each lifecycle signal should identify the current state of its own basis record"
+    );
+    assert!(trace_basis["review"]["content_revision"].is_null());
+    assert!(earlier_basis["review"]["content_revision"].is_null());
+    assert_eq!(
+        hypothesis_basis["review"]["content_revision"],
+        retracted.content_revision
+    );
+}
+
+#[test]
+fn test_vw_003_reads_metadata_and_indirect_edits_do_not_signal_a_review() {
+    let directory = TestDirectory::new();
+    let vault = Vault::initialize(&directory.0).unwrap();
+    let work = vault.session("analyst", Mode::Work);
+    let underlying = assess(&work, "underlying assumption", vec![]);
+    let direct = assess(
+        &work,
+        "direct interpretation",
+        vec![basis(&underlying.id, underlying.revision)],
+    );
+    let subject = assess(
+        &work,
+        "checkout assessment",
+        vec![basis(&direct.id, direct.revision)],
+    );
+    let unrelated = capture(&work, "billing-run");
+    let reader = vault.session("reviewer", Mode::Read);
+    let read = || get_assessment_context(&reader, &subject.id, MAX_BYTES).unwrap();
+
+    let metadata = work
+        .link_items(LinkItems {
+            source_id: direct.id.clone(),
+            relation: "related_to".into(),
+            target_id: unrelated.id,
+            expected_revision: direct.revision,
+            target_revision: Some(unrelated.revision),
+            request_id: "link-related-billing-trace".into(),
+        })
+        .unwrap()
+        .item;
+    let Record::Assessment(metadata) = metadata else {
+        panic!("expected the updated direct basis Assessment");
+    };
+    assert!(metadata.revision > direct.revision);
+    assert_eq!(metadata.content_revision, direct.content_revision);
+    assert_eq!(metadata.state, direct.state);
+    revise_assessment(&work, &underlying, "Later evidence contradicts it.");
+
+    let checkpoint = reader.changes(Changes::default()).unwrap().through;
+    let view = read();
+    assert_eq!(view["basis"].as_array().unwrap().len(), 1);
+    let pinned = basis_entry(&view, &direct.id, direct.revision);
+    assert_eq!(pinned["record"], json!(direct));
+    assert!(pinned["review"].is_null());
+    assert_eq!(read(), view);
+    assert!(
+        reader
+            .changes(Changes {
+                after: Some(checkpoint),
+                ..Changes::default()
+            })
+            .unwrap()
+            .changes
+            .is_empty()
     );
 }
