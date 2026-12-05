@@ -1,10 +1,7 @@
-use std::{collections::BTreeMap, error::Error, fmt, future::pending, path::Path};
+use std::{collections::BTreeMap, error::Error, fmt, fmt::Write, future::pending, mem, path::Path};
 
-use monty_pool::PoolError;
-use monty_types::{
-    ExcType, MontyException, ObjectRef,
-    unstable::{MontyNode, child, node},
-};
+use monty_pool::{PoolError, ResumeValue};
+use monty_types::{ExcType, MontyException, MontyObject, ObjectRef};
 use serde_json::{Number, Value};
 use tokio::task::yield_now;
 
@@ -178,14 +175,46 @@ pub(super) async fn result_to_json(
     value: ObjectRef<'_>,
     limits: FixtureLimits,
 ) -> Result<Value, ExecutionError> {
-    JsonBudget {
-        bytes: limits.max_result_bytes,
-        storage: MAX_CONVERSION_BYTES,
-        max_depth: limits.max_result_depth.min(MAX_CONVERSION_DEPTH),
-        work: HostWork::default(),
+    JsonBudget::new(limits).decode_json(value, 0).await
+}
+
+pub(super) async fn operation_reply(
+    result: Result<Value, String>,
+    error_kind: ExcType,
+) -> Result<ResumeValue, ExecutionError> {
+    let mut budget = JsonBudget::new(FixtureLimits::default());
+    match result {
+        Ok(value) => {
+            let mut reply = OwnedReply(value);
+            Ok(ResumeValue::Return(
+                budget.encode_reply(&mut reply.0, 0).await?,
+            ))
+        }
+        Err(message) => {
+            budget.check_value(0).await?;
+            budget.check_string(&message).await?;
+            Ok(ResumeValue::Error(MontyException::new(
+                error_kind,
+                Some(message),
+            )))
+        }
     }
-    .convert(value, 0)
-    .await
+}
+
+struct OwnedReply(Value);
+
+impl Drop for OwnedReply {
+    fn drop(&mut self) {
+        // A rejected or cancelled reply can still contain arbitrarily deep subtrees.
+        let mut pending = vec![mem::take(&mut self.0)];
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Array(items) => pending.extend(items),
+                Value::Object(items) => pending.extend(items.into_values()),
+                _ => {}
+            }
+        }
+    }
 }
 
 struct JsonBudget {
@@ -196,11 +225,122 @@ struct JsonBudget {
 }
 
 impl JsonBudget {
-    async fn convert(
+    fn new(limits: FixtureLimits) -> Self {
+        Self {
+            bytes: limits.max_result_bytes,
+            storage: MAX_CONVERSION_BYTES,
+            max_depth: limits.max_result_depth.min(MAX_CONVERSION_DEPTH),
+            work: HostWork::default(),
+        }
+    }
+
+    async fn decode_json(
         &mut self,
         value: ObjectRef<'_>,
         depth: usize,
     ) -> Result<Value, ExecutionError> {
+        self.check_value(depth).await?;
+        let kind = value.type_name();
+        match kind {
+            "NoneType" if value == MontyObject::none() => {
+                self.charge_bytes(4)?;
+                Ok(Value::Null)
+            }
+            "bool" if let Some(boolean) = value.as_bool() => {
+                self.charge_bytes(bool_bytes(boolean))?;
+                Ok(Value::Bool(boolean))
+            }
+            "str" if let Some(string) = value.as_str() => {
+                Ok(Value::String(self.copy_string(string).await?))
+            }
+            "int" => {
+                let number = guest_integer(value)?;
+                self.charge_number(&number)?;
+                Ok(Value::Number(number))
+            }
+            "float" if let Some(float) = value.as_float() => {
+                let number =
+                    Number::from_f64(float).ok_or("guest result contains a non-finite float")?;
+                self.charge_number(&number)?;
+                Ok(Value::Number(number))
+            }
+            "list" | "tuple" if let Some(items) = value.items() => {
+                self.charge_container(items.len())?;
+                let mut array = Vec::new();
+                for item in items {
+                    array.push(Box::pin(self.decode_json(item, depth + 1)).await?);
+                }
+                Ok(Value::Array(array))
+            }
+            "dict" if let Some(pairs) = value.pairs() => {
+                if !dict_repr(value) {
+                    return Err(unsupported_value(kind));
+                }
+                self.charge_container(pairs.len())?;
+                let mut object = serde_json::Map::new();
+                for (key, item) in pairs {
+                    let key = key
+                        .as_str()
+                        .ok_or("guest JSON object keys must be strings")?;
+                    self.charge_key()?;
+                    let key = self.copy_string(key).await?;
+                    let item = Box::pin(self.decode_json(item, depth + 1)).await?;
+                    object.insert(key, item);
+                }
+                Ok(Value::Object(object))
+            }
+            _ => Err(unsupported_value(kind)),
+        }
+    }
+
+    async fn encode_reply(
+        &mut self,
+        value: &mut Value,
+        depth: usize,
+    ) -> Result<MontyObject, ExecutionError> {
+        self.check_value(depth).await?;
+        let converted = match value {
+            Value::Null => {
+                self.charge_bytes(4)?;
+                MontyObject::none()
+            }
+            Value::Bool(boolean) => {
+                self.charge_bytes(bool_bytes(*boolean))?;
+                MontyObject::bool(*boolean)
+            }
+            Value::Number(number) => {
+                self.charge_number(number)?;
+                host_number(number)?
+            }
+            Value::String(string) => {
+                self.check_string(string).await?;
+                MontyObject::string(mem::take(string))
+            }
+            Value::Array(items) => {
+                self.charge_container(items.len())?;
+                let mut array = Vec::new();
+                for item in items {
+                    array.push(Box::pin(self.encode_reply(item, depth + 1)).await?);
+                }
+                MontyObject::list(array)
+            }
+            Value::Object(entries) => {
+                self.charge_container(entries.len())?;
+                let mut pairs = Vec::new();
+                for (key, item) in entries {
+                    self.charge_key()?;
+                    let key = self.copy_string(key).await?;
+                    let item = Box::pin(self.encode_reply(item, depth + 1)).await?;
+                    pairs.push((MontyObject::string(key), item));
+                }
+                MontyObject::dict(pairs)
+            }
+        };
+        *value = Value::Null;
+        Ok(converted)
+    }
+
+    async fn check_value(&mut self, depth: usize) -> Result<(), ExecutionError> {
         self.work.item().await;
         if depth > self.max_depth {
             return Err(limit_error(FixtureLimit::ResultDepth));
@@ -210,71 +350,32 @@ impl JsonBudget {
             &mut self.storage,
             size_of::<Value>(),
             FixtureLimit::ResultBytes,
-        )?;
-        match node(value) {
-            MontyNode::None => {
-                self.charge_bytes(4)?;
-                Ok(Value::Null)
-            }
-            MontyNode::Bool(boolean) => {
-                self.charge_bytes(if *boolean { 4 } else { 5 })?;
-                Ok(Value::Bool(*boolean))
-            }
-            MontyNode::String(string) => Ok(Value::String(self.copy_string(string).await?)),
-            MontyNode::Int(integer) => self.number(Number::from(*integer)),
-            MontyNode::BigInt(integer) => {
-                let number = i64::try_from(integer)
-                    .map(Number::from)
-                    .or_else(|_| u64::try_from(integer).map(Number::from))
-                    .map_err(|_| "guest integer is outside the JSON number range")?;
-                self.number(number)
-            }
-            MontyNode::Float(float) => {
-                let number =
-                    Number::from_f64(*float).ok_or("guest result contains a non-finite float")?;
-                self.number(number)
-            }
-            MontyNode::List(items) | MontyNode::Tuple(items) => {
-                self.charge_bytes(2 + items.len().saturating_sub(1))?;
-                let mut array = Vec::new();
-                for id in items {
-                    array.push(Box::pin(self.convert(child(value, *id), depth + 1)).await?);
-                }
-                Ok(Value::Array(array))
-            }
-            MontyNode::Dict(pairs) => {
-                self.charge_bytes(2 + pairs.len().saturating_sub(1))?;
-                let mut object = serde_json::Map::new();
-                for (key, id) in pairs {
-                    let key = child(value, *key)
-                        .as_str()
-                        .ok_or("guest JSON object keys must be strings")?;
-                    let key = self.copy_string(key).await?;
-                    self.charge_bytes(1)?; // colon
-                    charge(
-                        &mut self.storage,
-                        size_of::<String>(),
-                        FixtureLimit::ResultBytes,
-                    )?;
-                    let item = Box::pin(self.convert(child(value, *id), depth + 1)).await?;
-                    object.insert(key, item);
-                }
-                Ok(Value::Object(object))
-            }
-            _ => Err(format!(
-                "guest result contains a value of type {} that cannot be represented as JSON",
-                value.type_name()
-            )
-            .into()),
-        }
+        )
     }
 
-    fn number(&mut self, number: Number) -> Result<Value, ExecutionError> {
-        self.charge_bytes(number.to_string().len())?;
-        Ok(Value::Number(number))
+    fn charge_container(&mut self, len: usize) -> Result<(), ExecutionError> {
+        self.charge_bytes(2 + len.saturating_sub(1))
+    }
+
+    fn charge_key(&mut self) -> Result<(), ExecutionError> {
+        self.charge_bytes(1)?; // colon
+        charge(
+            &mut self.storage,
+            size_of::<String>(),
+            FixtureLimit::ResultBytes,
+        )
+    }
+
+    fn charge_number(&mut self, number: &Number) -> Result<(), ExecutionError> {
+        self.charge_bytes(number.to_string().len())
     }
 
     async fn copy_string(&mut self, string: &str) -> Result<String, ExecutionError> {
+        self.check_string(string).await?;
+        Ok(self.work.copy_string(string).await)
+    }
+
+    async fn check_string(&mut self, string: &str) -> Result<(), ExecutionError> {
         self.charge_bytes(2)?; // quotation marks
         self.charge_bytes(string.len())?;
         charge(&mut self.storage, string.len(), FixtureLimit::ResultBytes)?;
@@ -289,10 +390,66 @@ impl JsonBudget {
                 }
             }
         }
-        Ok(self.work.copy_string(string).await)
+        Ok(())
     }
 
     fn charge_bytes(&mut self, bytes: usize) -> Result<(), ExecutionError> {
         charge(&mut self.bytes, bytes, FixtureLimit::ResultBytes)
     }
+}
+
+fn bool_bytes(boolean: bool) -> usize {
+    if boolean { 4 } else { 5 }
+}
+
+fn guest_integer(value: ObjectRef<'_>) -> Result<Number, ExecutionError> {
+    if let Some(integer) = value.as_int() {
+        return Ok(Number::from(integer));
+    }
+    // Use the magnitude to bound decimal formatting, then parse the exact digits.
+    if value
+        .as_float()
+        .is_some_and(|approx| (0.0..=u64::MAX as f64).contains(&approx))
+        && let Ok(integer) = value.py_repr().parse::<u64>()
+    {
+        return Ok(Number::from(integer));
+    }
+    Err("guest integer is outside the JSON number range".into())
+}
+
+fn host_number(number: &Number) -> Result<MontyObject, ExecutionError> {
+    if let Some(integer) = number.as_i64() {
+        Ok(MontyObject::int(integer))
+    } else if let Some(integer) = number.as_u64() {
+        Ok(MontyObject::bigint(integer.into()))
+    } else if number.is_f64()
+        && let Some(float) = number.as_f64().filter(|value| value.is_finite())
+    {
+        Ok(MontyObject::float(float))
+    } else {
+        Err("operation reply contains an unsupported JSON number".into())
+    }
+}
+
+fn unsupported_value(kind: &str) -> ExecutionError {
+    format!("guest result contains a value of type {kind} that cannot be represented as JSON")
+        .into()
+}
+
+fn dict_repr(value: ObjectRef<'_>) -> bool {
+    // A guest class named "dict" also has pairs. Read only the repr prefix,
+    // since rendering its children could expand a shared graph without bounds.
+    #[derive(Default)]
+    struct FirstChunk(bool);
+
+    impl fmt::Write for FirstChunk {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            self.0 = text.starts_with('{');
+            Err(fmt::Error)
+        }
+    }
+
+    let mut first = FirstChunk::default();
+    let _ = write!(first, "{value}");
+    first.0
 }

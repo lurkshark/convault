@@ -15,9 +15,8 @@ use monty_pool::{
 use monty_types::{
     CallArgs, ExcType, IMPORT_CALL, IMPORT_STUBS_CALL, MONTY_VERSION, MontyException, MontyObject,
     MontyUuid, NamedValues, ResourceLimits,
-    unstable::{MontyGraph, MontyNode, named_values_from_parts},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
     io::AsyncReadExt,
     process::Command,
@@ -28,9 +27,10 @@ use tokio::{
 
 use crate::{
     FixtureError, FixtureErrorKind, FixtureInterruption, FixtureLimit, FixtureLimits,
+    FixtureOperations,
     limits::{
         ExecutionError, HostWork, categorized_error, charge, check_input, limit_error,
-        result_to_json,
+        operation_reply, result_to_json,
     },
 };
 
@@ -53,6 +53,27 @@ pub(super) async fn run_fixture(
     limits: FixtureLimits,
     invocation_timeout: Option<Duration>,
     interrupt: impl Future<Output = ()> + Send,
+) -> Result<Value, FixtureError> {
+    run_with_operations(
+        worker,
+        source,
+        args,
+        type_check,
+        limits,
+        &mut Fixture::default(),
+        (invocation_timeout, interrupt),
+    )
+    .await
+}
+
+pub(super) async fn run_with_operations(
+    worker: &Path,
+    source: &str,
+    args: &BTreeMap<String, String>,
+    type_check: bool,
+    limits: FixtureLimits,
+    operations: &mut dyn FixtureOperations,
+    (invocation_timeout, interrupt): (Option<Duration>, impl Future<Output = ()> + Send),
 ) -> Result<Value, FixtureError> {
     let worker_error = |source| FixtureError::Worker {
         path: worker.to_owned(),
@@ -93,6 +114,7 @@ pub(super) async fn run_fixture(
             source,
             args,
             limits,
+            operations,
             invocation_timeout,
             interrupt,
         )
@@ -166,6 +188,7 @@ async fn execute(
     source: &str,
     args: &BTreeMap<String, String>,
     limits: FixtureLimits,
+    operations: &mut dyn FixtureOperations,
     invocation_timeout: Option<Duration>,
     interrupt: impl Future<Output = ()> + Send,
 ) -> Result<Value, ExecutionError> {
@@ -207,9 +230,11 @@ async fn execute(
         () = print_exceeded.notified() => Err(limit_error(FixtureLimit::PrintBytes)),
         result = async {
             let result = async {
-                let inputs = bind_inputs(args).await?;
+                let inputs = bind_inputs(args).await;
                 yield_now().await;
-                let value = drive(&mut checkout, source, inputs, limits.max_fixture_calls, &mut on_print).await?;
+                let value = drive(
+                    &mut checkout, source, inputs, limits.max_fixture_calls, operations, &mut on_print,
+                ).await?;
                 result_to_json(value.as_ref(), limits).await
             }.await;
             // Check for cancellation after the last batch of host work, even if it returned an error.
@@ -232,18 +257,18 @@ async fn execute(
     }
 }
 
-async fn bind_inputs(args: &BTreeMap<String, String>) -> Result<NamedValues, ExecutionError> {
+async fn bind_inputs(args: &BTreeMap<String, String>) -> NamedValues {
     let mut work = HostWork::default();
-    let mut graph = MontyGraph::new();
     let mut pairs = Vec::new();
     for (key, value) in args {
         work.item().await;
-        let key = graph.push(MontyNode::String(work.copy_string(key).await));
-        let value = graph.push(MontyNode::String(work.copy_string(value).await));
+        let key = MontyObject::string(work.copy_string(key).await);
+        let value = MontyObject::string(work.copy_string(value).await);
         pairs.push((key, value));
     }
-    let root = graph.push(MontyNode::Dict(pairs));
-    Ok(named_values_from_parts(graph, vec![("args".into(), root)])?)
+    let mut inputs = NamedValues::new();
+    inputs.push("args", MontyObject::dict(pairs));
+    inputs
 }
 
 async fn interrupt_checkout(checkout: Checkout, reason: FixtureInterruption) -> ExecutionError {
@@ -272,9 +297,9 @@ async fn drive(
     source: &str,
     inputs: NamedValues,
     mut calls_remaining: usize,
+    operations: &mut dyn FixtureOperations,
     on_print: OnPrint<'_>,
 ) -> Result<MontyObject, ExecutionError> {
-    let mut fixture = Fixture::default();
     let mut event = checkout
         .feed(source, inputs, vec![], false, on_print)
         .await?;
@@ -293,10 +318,10 @@ async fn drive(
                 let answer = if object_id.is_some() {
                     Err("host objects are not exposed")
                 } else {
-                    fixture.call(&function_name, &args)
+                    FixtureCall::parse(&function_name, &args)
                 };
                 match answer {
-                    Ok(ResumeValue::NotFound) => checkout
+                    Ok(None) => checkout
                         .resume(ResumeValue::NotFound, on_print)
                         .await
                         .map_err(|error| {
@@ -304,7 +329,11 @@ async fn drive(
                                 exc.exc_type() == ExcType::NameError
                             })
                         })?,
-                    Ok(answer) => checkout.resume(answer, on_print).await?,
+                    Ok(Some(call)) => {
+                        let reply = call.reply(operations).await?;
+                        yield_now().await;
+                        checkout.resume(reply, on_print).await?
+                    }
                     Err(message) => checkout
                         .resume(exception(ExcType::TypeError, message), on_print)
                         .await
@@ -379,15 +408,15 @@ fn categorize_rejection(
     error.into()
 }
 
-#[derive(Default)]
-struct Fixture {
-    record: Option<MontyObject>,
+enum FixtureCall<'a> {
+    AddObservation(&'a str),
+    ReadRecord(&'a str),
 }
 
-impl Fixture {
-    fn call(&mut self, name: &str, args: &CallArgs) -> Result<ResumeValue, &'static str> {
+impl<'a> FixtureCall<'a> {
+    fn parse(name: &str, args: &'a CallArgs) -> Result<Option<Self>, &'static str> {
         if !matches!(name, ADD_OBSERVATION | READ_RECORD) {
-            return Ok(ResumeValue::NotFound);
+            return Ok(None);
         }
         if args.args().len() != 1 || args.kwargs().len() != 0 {
             return Err("expected one positional argument");
@@ -395,37 +424,60 @@ impl Fixture {
         let Some(value) = args.arg(0).and_then(|arg| arg.as_str()) else {
             return Err("expected a string argument");
         };
-        Ok(match name {
-            ADD_OBSERVATION if value.len() <= 4096 => {
-                let record = dict([
-                    ("id", MontyObject::string(RECORD_ID)),
-                    ("kind", MontyObject::string("observation")),
-                    ("body", MontyObject::string(value)),
-                    ("revision", MontyObject::int(1)),
-                    ("created_at", MontyObject::string("2000-01-01T00:00:00Z")),
-                    ("tags", MontyObject::list([MontyObject::string("smoke")])),
-                    (
-                        "provenance",
-                        dict([(
-                            "source",
-                            dict([
-                                ("id", MontyObject::string("src_fixture")),
-                                ("revision", MontyObject::int(1)),
-                            ]),
-                        )]),
-                    ),
-                ]);
-                self.record = Some(record.clone());
-                ResumeValue::Return(record)
+        Ok(Some(if name == ADD_OBSERVATION {
+            Self::AddObservation(value)
+        } else {
+            Self::ReadRecord(value)
+        }))
+    }
+
+    async fn reply(
+        self,
+        operations: &mut dyn FixtureOperations,
+    ) -> Result<ResumeValue, ExecutionError> {
+        let (result, error_kind) = match self {
+            Self::AddObservation(body) if body.len() <= 4096 => {
+                (operations.add_observation(body), ExcType::ValueError)
             }
-            ADD_OBSERVATION => exception(ExcType::ValueError, "fixture body exceeds 4096 bytes"),
-            READ_RECORD if value == RECORD_ID => match &self.record {
-                Some(record) => ResumeValue::Return(record.clone()),
-                None => exception(ExcType::KeyError, "fixture record has not been created"),
-            },
-            READ_RECORD => exception(ExcType::KeyError, "unknown fixture record"),
-            _ => ResumeValue::NotFound,
-        })
+            Self::AddObservation(_) => {
+                return Ok(exception(
+                    ExcType::ValueError,
+                    "fixture body exceeds 4096 bytes",
+                ));
+            }
+            Self::ReadRecord(record_id) => (operations.read_record(record_id), ExcType::KeyError),
+        };
+        operation_reply(result, error_kind).await
+    }
+}
+
+#[derive(Default)]
+struct Fixture {
+    record: Option<Value>,
+}
+
+impl FixtureOperations for Fixture {
+    fn add_observation(&mut self, body: &str) -> Result<Value, String> {
+        let record = json!({
+            "id": RECORD_ID,
+            "kind": "observation",
+            "body": body,
+            "revision": 1,
+            "created_at": "2000-01-01T00:00:00Z",
+            "tags": ["smoke"],
+            "provenance": {"source": {"id": "src_fixture", "revision": 1}},
+        });
+        self.record = Some(record.clone());
+        Ok(record)
+    }
+
+    fn read_record(&mut self, record_id: &str) -> Result<Value, String> {
+        if record_id != RECORD_ID {
+            return Err("unknown fixture record".into());
+        }
+        self.record
+            .clone()
+            .ok_or_else(|| "fixture record has not been created".into())
     }
 }
 
@@ -470,14 +522,6 @@ async fn os_call(name: &str, args: &CallArgs) -> ResumeValue {
         }
         _ => ResumeValue::NotHandled,
     }
-}
-
-fn dict(pairs: impl IntoIterator<Item = (&'static str, MontyObject)>) -> MontyObject {
-    MontyObject::dict(
-        pairs
-            .into_iter()
-            .map(|(key, value)| (MontyObject::string(key), value)),
-    )
 }
 
 fn exception(kind: ExcType, message: &str) -> ResumeValue {

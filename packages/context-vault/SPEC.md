@@ -26,6 +26,9 @@ The host MUST produce a bounded failure for excessive source, bound input bytes,
 ### CV-005
 Invocations MUST start with fresh globals. Interrupting an executing worker MUST return an interruption outcome with its observed exit confirmation. After confirmed cleanup the next session can complete a typed callback without access to the interrupted session's globals. Caller interruption and the active checkout deadline MUST remain effective through host value conversion, including when the deadline has already elapsed before the first turn.
 
+### CV-006
+A Rust caller MUST be able to supply the two fixture operations for one invocation. A checked program receives their plain nested results. Invalid arguments and unregistered operations MUST fail before calling either supplied operation. The probe and default runners continue to use a fresh in-memory fixture.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -39,3 +42,7 @@ Invocations MUST start with fresh globals. Interrupting an executing worker MUST
 - interrupt-monty-session: `run_fixture_interruptible` starts a caller-supplied timeout when it acquires the checkout and accepts a future that resolves to request interruption. `FixtureErrorKind::Interrupted` distinguishes a caller request from a deadline and carries the observed exit confirmation.
 
 - bound-worker-version-response: The version probe accepts at most 256 bytes of raw stdout, including whitespace.
+
+- bind-fixture-operations: `run_fixture_with_operations` accepts a mutable `FixtureOperations` service for one invocation. Its methods receive validated string arguments and return `Result<serde_json::Value, String>`, with errors reported to the guest as `ValueError` for add and `KeyError` for read.
+
+- bind-fixture-operations: The default result byte and depth budgets apply independently to each operation reply. The limits supplied by the caller continue to govern the guest's final value.
