@@ -388,3 +388,43 @@ fn test_vlt_022_reads_stop_at_deadline_while_a_writer_holds_the_same_handle() {
         assert_eq!(reader.read_item(&entry.item.id, None).unwrap(), entry.item);
     });
 }
+
+#[test]
+fn test_vlt_022_eligibility_scan_observes_deadline_after_acquiring_connection() {
+    let root = TestDirectory::new();
+    let vault = Vault::initialize(&root.0).unwrap();
+    let planner = vault.session(PLANNER, Mode::Work);
+    let goal = planner.ensure_goal(goal_args("eligibility")).unwrap().item;
+    let commands: Vec<_> = (0..75)
+        .map(|ordinal| {
+            json!({
+                "op": "ensure_task",
+                "args": {"goal_id": goal.id, "dedupe_key": ordinal.to_string(), "title": "Review",
+                    "action": "Inspect the trace", "expected_result": "A diagnosis",
+                    "required_capabilities": ["tracing"]}
+            })
+        })
+        .collect();
+    planner
+        .apply_batch(json!({"commands":commands,"request_id":"queue"}))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(20);
+    let reader = planner.with_invocation(deadline, &|_| panic!("read reported a write"));
+    let result = reader.peek_next_task_with_clock(PeekNextTask::default(), &|| {
+        // Eligibility samples host time after it acquires the connection.
+        thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        at(0)
+    });
+    assert!(
+        matches!(result, Err(VaultError::DeadlineExceeded)),
+        "{result:?}"
+    );
+    assert!(
+        planner
+            .peek_next_task(PeekNextTask {
+                capabilities: Some(vec!["tracing".into()])
+            })
+            .unwrap()
+            .is_some()
+    );
+}
