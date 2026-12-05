@@ -68,7 +68,7 @@ impl Drop for TestDirectory {
 }
 
 pub fn fixture_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../handoff/examples/okf-bundle")
+    PathBuf::from("../../handoff/examples/okf-bundle")
 }
 
 pub fn manifest(directory: &Path) -> Value {

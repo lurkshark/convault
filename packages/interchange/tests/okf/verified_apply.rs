@@ -467,3 +467,55 @@ fn test_okf_002_rejects_stale_revisions_atomically_and_applies_a_rebased_plan() 
     );
     assert_eq!(committed_second.revision, fresh.revision + 1);
 }
+
+#[test]
+fn test_okf_003_requires_manifest_bytes_for_history_and_allows_current_edits() {
+    let root = TestDirectory::new();
+    let source = root.vault("source");
+    let writer = source.session(ACTOR, Mode::Policy);
+    let fixture = root.fixture("fixture");
+    let seed = plan_import(&writer, &fixture, true).unwrap();
+    apply_import(&writer, &fixture, &seed, "seed").unwrap();
+    let Record::Assessment(prior) = read(&writer, "asm_example", None) else {
+        panic!("expected fixture Assessment")
+    };
+    // The fixture goal still pins this earlier Assessment revision.
+    edit(
+        &writer,
+        &prior,
+        json!({"body": "Current analysis."}),
+        "revise",
+    );
+    let bundle = root.directory("export");
+    export(&writer, &bundle, SnapshotLimits::default()).unwrap();
+
+    let destination = root.vault("destination");
+    let receiver = destination.session(ACTOR, Mode::Policy);
+    let before = receiver.changes(Changes::default()).unwrap();
+    let intact = plan_import(&receiver, &bundle, true).unwrap();
+    reviewed(&intact);
+    let history = format!("history/{}/{}.md", prior.id, prior.revision);
+    let historical_bytes = fs::read(bundle.join(&history)).unwrap();
+    replace(&bundle, &history, &prior.body, "A transcription error.");
+    assert_changed(
+        apply_import(&receiver, &bundle, &intact, "accept").unwrap_err(),
+        &history,
+    );
+    assert_changed(plan_import(&receiver, &bundle, true).unwrap_err(), &history);
+    assert_clean(&receiver, &before, "accept");
+
+    fs::write(bundle.join(&history), historical_bytes).unwrap();
+    replace(
+        &bundle,
+        "assessments/asm_example.md",
+        "Current analysis.",
+        "Edited analysis.",
+    );
+    let edited = plan_import(&receiver, &bundle, true).unwrap();
+    reviewed(&edited);
+    apply_import(&receiver, &bundle, &edited, "accept").unwrap();
+    let Record::Assessment(head) = read(&receiver, &prior.id, None) else {
+        panic!("expected imported Assessment")
+    };
+    assert_eq!(head.body, "Edited analysis.");
+}
