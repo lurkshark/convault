@@ -6,12 +6,14 @@ use monty_types::{
     unstable::{MontyNode, child, node},
 };
 use serde_json::{Number, Value};
+use tokio::task::yield_now;
 
 use crate::{FixtureError, FixtureErrorKind, FixtureLimit, FixtureLimits, internal};
 
 // Keep the host's expansion bounds even when the caller raises its JSON limits.
 const MAX_CONVERSION_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONVERSION_DEPTH: usize = 127;
+const HOST_WORK_BATCH: usize = 16 * 1024;
 
 pub(super) type ExecutionError = Box<dyn Error + Send + Sync>;
 
@@ -139,7 +141,40 @@ pub(super) fn charge(
     Ok(())
 }
 
-pub(super) fn result_to_json(
+/// Share the executor between batches of host work so the invocation can be polled again.
+#[derive(Default)]
+pub(super) struct HostWork {
+    processed: usize,
+}
+
+impl HostWork {
+    pub(super) async fn item(&mut self) {
+        // Charge per item even when it has little or no string data.
+        self.account(128).await;
+    }
+
+    async fn account(&mut self, bytes: usize) {
+        self.processed += bytes;
+        if self.processed >= HOST_WORK_BATCH {
+            self.processed = 0;
+            yield_now().await;
+        }
+    }
+
+    pub(super) async fn copy_string(&mut self, mut string: &str) -> String {
+        let mut copy = String::with_capacity(string.len());
+        while !string.is_empty() {
+            let end = string.floor_char_boundary(string.len().min(HOST_WORK_BATCH));
+            let (chunk, rest) = string.split_at(end);
+            self.account(chunk.len()).await;
+            copy.push_str(chunk);
+            string = rest;
+        }
+        copy
+    }
+}
+
+pub(super) async fn result_to_json(
     value: ObjectRef<'_>,
     limits: FixtureLimits,
 ) -> Result<Value, ExecutionError> {
@@ -147,18 +182,26 @@ pub(super) fn result_to_json(
         bytes: limits.max_result_bytes,
         storage: MAX_CONVERSION_BYTES,
         max_depth: limits.max_result_depth.min(MAX_CONVERSION_DEPTH),
+        work: HostWork::default(),
     }
     .convert(value, 0)
+    .await
 }
 
 struct JsonBudget {
     bytes: usize,
     storage: usize,
     max_depth: usize,
+    work: HostWork,
 }
 
 impl JsonBudget {
-    fn convert(&mut self, value: ObjectRef<'_>, depth: usize) -> Result<Value, ExecutionError> {
+    async fn convert(
+        &mut self,
+        value: ObjectRef<'_>,
+        depth: usize,
+    ) -> Result<Value, ExecutionError> {
+        self.work.item().await;
         if depth > self.max_depth {
             return Err(limit_error(FixtureLimit::ResultDepth));
         }
@@ -177,11 +220,7 @@ impl JsonBudget {
                 self.charge_bytes(if *boolean { 4 } else { 5 })?;
                 Ok(Value::Bool(*boolean))
             }
-            MontyNode::String(string) => {
-                self.charge_string(string)?;
-                charge(&mut self.storage, string.len(), FixtureLimit::ResultBytes)?;
-                Ok(Value::String(string.clone()))
-            }
+            MontyNode::String(string) => Ok(Value::String(self.copy_string(string).await?)),
             MontyNode::Int(integer) => self.number(Number::from(*integer)),
             MontyNode::BigInt(integer) => {
                 let number = i64::try_from(integer)
@@ -199,7 +238,7 @@ impl JsonBudget {
                 self.charge_bytes(2 + items.len().saturating_sub(1))?;
                 let mut array = Vec::new();
                 for id in items {
-                    array.push(self.convert(child(value, *id), depth + 1)?);
+                    array.push(Box::pin(self.convert(child(value, *id), depth + 1)).await?);
                 }
                 Ok(Value::Array(array))
             }
@@ -210,16 +249,15 @@ impl JsonBudget {
                     let key = child(value, *key)
                         .as_str()
                         .ok_or("guest JSON object keys must be strings")?;
-                    self.charge_string(key)?;
+                    let key = self.copy_string(key).await?;
                     self.charge_bytes(1)?; // colon
                     charge(
                         &mut self.storage,
                         size_of::<String>(),
                         FixtureLimit::ResultBytes,
                     )?;
-                    charge(&mut self.storage, key.len(), FixtureLimit::ResultBytes)?;
-                    let item = self.convert(child(value, *id), depth + 1)?;
-                    object.insert(key.to_owned(), item);
+                    let item = Box::pin(self.convert(child(value, *id), depth + 1)).await?;
+                    object.insert(key, item);
                 }
                 Ok(Value::Object(object))
             }
@@ -236,18 +274,22 @@ impl JsonBudget {
         Ok(Value::Number(number))
     }
 
-    fn charge_string(&mut self, string: &str) -> Result<(), ExecutionError> {
+    async fn copy_string(&mut self, string: &str) -> Result<String, ExecutionError> {
         self.charge_bytes(2)?; // quotation marks
         self.charge_bytes(string.len())?;
+        charge(&mut self.storage, string.len(), FixtureLimit::ResultBytes)?;
         // Compact JSON preserves UTF-8 and escapes quotes, backslashes and control bytes.
-        for byte in string.bytes() {
-            match byte {
-                b'"' | b'\\' | 8 | b'\t' | b'\n' | 12 | b'\r' => self.charge_bytes(1)?,
-                0..=31 => self.charge_bytes(5)?,
-                _ => {}
+        for chunk in string.as_bytes().chunks(HOST_WORK_BATCH) {
+            self.work.account(chunk.len()).await;
+            for byte in chunk {
+                match *byte {
+                    b'"' | b'\\' | 8 | b'\t' | b'\n' | 12 | b'\r' => self.charge_bytes(1)?,
+                    0..=31 => self.charge_bytes(5)?,
+                    _ => {}
+                }
             }
         }
-        Ok(())
+        Ok(self.work.copy_string(string).await)
     }
 
     fn charge_bytes(&mut self, bytes: usize) -> Result<(), ExecutionError> {

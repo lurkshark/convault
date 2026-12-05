@@ -1,10 +1,11 @@
 use std::{
     collections::BTreeMap,
     fs,
-    future::{Future, pending, ready},
+    future::{Future, pending, poll_fn, ready},
     io,
     path::Path,
     process::Stdio,
+    task::Poll,
     time::Duration,
 };
 
@@ -14,18 +15,23 @@ use monty_pool::{
 use monty_types::{
     CallArgs, ExcType, IMPORT_CALL, IMPORT_STUBS_CALL, MONTY_VERSION, MontyException, MontyObject,
     MontyUuid, NamedValues, ResourceLimits,
+    unstable::{MontyGraph, MontyNode, named_values_from_parts},
 };
 use serde_json::Value;
 use tokio::{
     io::AsyncReadExt,
     process::Command,
     sync::Notify,
-    time::{sleep, timeout},
+    task::yield_now,
+    time::{Instant, sleep, timeout},
 };
 
 use crate::{
     FixtureError, FixtureErrorKind, FixtureInterruption, FixtureLimit, FixtureLimits,
-    limits::{ExecutionError, categorized_error, charge, check_input, limit_error, result_to_json},
+    limits::{
+        ExecutionError, HostWork, categorized_error, charge, check_input, limit_error,
+        result_to_json,
+    },
 };
 
 const MODULE: &str = "ctx";
@@ -164,16 +170,16 @@ async fn execute(
     interrupt: impl Future<Output = ()> + Send,
 ) -> Result<Value, ExecutionError> {
     let deadline = sleep(invocation_timeout.unwrap_or(INVOCATION_TIMEOUT));
-    let mut inputs = NamedValues::new();
-    inputs.push(
-        "args",
-        MontyObject::dict(args.iter().map(|(key, value)| {
-            (
-                MontyObject::string(key.as_str()),
-                MontyObject::string(value.as_str()),
-            )
-        })),
-    );
+    let expires_at = deadline.deadline();
+    tokio::pin!(deadline);
+    let elapsed = poll_fn(|cx| {
+        // The clock can pass the deadline before Tokio's timer driver runs.
+        if Instant::now() >= expires_at {
+            Poll::Ready(())
+        } else {
+            deadline.as_mut().poll(cx)
+        }
+    });
 
     let print_exceeded = Notify::new();
     let mut print_remaining = limits.max_print_bytes;
@@ -192,16 +198,25 @@ async fn execute(
         () = interrupt => {
             return Err(interrupt_checkout(checkout, FixtureInterruption::Requested).await);
         }
-        () = deadline => {
+        () = elapsed => {
             if invocation_timeout.is_some() {
                 return Err(interrupt_checkout(checkout, FixtureInterruption::Deadline).await);
             }
             Err(limit_error(FixtureLimit::GuestExecution))
         }
         () = print_exceeded.notified() => Err(limit_error(FixtureLimit::PrintBytes)),
-        result = drive(&mut checkout, source, inputs, limits.max_fixture_calls, &mut on_print) => result,
-    }
-    .and_then(|value| result_to_json(value.as_ref(), limits));
+        result = async {
+            let result = async {
+                let inputs = bind_inputs(args).await?;
+                yield_now().await;
+                let value = drive(&mut checkout, source, inputs, limits.max_fixture_calls, &mut on_print).await?;
+                result_to_json(value.as_ref(), limits).await
+            }.await;
+            // Check for cancellation after the last batch of host work, even if it returned an error.
+            yield_now().await;
+            result
+        } => result,
+    };
 
     match result {
         Ok(value) => {
@@ -215,6 +230,20 @@ async fn execute(
             Err(error)
         }
     }
+}
+
+async fn bind_inputs(args: &BTreeMap<String, String>) -> Result<NamedValues, ExecutionError> {
+    let mut work = HostWork::default();
+    let mut graph = MontyGraph::new();
+    let mut pairs = Vec::new();
+    for (key, value) in args {
+        work.item().await;
+        let key = graph.push(MontyNode::String(work.copy_string(key).await));
+        let value = graph.push(MontyNode::String(work.copy_string(value).await));
+        pairs.push((key, value));
+    }
+    let root = graph.push(MontyNode::Dict(pairs));
+    Ok(named_values_from_parts(graph, vec![("args".into(), root)])?)
 }
 
 async fn interrupt_checkout(checkout: Checkout, reason: FixtureInterruption) -> ExecutionError {
@@ -250,6 +279,8 @@ async fn drive(
         .feed(source, inputs, vec![], false, on_print)
         .await?;
     loop {
+        // A worker reply may be ready in the same poll as the preceding request.
+        yield_now().await;
         event = match event {
             TurnEvent::Complete(value) => return Ok(value),
             TurnEvent::FunctionCall {
@@ -290,7 +321,7 @@ async fn drive(
                 args,
                 ..
             } => {
-                let answer = os_call(&function_name, &args);
+                let answer = os_call(&function_name, &args).await;
                 let denied = matches!(answer, ResumeValue::NotHandled);
                 checkout.resume(answer, on_print).await.map_err(|error| {
                     categorize_rejection(error, FixtureErrorKind::HostAccessDenied, |exc| {
@@ -314,15 +345,15 @@ async fn drive(
             TurnEvent::ResolveFutures {
                 pending_call_ids, ..
             } => {
-                let answers = pending_call_ids
-                    .into_iter()
-                    .map(|id| {
-                        (
-                            id,
-                            exception(ExcType::RuntimeError, "async callbacks are not exposed"),
-                        )
-                    })
-                    .collect();
+                let mut work = HostWork::default();
+                let mut answers = Vec::with_capacity(pending_call_ids.len());
+                for id in pending_call_ids {
+                    work.item().await;
+                    answers.push((
+                        id,
+                        exception(ExcType::RuntimeError, "async callbacks are not exposed"),
+                    ));
+                }
                 checkout.resume_futures(answers, on_print).await?
             }
         };
@@ -398,7 +429,7 @@ impl Fixture {
     }
 }
 
-fn os_call(name: &str, args: &CallArgs) -> ResumeValue {
+async fn os_call(name: &str, args: &CallArgs) -> ResumeValue {
     match name {
         IMPORT_CALL if args.arg(0).and_then(|arg| arg.as_str()) == Some(MODULE) => {
             ResumeValue::Return(MontyObject::module(
@@ -421,8 +452,10 @@ fn os_call(name: &str, args: &CallArgs) -> ResumeValue {
             let Some(names) = args.arg(0).and_then(|arg| arg.items()) else {
                 return exception(ExcType::TypeError, "expected a module-name list");
             };
+            let mut work = HostWork::default();
             let mut stubs = Vec::with_capacity(names.len());
             for name in names {
+                work.item().await;
                 let Some(name) = name.as_str() else {
                     return exception(ExcType::TypeError, "module name must be a string");
                 };
@@ -431,7 +464,7 @@ fn os_call(name: &str, args: &CallArgs) -> ResumeValue {
                 } else {
                     MontyObject::none()
                 };
-                stubs.push((MontyObject::string(name), stub));
+                stubs.push((MontyObject::string(work.copy_string(name).await), stub));
             }
             ResumeValue::Return(MontyObject::dict(stubs))
         }
