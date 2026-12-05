@@ -1,5 +1,78 @@
 # Project status
 
+## Milestone 4 — Portability and operations
+
+The installed CLI can export OKF v0.3 with the Context Vault v0.2 profile, review and apply a bounded import, back up a live vault, and restore into a new directory. Production evals passed for all 24 handoff checks. [Operator guide](packages/app/src/internal/operations/README.md) · [Fireweed changes 0022–0026](changes/archive/)
+
+### Supported systems
+
+| Tested system | Install and runtime | Observed result |
+| --- | --- | --- |
+| macOS 26.5.1, Apple Silicon arm64 | Rust 1.98.0, Python 3.12.9, native Monty 1.7.0 | All 185 workspace cases passed in the debug profile. |
+| Debian 12.15 Linux arm64, in a container | Rust 1.98.0, Python 3.11.2, native manylinux aarch64 Monty 1.7.0 | All 185 workspace cases passed in the release profile. |
+
+On each system, the source installer built the locked host and installed the pinned worker wheel into a fresh prefix using primed offline caches. An independent run from outside the development checkout, with `MONTY_BINARY` unset, located that prefix's worker and passed the original Sentry planner, worker and Assessment scenarios. All three scenarios also passed against migrated copies of the original unversioned vault fixture. The retained install eval sets `PATH` to the install prefix's `bin` alone. [Installer](packages/app/src/internal/operations/install.sh) · [Installed-CLI eval](packages/app/tests/support/portability.py)
+
+### Portability and recovery evidence
+
+- Imported the seven-kind handoff fixture, exported it and imported the export into another vault. Stable IDs, the Observation selector and body hash, and a nested third-party frontmatter extension survived. A separate live corpus pinned a goal to an earlier Assessment that itself cited earlier evidence. Its imported brief resolved the original bodies through the version map. [OKF-001](packages/interchange/tests/round_trip_okf.rs) · [VLT-028–030](packages/vault/tests/exchange_vault_snapshots.rs)
+- A changed input after planning required a new plan. Changing a read-only historical file before planning also failed against its manifest hash. Restoring the original historical file and editing the current document allowed a fresh plan to succeed. Stale revisions, duplicate identities, unresolved links, escaping paths, symlinks and wrong-epoch plans left the destination unchanged. [OKF-002–003](packages/interchange/tests/okf/verified_apply.rs)
+- A same-vault edit preserved the epoch and an unrelated worker's live claim. A foreign import kept the exact claimed revision as history and blocked the current task for reconciliation. Explicit policy adoption required policy mode at review and apply. A saved procedure retained its source hash and created its marker Observation only when explicitly invoked. [APP-009](packages/app/tests/support/portability.py)
+- A WAL backup preserved committed work, immutable revisions and attempt history. Restore retained the vault ID, changed the feed epoch, revoked the claim and cleared the active checkpoint. A plan from the old epoch failed even when its earlier receipt was in the backup. The original vault still accepted its worker's completion. [VLT-031](packages/vault/tests/recover_vault_database.rs)
+- Opening or initializing a supported unversioned vault wrote an independently readable `vault.pre-migration.sqlite3` before upgrading to schema 1. A late schema collision rolled back earlier DDL. A separate run created a populated vault with the M3 CLI, migrated it with the installed M4 CLI and recovered the identical task, vault ID and epoch. The backup remained at schema 0. [VLT-032](packages/vault/tests/recover_vault_database.rs) · [Process migration eval](packages/app/tests/support/portability.py)
+
+### Release checklist
+
+The check numbers follow the [handoff acceptance criteria](handoff/docs/05-implementation-and-validation.md#required-technical-checks). Each row identifies the production interface exercised and the observed outcome.
+
+| Check | Observed outcome | Retained evidence |
+| ---: | --- | --- |
+| 1 | Two CLI workers raced for one task. Exactly one obtained a live claim. | [APP-003](packages/app/tests/sentry_work.rs) |
+| 2 | A replacement acquired the task at expiry. The old token failed renewal and completion. | [VLT-015](packages/vault/tests/continuation/work.rs) |
+| 3 | A late Observation stayed on the old attempt while the replacement kept ownership. | [RUN-005](packages/runtime/tests/resume_guest_work/operations.rs) |
+| 4 | A fresh process recovered the result after a discarded completion reply. | [APP-006](packages/app/tests/support/continuation.py) |
+| 5 | Changed arguments under the same successful request ID produced a conflict. | [APP-002](packages/app/tests/support/sentry.py) |
+| 6 | Two planner processes with different request IDs converged on one goal and task. | [APP-002](packages/app/tests/sentry_work.rs) |
+| 7 | Intervening reads preserved the revision and a subsequent checked edit succeeded. | [APP-004](packages/app/tests/support/sentry.py) |
+| 8 | Renewal extended the lease while the task revision and change feed stayed stable. | [VLT-015](packages/vault/tests/continuation/work.rs) |
+| 9 | A stale completion token rolled back the batch's staged evidence, state, events and receipt. | [VLT-019](packages/vault/tests/continuation/batch.rs) |
+| 10 | A failing second call reported partial execution and the first call's recoverable receipt. | [APP-005](packages/app/tests/reliable_continuation.rs) |
+| 11 | A saved read procedure was denied writes through direct calls, batches and virtual files. | [APP-007](packages/app/tests/support/retrieval.py) |
+| 12 | Saved source ran in two fresh sessions. Invalid args and stale revisions were rejected. | [RUN-007](packages/runtime/tests/execute_saved_procedures/procedures.rs) |
+| 13 | Foreign records, traversal, raw SQL, unsupported OS calls and forged host arguments were rejected. | [APP-007](packages/app/tests/support/retrieval.py) |
+| 14 | Output limits, guest timeout, lock contention and invocation expiry preserved earlier commits. | [RUN-006](packages/runtime/tests/resume_guest_work/accounting.rs) · [VLT-020](packages/vault/tests/continuation/limits.rs) |
+| 15 | Filtered pages advanced across equal timestamps and empty pages. Only explicit acknowledgement moved the checkpoint. | [APP-006](packages/app/tests/support/continuation.py) |
+| 16 | Cycles and cross-goal dependencies were rejected. A cancelled predecessor kept its successor ineligible. | [VLT-016](packages/vault/tests/continuation/work.rs) |
+| 17 | Task transitions checked ownership, terminal goals rejected new work, and explicit evaluation recorded an unmet criterion. Policy writes required policy mode. | [VLT-016](packages/vault/tests/continuation/work.rs) · [APP-003–004](packages/app/tests/support/sentry.py) |
+| 18 | The fixture and a live vault round-tripped selectors, an unknown extension, procedure source and exact historical basis. Stale or changed imports failed, same-vault edits preserved unrelated ownership, and foreign claims became blocked tasks. | [OKF-001](packages/interchange/tests/round_trip_okf.rs) · [OKF-002–003](packages/interchange/tests/okf/verified_apply.rs) · [APP-009](packages/app/tests/support/portability.py) |
+| 19 | A WAL snapshot restored under the same vault ID with a new epoch. Old tokens, checkpoints and import plans were invalid in the restored vault. The source worker could still complete its task. | [VLT-031](packages/vault/tests/recover_vault_database.rs) · [APP-009](packages/app/tests/support/portability.py) |
+| 20 | From outside the checkout, the installed CLI found Monty 1.7.0 and completed the original planner, concurrent worker and historical Assessment scenarios. | [APP-010](packages/app/tests/operate_portable_vaults.rs) |
+| 21 | Two goals cited the same pre-goal Assessment. A fresh reader resolved its original basis after two policy edits. | [APP-004](packages/app/tests/support/sentry.py) |
+| 22 | A changed or retracted basis raised a review signal and preserved the conclusion, pins and task eligibility. | [VW-003](packages/views/tests/work_context.rs) |
+| 23 | An unsupported hypothesis required a basis note and coexisted with a supported competing Assessment. | [APP-004](packages/app/tests/support/sentry.py) |
+| 24 | Supersession checked both revisions atomically. Retraction preserved history, and work callers could not edit policy. | [VLT-017](packages/vault/tests/continuation/records.rs) |
+
+The interchange module reads one transactionally consistent vault snapshot for OKF serialization. Its direct dependency is `vault`. The `views` module renders bounded Markdown for guest retrieval. [Module graph](ROADMAP.md#module-boundaries)
+
+### Reproduce the release checks
+
+Run these commands from the source tree with Rust 1.98.0, cargo-nextest 0.9.150, Fireweed 0.3.1, uv, Python 3.11 or later and Monty 1.7.0 available. For offline installation, prime Cargo's registry cache and uv's cache for the native worker wheel first.
+
+```sh
+cargo test --offline --locked --workspace
+cargo fmt --all -- --check
+CARGO_TARGET_DIR="$PWD/target" CARGO_NET_OFFLINE=true UV_OFFLINE=true fireweed ci origin/main..HEAD
+```
+
+The 154-case M3 baseline passed before implementation. The release has 185 cases across vault (89), views (18), runtime (48), interchange (9) and app (21). The Linux run used `cargo test --offline --release --locked --workspace`. Fireweed CI passed history, module evals, boundaries and scratch doctor canaries. Fireweed reported length advisories for VLT-015, VLT-016, VLT-026 and the app, runtime and vault Decisions sections. The package diff passed the whitespace check. Fireweed's generated archive 0022 ends with a blank line.
+
+### Remaining limitations
+
+- Support is verified for the two arm64 environments above. Other operating systems and architectures have no release evidence here. Distribution uses a source build and a platform-specific worker wheel.
+- One import is one atomic batch. The ceiling is 1,000 record versions including the pinned closure, 100 procedures, and 8 MiB of compact vault data. The filesystem layer allows up to 32 MiB of formatted input. Larger snapshots fail explicitly. Automatic partitioning and partial export are outside this release.
+- Portable history contains current records and the exact closure of their pinned links. Use database backup for complete operational history, receipts and telemetry. Restore requires a fresh destination directory and writes a new epoch. After restore, restart consumers with fresh cursors and review blocked work.
+- Plans record the bundle's absolute location and actual file hashes. Moving a bundle or editing current content calls for a new plan. Foreign concerns, guardrails and policy procedures can be staged until a policy caller explicitly adopts them.
+
 ## Milestone 3 — Retrieval and procedures
 
 The CLI runs revisioned procedures in fresh Monty 1.7.0 sessions. A caller can discover the six built-ins, inspect or copy their source, and guard a run with an expected revision. The execution envelope identifies the source hash and revision on success and on failures after resolution.
