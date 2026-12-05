@@ -85,7 +85,7 @@ def check_boundaries():
             raise ValueError(f"no Cargo workspace package in {module['dir']}")
         by_package_id[package["id"]] = directory
         for dependency in package["dependencies"]:
-            if dependency["path"] is None:
+            if dependency.get("path") is None:
                 continue
             target = modules.get(Path(dependency["path"]).resolve())
             if target and target["name"] not in module["depends_on"]:
