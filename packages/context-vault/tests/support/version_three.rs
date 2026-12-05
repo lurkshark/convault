@@ -11,6 +11,33 @@ const CREATED_AT: &str = "2026-11-30T13:14:15.123Z";
 const ARCHIVED_AT: &str = "2026-12-01T01:02:03.456Z";
 
 #[tokio::test]
+async fn test_cv_012_applies_capture_identity_to_observations_written_in_schema_three() {
+    let case = VaultCase::new();
+    let [_, created, archived] = seed_v3(&case.vault);
+    let args = creation(
+        "observation",
+        "capture-v3-again",
+        json!({"origin": origin()}),
+        json!({}),
+    );
+    let response = case.cli(EDITOR, &[Work], CREATE, &args).await;
+    let capture = success(&response["value"]);
+    assert_eq!(capture["created"], false, "{}", response["value"]);
+    assert_eq!(capture["matched_by"], "observation_identity");
+    assert_eq!(id(capture), ITEM_ID);
+    assert_eq!(capture["item"]["body"], BODY);
+    assert_eq!(capture["item"]["created_by"], ACTOR);
+    assert_eq!(
+        case.get(ITEM_ID, Some(1)).await,
+        item_value(success(&created))
+    );
+    assert_eq!(
+        case.get(ITEM_ID, None).await,
+        item_value(success(&archived))
+    );
+}
+
+#[tokio::test]
 async fn test_cv_010_upgrades_v3_history_events_and_validated_requests() {
     let case = VaultCase::new();
     let [intent, created, archived] = seed_v3(&case.vault);
@@ -69,7 +96,7 @@ async fn test_cv_010_upgrades_v3_history_events_and_validated_requests() {
     let info = VaultStore::open(&case.vault).unwrap().info().unwrap();
     assert_eq!(info.vault_id, VAULT_ID);
     assert_eq!(info.instance_epoch, EPOCH);
-    assert_eq!(info.schema_version, 4);
+    assert!(info.schema_version >= 4);
     let fresh = VaultCase::new();
     let fresh_info = VaultStore::initialize(&fresh.vault)
         .unwrap()

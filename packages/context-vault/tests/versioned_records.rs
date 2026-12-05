@@ -15,12 +15,21 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
 
+#[path = "support/capture_identity.rs"]
+mod capture_identity;
+#[cfg(unix)]
+#[path = "support/identity_race.rs"]
+mod identity_race;
+#[path = "support/prior_identities.rs"]
+mod prior_identities;
 #[path = "support/version_three.rs"]
 mod version_three;
 #[path = "support/versioned_items.rs"]
 mod versioned_items;
 #[path = "support/versioned_revisions.rs"]
 mod versioned_revisions;
+#[path = "support/work_identity.rs"]
+mod work_identity;
 
 const ACTOR: &str = "bound-author";
 const EDITOR: &str = "other-process";
@@ -38,6 +47,7 @@ ctx.create_item(
 const GET: &str = "ctx.get_item(args['item_id'], revision=args.get('revision'))";
 const LIST: &str = "ctx.list_items(filters=args.get('filters'))";
 const LINKS: &str = "ctx.list_links(args['item_id'], direction=args['direction'])";
+const LOOKUP: &str = "ctx.lookup_work(args['kind'], args['work_key'], goal_id=args.get('goal_id'))";
 const REVISE: &str = r#"
 ctx.revise_item(args["item_id"], expected_revision=args["expected_revision"],
                 changes=args["changes"], request_id=args["request_id"])
@@ -194,6 +204,27 @@ fn assert_replay(replay: &Value, original: &Value) {
     assert_eq!(replay["receipt"], receipt);
 }
 
+fn assert_match(envelope: &Value, current: &Value, matched_by: &str) {
+    let value = success(envelope);
+    assert_eq!(value["created"], false, "{envelope}");
+    assert_eq!(value["matched_by"], matched_by);
+    assert_eq!(item_value(value), item_value(current));
+    assert_eq!(envelope["receipt"]["operation"], "create_item");
+    assert_eq!(envelope["receipt"]["replayed"], false);
+}
+
+fn assert_conflict(envelope: &Value, code: &str, existing_ref: &Value) {
+    assert_error(envelope, code);
+    assert_eq!(&envelope["error"]["details"]["existing_ref"], existing_ref);
+}
+
+fn direct(case: &VaultCase, actor: &str, grants: &[VaultGrant], op: &str, args: &Value) -> Value {
+    VaultStore::open(&case.vault)
+        .unwrap()
+        .dispatch(op, args, actor, grants)
+        .unwrap()
+}
+
 fn assert_utc(value: &Value) {
     let time = value.as_str().expect("host-generated timestamp");
     assert!(
@@ -278,6 +309,22 @@ impl VaultCase {
         script: &str,
         args: &Value,
     ) -> Value {
+        let mut command = self.command(actor, grants, script, args, &worker());
+        let output = timeout(PROCESS_BUDGET, command.output())
+            .await
+            .expect("bounded cv exec")
+            .expect("start cv exec");
+        execution_report(output)
+    }
+
+    fn command(
+        &self,
+        actor: &str,
+        grants: &[VaultGrant],
+        script: &str,
+        args: &Value,
+        worker: &Path,
+    ) -> Command {
         let sequence = self.next_file.fetch_add(1, Ordering::Relaxed);
         let source_file = self.root.join(format!("{sequence}.py"));
         let args_file = self.root.join(format!("{sequence}.json"));
@@ -293,36 +340,23 @@ impl VaultCase {
             })
             .collect::<Vec<_>>()
             .join(",");
-        let output = timeout(
-            PROCESS_BUDGET,
-            Command::new(env!("CARGO_BIN_EXE_cv"))
-                .arg("exec")
-                .arg("--vault")
-                .arg(&self.vault)
-                .arg("--actor")
-                .arg(actor)
-                .arg("--allow")
-                .arg(allow)
-                .arg("--worker")
-                .arg(worker())
-                .arg("--file")
-                .arg(source_file)
-                .arg("--args")
-                .arg(args_file)
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .expect("bounded cv exec")
-        .expect("start cv exec");
-        let report: Value = serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|error| panic!("invalid CLI output: {error}: {output:?}"));
-        assert_eq!(
-            output.status.success(),
-            report["status"] == "completed",
-            "{report}"
-        );
-        report
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cv"));
+        command
+            .arg("exec")
+            .arg("--vault")
+            .arg(&self.vault)
+            .arg("--actor")
+            .arg(actor)
+            .arg("--allow")
+            .arg(allow)
+            .arg("--worker")
+            .arg(worker)
+            .arg("--file")
+            .arg(source_file)
+            .arg("--args")
+            .arg(args_file)
+            .kill_on_drop(true);
+        command
     }
 
     async fn cli(&self, actor: &str, grants: &[VaultGrant], script: &str, args: &Value) -> Value {
@@ -421,6 +455,17 @@ impl Drop for VaultCase {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+fn execution_report(output: process::Output) -> Value {
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("invalid CLI output: {error}: {output:?}"));
+    assert_eq!(
+        output.status.success(),
+        report["status"] == "completed",
+        "{report}"
+    );
+    report
 }
 
 fn worker() -> PathBuf {

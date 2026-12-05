@@ -7,7 +7,7 @@ from pathlib import Path
 
 def main():
     worker = Path(sys.argv[1])
-    marker = sys.argv[2].encode() if len(sys.argv) == 3 else None
+    marker = sys.argv[2].encode() if len(sys.argv) >= 3 else None
     incoming = sys.stdin.buffer
     outgoing = sys.stdout.buffer
     while True:
@@ -26,7 +26,7 @@ def main():
     buffered = worker.with_suffix(".buffered")
     buffered.write_bytes(frame)
     buffered.replace(worker.with_suffix(".output"))
-    release = worker.with_suffix(".release")
+    release = Path(sys.argv[3]) if len(sys.argv) == 4 else worker.with_suffix(".release")
     while not release.exists():
         if not worker.parent.exists():
             return

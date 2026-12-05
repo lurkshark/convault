@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261205T233555-29fc7bf31cb03b29816d483c
 ---
 
 ## Motivation
@@ -14,10 +16,10 @@ Apply identity rules to records already written through earlier M1 operations, i
 
 ## Added
 
-### new:capture-identity
+### CV-012
 Creating an Observation MUST deduplicate by external service, namespace, object type, external ID, selector (default whole), and provider version or unversioned body hash. Conflicting bytes under a fully versioned identity or local capture_key fail with CAPTURE_CONFLICT and existing_ref. A changed selector or provider version is a distinct capture. Without origin or capture_key only request replay deduplicates. Multiple validated Sources can acquire the same capture while preserving its original bytes, revision and attribution. Each previously absent Source–Observation association emits exactly one discoverable semantic event; repeated acquisition adds none.
 
-### new:work-identity
+### CV-013
 Concurrent planners MUST converge on one Goal per vault work key and one Task per owning Goal and work key. Reuse compares normalized original creation intent including authored fields, sets, defaults, relationships, state and scope. A match returns current work without overwriting later edits. Different intent returns WORK_KEY_CONFLICT with the existing exact ref. Terminal work retains its key, freezes its definition and cannot reopen. A terminal Goal rejects new Tasks. Existing work is discoverable through lookup_work.
 
 ## Modified
@@ -25,3 +27,16 @@ Concurrent planners MUST converge on one Goal per vault work key and one Task pe
 ## Removed
 
 ## Decisions
+
+- The bounded `changes` read exposes `source_observation` events with the handoff's `source_id`, exact `source_ref`, and exact `observation_ref`. An empty-filter read can start after a sequence number and use a page limit without a continuation cursor.
+- `lookup_work` returns the current `{item, ref}` in its read envelope, using the same exact ref shape as `get_item`.
+
+## Notes
+
+- `fireweed verify converge-vault-identities` passed the fail-first gate with Monty 1.7.0. The module eval hook ran 80 cases. All 67 existing evals passed, and the 6 CV-012 and 7 CV-013 evals failed on the current implementation. The synchronized CLI contenders both reached their create callbacks and committed duplicates. The conflicting Goal contenders both succeeded. The prior-schema cases recovered old records and receipts before the current code created new IDs, and direct `lookup_work` returned `VALIDATION_ERROR` for an unknown operation.
+- The schema 4 fixture was captured from successful `cv init` and `cv exec` operations on the previous implementation. It contains equivalent captures and Goals created by independent actors, edits to both Goals, and an edited Task. The schema 3 fixture also exercises capture identity on an archived Observation. The race harness uses Unix FIFOs and releases both checked CLI create callbacks from one gate.
+- The implementation-writable files for identity matching and upgrades are `src/internal/store.rs` and `src/internal/store/records.rs`. Event writes and bounded reads can use `src/internal/store/capture.rs`, and Source and work discovery can use `src/internal/store/discovery.rs`. Wire `lookup_work` and sequence arguments through `src/internal/dispatch.rs`, `src/internal/execute.rs`, and `src/internal/execute/arguments.rs`. The existing public dispatch interface is sufficient to run the evals without a stub.
+## Provenance
+
+- evals 2026-12-05T23:45:07.421206Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=80 failing=13 passing=67
+
