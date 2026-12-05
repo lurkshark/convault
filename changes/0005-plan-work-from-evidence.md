@@ -1,5 +1,7 @@
 ---
 module: vault
+set:
+  interface: [src/lib.rs, src/records.rs, src/planning.rs]
 ---
 
 ## Motivation
@@ -9,6 +11,8 @@ A Sentry event can support several interpretations or goals. Independent planner
 ## Interface
 
 Extend the vault operations for ingest_trigger, create_assessment, create_policy_item, update_policy_item, ensure_goal, ensure_task, record_triage, update_item, read_item and list_items. Use the inputs and plain-record results in the v0.2 contracts and sentry_planner.py. Validate inputs before writing. Keep storage and domain rules in separate private parts of the package. Every operation uses the selected vault and invocation actor/mode.
+
+The retained Rust boundary accepts operation-specific typed arguments and returns typed records, ensure/ingest results and pages. Use the existing SourceRef and keep revision references, required fields, modes and policy kinds explicit in Rust types. Keep serde support for guest conversion. Only inherently open-ended fields (such as scope, patches and historical receipt payloads) need JSON values. Preserve callers of the existing typed Observation API. Declare public types in lib.rs or the retained records.rs and planning.rs files. A generic JSON dispatcher is not a substitute for this interface.
 
 ## Added
 

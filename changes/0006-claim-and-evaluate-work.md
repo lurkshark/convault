@@ -1,5 +1,7 @@
 ---
 module: vault
+set:
+  interface: [src/lib.rs, src/records.rs, src/planning.rs, src/work.rs]
 ---
 
 ## Motivation
@@ -8,7 +10,7 @@ Two workers see one investigation. A later process needs to know who claimed it,
 
 ## Interface
 
-Extend the typed vault API with claim_next_task, peek_next_task, complete_task and finish_goal from the guest contract. Provide scoped reads of work, attempts and linked record versions so views can assemble briefs. Keep transaction handles private. Use host time for eligibility and expiry.
+Extend the typed vault API with claim_next_task, peek_next_task, complete_task and finish_goal from the guest contract. Provide scoped reads of work, attempts and linked record versions so views can assemble briefs. Keep transaction handles private. Use host time for eligibility and expiry. Accept typed Rust requests and return typed claim, attempt, task and goal results. Preserve freeform JSON only inside the contract's open-ended result and external-reference fields. Reuse planner record types. The host validates guest dictionary conversion.
 
 ## Added
 
