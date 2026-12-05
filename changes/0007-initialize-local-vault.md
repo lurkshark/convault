@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: audit
+phase: impl
 run: 20261205T224130-1a4c6e483aa68291e148c200
 ---
 
@@ -34,7 +34,11 @@ The database is `vault.sqlite3`, marked with SQLite application ID `0x43564c54` 
 - `fireweed verify initialize-local-vault` passed the fail-first gate. `cargo nextest run --offline -p context-vault --no-fail-fast -E 'kind(test)'` ran 45 evals with Monty 1.7.0. All 38 CV-001 through CV-006 evals passed, and all seven CV-007 evals failed. The concurrent initialization and successful upgrade cases reached the existing CLI usage error. The other five reached the disposable Rust stub during setup, rejection classification, or recovery.
 - The evals exercise fresh and repeated initialization across processes, Rust and CLI reopen, persisted WAL and data, version 1 upgrade and rollback, unrelated and unsupported databases, and bounded lock contention. A standalone SQLite check confirmed the exclusive WAL fixture blocks a separate schema read until its busy timeout and allows reads again after release. FULL synchronization and foreign-key settings are checked through the public effective-settings report.
 - Replace the store stub in `packages/context-vault/src/internal/store.rs` with connection setup and verification, identity and migration logic, and typed error mapping. Add administrative command dispatch and structured reporting in the implementation-writable `packages/context-vault/src/internal/probe.rs` reached by the retained CLI entry point.
+## Audit
+
+No findings; checked CV-007
 ## Provenance
 
 - evals 2026-12-05T22:48:00.99343Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=45 failing=7 passing=38
+- audit 2026-12-05T22:48:23.916419Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
