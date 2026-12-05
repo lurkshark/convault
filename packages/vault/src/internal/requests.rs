@@ -41,6 +41,7 @@ pub(crate) fn commit_with_clock<T: Serialize + DeserializeOwned>(
     clock: &dyn Fn() -> SystemTime,
     mutate: impl FnOnce(&Write<'_, '_>) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
+    validate_request_id(request_id)?;
     let payload_hash = hash_arguments(arguments)?;
     let mut database = session.vault.database()?;
     // Take the writer lock before resolving either the receipt or a business key.
@@ -80,6 +81,15 @@ pub(crate) fn commit_with_clock<T: Serialize + DeserializeOwned>(
         .map_err(storage_error)?;
     transaction.commit().map_err(storage_error)?;
     Ok(result)
+}
+
+fn validate_request_id(request_id: &str) -> Result<(), VaultError> {
+    if request_id.trim().is_empty() || request_id.chars().take(129).count() > 128 {
+        return Err(VaultError::ValidationError {
+            field: "request_id",
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {

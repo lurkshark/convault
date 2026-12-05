@@ -1,7 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Change, ItemSummary, ListItems, Record, RecordKind, VaultError};
+use crate::{Change, ItemSummary, ListItems, Observation, Record, RecordKind, VaultError};
 
 use super::{requests::Write, storage_error, time::compare_utc};
 
@@ -64,6 +64,23 @@ pub(crate) fn read(
     item_id: &str,
     revision: Option<u64>,
 ) -> Result<Record, VaultError> {
+    read_version(database, item_id, revision, None)
+}
+
+pub(crate) fn read_observation(
+    database: &Connection,
+    item_id: &str,
+    revision: Option<u64>,
+) -> Result<Observation, VaultError> {
+    read_version(database, item_id, revision, Some(RecordKind::Observation))
+}
+
+fn read_version<T: DeserializeOwned>(
+    database: &Connection,
+    item_id: &str,
+    revision: Option<u64>,
+    kind: Option<RecordKind>,
+) -> Result<T, VaultError> {
     // SQLite uses signed integers. Any larger requested revision is necessarily absent.
     let selected = revision.map(|value| i64::try_from(value).unwrap_or(-1));
     let record_json: Option<String> = database
@@ -71,8 +88,8 @@ pub(crate) fn read(
             "SELECT v.record_json FROM record_heads h
              LEFT JOIN record_versions v
                ON v.item_id = h.item_id AND v.revision = coalesce(?2, h.revision)
-             WHERE h.item_id = ?1",
-            params![item_id, selected],
+             WHERE h.item_id = ?1 AND (?3 IS NULL OR h.kind = ?3)",
+            params![item_id, selected, kind.map(kind_name)],
             |row| row.get(0),
         )
         .optional()
@@ -236,4 +253,106 @@ fn kind_name(kind: RecordKind) -> &'static str {
         RecordKind::Goal => "goal",
         RecordKind::Task => "task",
     }
+}
+
+pub(crate) fn revisions(
+    database: &Connection,
+    item_id: &str,
+    before: Option<i64>,
+    limit: usize,
+) -> Result<Vec<ItemSummary>, VaultError> {
+    if !database
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM record_heads WHERE item_id = ?1)",
+            [item_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(storage_error)?
+    {
+        return Err(VaultError::MissingItem {
+            item_id: item_id.into(),
+        });
+    }
+    let mut statement = database
+        .prepare(
+            "SELECT record_json FROM record_versions
+         WHERE item_id = ?1 AND (?2 IS NULL OR revision < ?2)
+         ORDER BY revision DESC LIMIT ?3",
+        )
+        .map_err(storage_error)?;
+    let mut rows = statement
+        .query(params![item_id, before, limit as i64])
+        .map_err(storage_error)?;
+    let mut summaries = Vec::new();
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let json: String = row.get(0).map_err(storage_error)?;
+        summaries.push(serde_json::from_str(&json).map_err(storage_error)?);
+    }
+    Ok(summaries)
+}
+
+pub(crate) fn deferred_triggers(
+    database: &Connection,
+    after: &str,
+    due_at: &str,
+    limit: usize,
+) -> Result<Vec<ItemSummary>, VaultError> {
+    let mut statement = database
+        .prepare(
+            "SELECT json_extract(v.record_json, '$.payload.triage.review_after'), v.record_json
+         FROM record_heads h JOIN record_versions v
+           ON v.item_id = h.item_id AND v.revision = h.revision
+         WHERE h.item_id > ?1 AND h.kind = 'trigger'
+           AND json_extract(v.record_json, '$.state') = 'deferred'
+           AND json_type(v.record_json, '$.payload.triage.review_after') = 'text'
+         ORDER BY h.item_id",
+        )
+        .map_err(storage_error)?;
+    let mut rows = statement.query([after]).map_err(storage_error)?;
+    let mut summaries = Vec::new();
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let review_after: String = row.get(0).map_err(storage_error)?;
+        if !compare_utc(&review_after, due_at).is_gt() {
+            let json: String = row.get(1).map_err(storage_error)?;
+            summaries.push(serde_json::from_str(&json).map_err(storage_error)?);
+            if summaries.len() == limit {
+                break;
+            }
+        }
+    }
+    Ok(summaries)
+}
+
+pub(crate) fn save_state_reason(
+    database: &Transaction<'_>,
+    item_id: &str,
+    revision: u64,
+    reason: &str,
+) -> Result<(), VaultError> {
+    database
+        .execute(
+            "INSERT INTO state_reasons (item_id, revision, reason) VALUES (?1, ?2, ?3)",
+            params![
+                item_id,
+                i64::try_from(revision).map_err(storage_error)?,
+                reason
+            ],
+        )
+        .map_err(storage_error)?;
+    Ok(())
+}
+
+pub(crate) fn state_reason(
+    database: &Connection,
+    item_id: &str,
+    revision: u64,
+) -> Result<Option<String>, VaultError> {
+    database
+        .query_row(
+            "SELECT reason FROM state_reasons WHERE item_id = ?1 AND revision = ?2",
+            params![item_id, i64::try_from(revision).map_err(storage_error)?],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage_error)
 }

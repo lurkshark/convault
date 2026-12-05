@@ -1,6 +1,6 @@
 ---
 module: vault
-phase: impl
+phase: applied
 run: 20261205T062405-2d496df9b8efeeadb5e9d92b
 ---
 
@@ -42,6 +42,9 @@ Contending independent connections MUST return distinguishable busy/deadline fai
 - The Rust batch entry point takes a JSON value for the v0.2 envelope and measures the compact UTF-8 JSON. Revision and deferred-trigger queries return the existing bounded item summary page type.
 - `Vault::open_with_lock_wait` selects a writer-lock wait budget for an independent handle. Exhausting that budget returns `VaultError::Busy`. A stale checkpoint expectation returns `CheckpointConflict` with the consumer and both positions.
 
+- Revision listings return newest revisions first. Deferred-trigger cursors carry the supplied due time so every page uses the same cutoff.
+- A successor's `supersedes` link pins the retired Assessment revision that contains the transition reason.
+
 ## Audit
 
 No findings; checked VLT-015, VLT-016, VLT-017, VLT-018, VLT-019, VLT-020
@@ -51,8 +54,11 @@ No findings; checked VLT-015, VLT-016, VLT-017, VLT-018, VLT-019, VLT-020
 - `fireweed verify continue-vault-work --json` accepted the fail-first results with no diagnostics.
 - VLT-020 failed on the existing code paths. The contending completion succeeded after the holder released its lock at about two seconds, beyond the requested 35 ms budget. The capture path accepted a UTF-8 body of 1 MiB plus one byte.
 - `packages/vault/src/internal/continuation.rs` contains the disposable delegates for the new operations. The existing implementation-writable files `src/internal/work.rs`, `src/internal/work_store.rs`, `src/internal/observation.rs`, `src/internal/planner.rs`, `src/internal/planner_edits.rs`, `src/internal/record_store.rs`, `src/internal/requests.rs`, and `src/internal.rs` can supply the shared transaction, history, migration and validation changes. The retained signatures already delegate into this zone.
+- The vault suite passed all 51 tests, and full Fireweed verification passed with no diagnostics.
+- A temporary pre-continuation schema fixture preserved the goal's historical pause reason, identity, receipt and feed across fresh processes. Vault-library Clippy passed with warnings denied on the installed stable toolchain.
 ## Provenance
 
 - evals 2026-12-05T06:34:49.216808Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=51 failing=15 passing=36
 - audit 2026-12-05T06:35:14.272401Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-05T06:48:00.251436Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=77 failing=0 passing=77
 

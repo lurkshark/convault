@@ -202,7 +202,7 @@ pub(crate) fn insert_attempt(
     Ok(())
 }
 
-pub(crate) fn close_attempt(
+pub(crate) fn save_attempt(
     database: &Transaction<'_>,
     attempt: &TaskAttempt,
 ) -> Result<(), VaultError> {
@@ -210,9 +210,29 @@ pub(crate) fn close_attempt(
     let json = serde_json::to_string(attempt).map_err(storage_error)?;
     database
         .execute(
-            "UPDATE task_attempts SET attempt_json = ?3, token_hash = NULL WHERE task_id = ?1 AND attempt = ?2",
-            params![attempt.task_id, number, json],
+            "UPDATE task_attempts
+             SET attempt_json = ?3, token_hash = CASE WHEN ?4 THEN NULL ELSE token_hash END
+             WHERE task_id = ?1 AND attempt = ?2",
+            params![attempt.task_id, number, json, attempt.outcome.is_some()],
         )
         .map_err(storage_error)?;
     Ok(())
+}
+
+pub(crate) fn find_attempt(
+    database: &Connection,
+    task_id: &str,
+    attempt_id: &str,
+) -> Result<Option<TaskAttempt>, VaultError> {
+    let json: Option<String> = database
+        .query_row(
+            "SELECT attempt_json FROM task_attempts
+             WHERE task_id = ?1 AND json_extract(attempt_json, '$.id') = ?2",
+            params![task_id, attempt_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    json.map(|json| serde_json::from_str(&json).map_err(storage_error))
+        .transpose()
 }

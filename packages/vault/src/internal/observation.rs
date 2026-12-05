@@ -45,28 +45,7 @@ pub(super) fn read(
     item_id: &str,
     revision: Option<u64>,
 ) -> Result<Observation, VaultError> {
-    let record_json: String = vault
-        .database()?
-        .query_row(
-            "SELECT record_json FROM observations WHERE id = ?1",
-            [item_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(storage_error)?
-        .ok_or_else(|| VaultError::MissingItem {
-            item_id: item_id.into(),
-        })?;
-    let item: Observation = serde_json::from_str(&record_json).map_err(storage_error)?;
-    if let Some(revision) = revision
-        && revision != item.revision
-    {
-        return Err(VaultError::MissingRevision {
-            item_id: item_id.into(),
-            revision,
-        });
-    }
-    Ok(item)
+    record_store::read_observation(&*vault.database()?, item_id, revision)
 }
 
 pub(super) fn receipt(
@@ -91,8 +70,12 @@ pub(super) fn receipt(
 }
 
 pub(super) fn validate(args: &AddObservation) -> Result<(), VaultError> {
+    if args.body.len() > 1024 * 1024 {
+        return Err(VaultError::ValidationError { field: "body" });
+    }
+    crate::planner::validate_date("captured_at", args.captured_at.as_deref())?;
+    crate::planner::validate_date("source_occurred_at", args.source_occurred_at.as_deref())?;
     for (field, value) in [
-        ("request_id", &args.request_id),
         ("source.service", &args.source.service),
         ("source.namespace", &args.source.namespace),
         ("source.object_type", &args.source.object_type),
@@ -100,9 +83,7 @@ pub(super) fn validate(args: &AddObservation) -> Result<(), VaultError> {
         ("capture_selector", &args.capture_selector),
         ("title", &args.title),
     ] {
-        if value.is_empty() {
-            return Err(VaultError::ValidationError { field });
-        }
+        crate::planner::required(field, value)?;
     }
     Ok(())
 }
@@ -198,4 +179,59 @@ pub(super) fn capture(
         item,
         created: true,
     })
+}
+
+pub(crate) fn decode_capture(
+    mut fields: serde_json::Map<String, serde_json::Value>,
+    field: &'static str,
+) -> Result<AddObservation, VaultError> {
+    const CAPTURE_FIELDS: &[&str] = &[
+        "title",
+        "body",
+        "source",
+        "source_version",
+        "capture_selector",
+        "captured_at",
+        "source_occurred_at",
+        "source_url",
+        "is_partial",
+    ];
+    const SOURCE_FIELDS: &[&str] = &["service", "namespace", "object_type", "object_id"];
+    if fields
+        .keys()
+        .any(|key| !CAPTURE_FIELDS.contains(&key.as_str()))
+    {
+        return Err(VaultError::ValidationError { field });
+    }
+    if let Some(source) = fields.get("source").and_then(serde_json::Value::as_object)
+        && source
+            .keys()
+            .any(|key| !SOURCE_FIELDS.contains(&key.as_str()))
+    {
+        return Err(VaultError::ValidationError { field: "source" });
+    }
+    fields.insert(
+        "request_id".into(),
+        serde_json::Value::String(String::new()),
+    );
+    serde_json::from_value(serde_json::Value::Object(fields))
+        .map_err(|_| VaultError::ValidationError { field })
+}
+
+pub(crate) fn apply_capture(
+    write: &Write<'_, '_>,
+    args: AddObservation,
+) -> Result<ObservationResult, VaultError> {
+    validate(&args)?;
+    capture(write, args)
+}
+
+pub(crate) fn revise_metadata(
+    write: &Write<'_, '_>,
+    item: &mut Observation,
+) -> Result<(), VaultError> {
+    item.revision += 1;
+    item.updated_at = record_store::revision_timestamp(write, &item.updated_at)?;
+    item.updated_by = write.actor.into();
+    record_store::update(write.database, &item.id, item.kind, item.revision, item)
 }
