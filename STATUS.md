@@ -10,6 +10,8 @@ Milestone 1 is in progress. The applied `bind-local-vault` change gives each exp
 | SQLite selection | `SELECT sqlite_version()` through the locked bundled rusqlite library | 3.54.1 on macOS arm64. Vault initialization selects WAL. Connections enable foreign keys and a three-second busy timeout. |
 | Runtime selection | Standalone Rust checkout/import/callback probe against `monty-runtime 1.7.0` | monty-pool 1.7.0 imported context, suspended at read_item and returned a dictionary whose revision the guest read. The worker needed a resolved path. The Rust client requires Rust 1.98, now pinned in the workspace. |
 
+The foundation passed `fireweed ci origin/main..HEAD`, including the doctor canaries. The boundary hook handles the macOS system Python used in scratch.
+
 ## Acceptance
 
 Production checks 1, 4–7, 21 and 23 await the process-level work-loop evals. The [prototype validation](handoff/reviews/VALIDATION.md) and [Assessment addendum](handoff/reviews/ASSESSMENT_ADDENDUM.md) describe separate handoff experiments.
