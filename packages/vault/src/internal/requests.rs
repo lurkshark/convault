@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -5,12 +7,13 @@ use sha2::{Digest, Sha256};
 
 use crate::{RequestReceipt, VaultError, VaultSession};
 
-use super::storage_error;
+use super::{storage_error, time};
 
 pub(crate) struct Write<'a, 'conn> {
     pub database: &'a Transaction<'conn>,
     pub actor: &'a str,
     pub timestamp: &'a str,
+    pub now: SystemTime,
 }
 
 pub(crate) fn commit<T: Serialize + DeserializeOwned>(
@@ -18,6 +21,24 @@ pub(crate) fn commit<T: Serialize + DeserializeOwned>(
     operation: &'static str,
     request_id: &str,
     arguments: Value,
+    mutate: impl FnOnce(&Write<'_, '_>) -> Result<T, VaultError>,
+) -> Result<T, VaultError> {
+    commit_with_clock(
+        session,
+        operation,
+        request_id,
+        arguments,
+        &SystemTime::now,
+        mutate,
+    )
+}
+
+pub(crate) fn commit_with_clock<T: Serialize + DeserializeOwned>(
+    session: &VaultSession<'_>,
+    operation: &'static str,
+    request_id: &str,
+    arguments: Value,
+    clock: &dyn Fn() -> SystemTime,
     mutate: impl FnOnce(&Write<'_, '_>) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
     let payload_hash = hash_arguments(arguments)?;
@@ -34,15 +55,13 @@ pub(crate) fn commit<T: Serialize + DeserializeOwned>(
         }
         return stored.decode();
     }
-    let timestamp: String = transaction
-        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |row| {
-            row.get(0)
-        })
-        .map_err(storage_error)?;
+    let now = clock();
+    let timestamp = time::utc_timestamp(&transaction, now)?;
     let result = mutate(&Write {
         database: &transaction,
         actor: session.actor,
         timestamp: &timestamp,
+        now,
     })?;
     transaction
         .execute(

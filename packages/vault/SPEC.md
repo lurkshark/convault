@@ -5,6 +5,7 @@ interface:
     - src/lib.rs
     - src/records.rs
     - src/planning.rs
+    - src/work.rs
 name: vault
 ---
 
@@ -50,6 +51,15 @@ record_triage MUST record the disposition, rationale, exact reviewed evidence an
 ### VLT-011
 Each planner write MUST commit its affected records, semantic revisions and changes together with its actor-scoped request receipt. Replay precedes current revision checks. Reusing a successful ID for a different operation or with reordered acceptance criteria MUST conflict. Preserve array order in the canonical argument hash. Another actor has an independent namespace. Reads and repeated ensures with new request IDs preserve content revisions and freshness. list_items returns selected-vault summaries filtered by kind/state/goal with a bounded limit.
 
+### VLT-012
+A claim MUST select a ready task with an active owning goal, satisfied done predecessors, due not_before, and required capabilities contained in the worker's capabilities. Rank eligible tasks by priority with deterministic tie breaking. One short write transaction commits claimed state, actor, opaque token, attempt, bounded expiry, history, event and replay receipt. Independent claimants cannot both acquire the same live task. Return task, attempt and token, or None when idle.
+
+### VLT-013
+Only the current worker presenting its live token MUST be able to complete the claimed task. Atomically save the result summary, validated Observation and pinned Assessment references, external artifact references and attempt outcome, advance the task to done and close the claim. Rejections preserve the attempt and task. Task success preserves the owning goal's state, the linked Trigger's open episode and its recorded triage decision.
+
+### VLT-014
+finish_goal MUST require a matching revision, explicit achieved or abandoned decision, nonempty evaluation against the criteria and valid local evidence references. Reject terminal evaluation while tasks remain open. Preserve observation and exact informed_by links, keep the recorded evaluation available to fresh readers, and leave the Trigger disposition alone. All worker and goal writes follow vault actor-scoped replay and mode checks.
+
 ## Decisions
 
 - bind-local-vault: Vault IDs and change-log epochs are distinct Rust types with opaque string views
@@ -83,3 +93,7 @@ by identity and explicit Assessment inputs also match by revision.
 
 - plan-work-from-evidence: Ingesting new evidence and recording triage advance a Trigger's semantic
 revision while preserving its authored content freshness.
+
+- claim-and-evaluate-work: Use the host-supplied clock for eligibility, not_before, token expiry and completion. Read it after acquiring the writer lock when mutating work. The normal entry points use SystemTime::now. The expiry eval advances the same clock to the exact lease boundary across reopened vaults.
+
+- claim-and-evaluate-work: The typed Rust reads read_task_execution and read_goal_resolution expose lifecycle data alongside the planner definition at the same item revision. The guest adapter can assemble the v0.2 task payload (claim_summary and result) and goal payload (resolution) from these reads using the revision of the returned record, including when replaying a receipt.

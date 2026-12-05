@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: vault
-phase: impl
+phase: applied
 run: 20261205T043037-3adb58ece8990231593290c9
 set:
     interface:
@@ -54,4 +54,5 @@ No findings; checked VLT-012, VLT-013, VLT-014
 - audit 2026-12-05T04:46:37.611761Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-05T04:47:24.403706Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=34 failing=9 passing=25
 - audit 2026-12-05T04:48:10.735941Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-05T04:54:15.66562Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=48 failing=0 passing=48
 

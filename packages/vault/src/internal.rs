@@ -12,6 +12,8 @@ use super::{ChangeLogEpoch, VaultError, VaultId};
 
 pub(super) mod record_store;
 pub(super) mod requests;
+pub(super) mod time;
+pub(super) mod work_store;
 
 const DATABASE_FILENAME: &str = "vault.sqlite3";
 
@@ -72,6 +74,7 @@ pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
         .map_err(storage_error)?;
     let (id, change_log_epoch) = read_identity(&transaction)?;
     create_record_schema(&transaction)?;
+    work_store::create_schema(&transaction)?;
     transaction.commit().map_err(storage_error)?;
     Ok(Vault {
         id,
@@ -101,15 +104,20 @@ pub(super) fn open(directory: &Path) -> Result<Vault, VaultError> {
     }
     let (id, change_log_epoch) = read_identity(&database)?;
 
-    // The head table and the migration of existing captures are committed together.
-    if !database
+    let has_records = database
         .table_exists(Some("main"), "record_heads")
-        .map_err(storage_error)?
-    {
+        .map_err(storage_error)?;
+    let has_work = database
+        .table_exists(Some("main"), "task_attempts")
+        .map_err(storage_error)?;
+    if !has_records || !has_work {
         let transaction = database
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        create_record_schema(&transaction)?;
+        if !has_records {
+            create_record_schema(&transaction)?;
+        }
+        work_store::create_schema(&transaction)?;
         transaction.commit().map_err(storage_error)?;
     }
 

@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use crate::{Change, ItemSummary, ListItems, Record, RecordKind, VaultError};
 
-use super::{requests::Write, storage_error};
+use super::{requests::Write, storage_error, time::compare_utc};
 
 pub(crate) fn insert(
     database: &Transaction<'_>,
@@ -212,7 +212,7 @@ pub(crate) fn revision_timestamp(
     write: &Write<'_, '_>,
     previous: &str,
 ) -> Result<String, VaultError> {
-    if write.timestamp > previous {
+    if compare_utc(write.timestamp, previous).is_gt() {
         return Ok(write.timestamp.into());
     }
     // Independent writes can share the same clock tick.

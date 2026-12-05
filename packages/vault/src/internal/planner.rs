@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::io;
+use std::time::SystemTime;
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -461,11 +462,29 @@ pub(super) fn get_receipt(
         .transpose()
 }
 
-fn mutate<T: Serialize + serde::de::DeserializeOwned>(
+pub(super) fn mutate<T: Serialize + serde::de::DeserializeOwned>(
     session: &VaultSession<'_>,
     operation: &'static str,
     request_id: &str,
     args: &impl Serialize,
+    apply: impl FnOnce(&Write<'_, '_>) -> Result<T, VaultError>,
+) -> Result<T, VaultError> {
+    mutate_with_clock(
+        session,
+        operation,
+        request_id,
+        args,
+        &SystemTime::now,
+        apply,
+    )
+}
+
+pub(super) fn mutate_with_clock<T: Serialize + serde::de::DeserializeOwned>(
+    session: &VaultSession<'_>,
+    operation: &'static str,
+    request_id: &str,
+    args: &impl Serialize,
+    clock: &dyn Fn() -> SystemTime,
     apply: impl FnOnce(&Write<'_, '_>) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
     if session.mode == Mode::Read {
@@ -476,7 +495,7 @@ fn mutate<T: Serialize + serde::de::DeserializeOwned>(
     if let Some(fields) = arguments.as_object_mut() {
         fields.remove("request_id");
     }
-    requests::commit(session, operation, request_id, arguments, apply)
+    requests::commit_with_clock(session, operation, request_id, arguments, clock, apply)
 }
 
 fn mutate_policy<T: Serialize + serde::de::DeserializeOwned>(
@@ -529,7 +548,7 @@ fn insert<S: Serialize, P: Serialize>(
     store::insert(write.database, &item.id, item.kind, business_key, item)
 }
 
-fn revise<S: Serialize, P: Serialize>(
+pub(super) fn revise<S: Serialize, P: Serialize>(
     write: &Write<'_, '_>,
     item: &mut PlannerRecord<S, P>,
     authored: bool,
@@ -556,7 +575,7 @@ fn metadata(record: &Record) -> (&str, RecordKind, u64) {
     }
 }
 
-fn current_for_edit(
+pub(super) fn current_for_edit(
     database: &Connection,
     item_id: &str,
     expected_revision: u64,
@@ -579,7 +598,7 @@ fn current_for_edit(
     Ok(item)
 }
 
-fn require_kind(
+pub(super) fn require_kind(
     database: &Connection,
     id: &str,
     kind: RecordKind,
@@ -593,7 +612,7 @@ fn require_kind(
     Ok(item)
 }
 
-fn pinned_links(
+pub(super) fn pinned_links(
     database: &Connection,
     refs: &[BasisRef],
     relation: &str,
@@ -690,7 +709,7 @@ fn goal_inputs(links: &[RecordLink]) -> BTreeSet<(&str, &str, Option<u64>)> {
         .collect()
 }
 
-fn required(field: &'static str, value: &str) -> Result<(), VaultError> {
+pub(super) fn required(field: &'static str, value: &str) -> Result<(), VaultError> {
     if value.trim().is_empty() {
         return Err(VaultError::ValidationError { field });
     }
@@ -708,7 +727,7 @@ fn validate_criteria(criteria: &[String]) -> Result<(), VaultError> {
         .try_for_each(|entry| required("acceptance_criteria", entry))
 }
 
-fn normalized_strings(
+pub(super) fn normalized_strings(
     field: &'static str,
     mut values: Vec<String>,
 ) -> Result<Vec<String>, VaultError> {
@@ -818,7 +837,7 @@ fn cursor_value<'a>(
         .transpose()
 }
 
-fn link(relation: &str, target_id: &str, target_revision: u64) -> RecordLink {
+pub(super) fn link(relation: &str, target_id: &str, target_revision: u64) -> RecordLink {
     RecordLink {
         relation: relation.into(),
         target_id: target_id.into(),
@@ -826,7 +845,7 @@ fn link(relation: &str, target_id: &str, target_revision: u64) -> RecordLink {
     }
 }
 
-fn invalid_stored_kind() -> VaultError {
+pub(super) fn invalid_stored_kind() -> VaultError {
     storage_error(io::Error::other(
         "stored record kind does not match its index",
     ))
