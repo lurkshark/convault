@@ -17,7 +17,7 @@ class VaultCli:
         subprocess.run([binary, "init", directory], check=True, timeout=30)
 
     def execute(self, program, args, *, actor="planner", mode="work",
-                expected_error=None, discard=False):
+                expected_error=None, discard=False, error_envelope=False):
         with tempfile.NamedTemporaryFile(mode="w", suffix=".json") as arguments:
             json.dump(args, arguments)
             arguments.flush()
@@ -32,9 +32,10 @@ class VaultCli:
             assert result.returncode == 0, (result.stdout, result.stderr)
             return None if discard else json.loads(result.stdout)
         assert result.returncode != 0, result.stdout
-        error = json.loads(result.stdout)["error"]
+        envelope = json.loads(result.stdout)
+        error = envelope["error"]
         assert error["code"] == expected_error, error
-        return error
+        return envelope if error_envelope else error
 
     def call(self, name, *positional, fields=None, **invocation):
         expression = f"import context\ncontext.{name}(*args['positional'], **args['fields'])"

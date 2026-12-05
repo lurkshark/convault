@@ -1,5 +1,7 @@
 ---
 module: app
+phase: audit
+run: 20261205T073119-260ae4e39afbdd40709789a3
 ---
 
 ## Motivation
@@ -12,10 +14,10 @@ Extend the exec envelope per handoff/docs/02-architecture-and-api.md. Exercise t
 
 ## Added
 
-### new:report-commits
+### APP-005
 Every exec envelope MUST include commit_status (none, committed, partial) and compact receipts containing operation, request_id and committed status. When a second ordinary call fails or result serialization or timeout fails after a write, report the earlier commit and permit receipt recovery by a fresh process.
 
-### new:reconcile-continuation
+### APP-006
 Across CLI processes a discarded completion reply MUST replay its original result and changed arguments conflict. Run the supplied completion batch with a stale token, observe unchanged evidence, feed, owner and missing receipt, then complete it successfully. Page filtered changes through identical commit timestamps and an empty matching page while new events arrive. An interrupted planner resumes from its explicitly acknowledged cursor while reads leave the feed quiet. Preserve the explicit evaluation with the external episode still open.
 
 ## Modified
@@ -23,3 +25,13 @@ Across CLI processes a discarded completion reply MUST replay its original resul
 ## Removed
 
 ## Decisions
+
+Report replay identity on each receipt using the boolean replayed field. The caller can inspect that field after losing an earlier response while the historical result stays identical.
+
+## Notes
+
+All three new process evals failed on the missing commit_status field. Each had already reached a successful or failed real Monty execution through the CLI.
+## Provenance
+
+- evals 2026-12-05T07:32:31.373708Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=10 failing=3 passing=7
+
