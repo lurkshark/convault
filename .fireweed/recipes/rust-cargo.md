@@ -1,6 +1,6 @@
 # Rust with Cargo
 
-Use Rust 1.96.1, cargo-nextest 0.9.150, and Python 3.9 or later on PATH.
+Use Rust 1.98.0, cargo-nextest 0.9.150, and Python 3.9 or later on PATH.
 Install the Rust toolchain and nextest before running the hooks. The official
 [nextest release](https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.150)
 provides prebuilt binaries. The hooks use Cargo offline. Prime Cargo's cache
@@ -54,3 +54,8 @@ the public signature in `src/lib.rs`.
 After committing the initial setup, run `fireweed doctor --no-agent`. Doctor
 adds two temporary crates and checks the baseline, undeclared dependency,
 internal eval, failing eval, and missing spec ID canaries, plus recovery.
+
+The runtime evals launch the Monty 1.7.0 worker. Install it with
+`uv tool install pydantic-monty-runtime==1.7.0` and put its executable on
+PATH or set MONTY_BINARY to its absolute path. Check `monty --version`
+before running the offline hooks. Rust 1.98 is required by monty-pool 1.7.0.
