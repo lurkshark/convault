@@ -1,4 +1,5 @@
 ---
+blocked: 'audit verification failed after 2 attempts: malformed audit submission: - CV-008: "Atomically commit current state, exact history, semantic events and the actor-scoped receipt."'
 module: context-vault
 phase: audit
 run: 20261205T225406-2e65fe5b5e6b18601f696ac5
