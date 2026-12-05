@@ -1,5 +1,4 @@
 ---
-blocked: 'audit verification failed after 2 attempts: malformed audit submission: - VLT-012: "A claim MUST select a ready task with an active owning goal"'
 module: vault
 phase: audit
 run: 20261205T043037-3adb58ece8990231593290c9
@@ -18,6 +17,8 @@ Two workers see one investigation. A later process needs to know who claimed it,
 ## Interface
 
 Extend the typed vault API with claim_next_task, peek_next_task, complete_task and finish_goal from the guest contract. Provide scoped reads of work, attempts and linked record versions so views can assemble briefs. Keep transaction handles private. Use host time for eligibility and expiry. Accept typed Rust requests and return typed claim, attempt, task and goal results. Preserve freeform JSON only inside the contract's open-ended result and external-reference fields. Reuse planner record types. The host validates guest dictionary conversion.
+
+Expose the contract's revision-checked set_goal_state operation for active and paused goals, with reason and request ID. This gives planners a way to stop claims for a ready task and resume them later.
 
 ## Added
 
