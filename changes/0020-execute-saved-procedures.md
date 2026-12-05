@@ -19,7 +19,7 @@ Resolve and pin one compatible procedure revision and hash before execution. Val
 Guests MUST get bounded search, exact records and revisioned Markdown through direct helpers and the read-only virtual filesystem. Both read paths share vault selection and accounting. Deny writes through virtual files, unsupported OS operations, arbitrary SQL and caller-supplied host metadata. Expose attributed check reporting. describe, catalog discovery and generated or verified stubs must agree with callable signatures, including injected args.
 
 ### new:run-builtins
-Provide the six reserved built-ins specified in handoff/docs/04-retrieval-procedures-and-interchange.md with discoverable schemas, modes and pinned source. worker.next MUST use the atomic claim and return mandatory guidance. A later brief failure retains its claim receipt and recoverable token. Other aliases return bounded inbox, goal and Assessment briefs, changes and due review results including explicitly stale evidence. Expose a continuation when a filtered scan has further candidates.
+Provide the six reserved built-ins specified in handoff/docs/04-retrieval-procedures-and-interchange.md with discoverable schemas, modes and pinned source that can be saved verbatim under a user alias. worker.next MUST use the atomic claim and return mandatory guidance. A later brief failure retains its claim receipt and recoverable token. Other aliases return bounded inbox, goal and Assessment briefs, changes and due review results including explicitly stale evidence. Expose a continuation when a filtered scan has further candidates.
 
 ## Modified
 
