@@ -77,7 +77,7 @@ impl Input {
         let limits = SnapshotLimits::default();
         let mut available = limits.max_bytes * FILE_BYTES_MULTIPLIER;
         let mut hashes = BTreeMap::new();
-        let mut read = |path: &str| {
+        let mut read = |path: &str, history_hash: Option<&str>| {
             let changed = || InterchangeError::InputChanged {
                 path: directory.join(path),
             };
@@ -92,7 +92,9 @@ impl Input {
                     error => error,
                 })?;
             let hash = digest(&bytes);
-            if expected.is_some_and(|expected| expected.get(path) != Some(&hash)) {
+            if expected.is_some_and(|expected| expected.get(path) != Some(&hash))
+                || history_hash.is_some_and(|original| !original.eq_ignore_ascii_case(&hash))
+            {
                 return Err(changed());
             }
             hashes.insert(path.to_owned(), hash);
@@ -100,7 +102,7 @@ impl Input {
         };
 
         let manifest_path = directory.join(MANIFEST);
-        let manifest: Manifest = serde_json::from_slice(&read(MANIFEST)?)
+        let manifest: Manifest = serde_json::from_slice(&read(MANIFEST, None)?)
             .map_err(|error| invalid(&manifest_path, error))?;
         if manifest.files.len() > limits.max_versions + limits.max_procedures + 1
             || manifest.base_revisions.len() > limits.max_versions
@@ -131,8 +133,9 @@ impl Input {
             }
         }
         let mut files = BTreeMap::new();
-        for path in manifest.files.keys() {
-            files.insert(path.clone(), read(path)?);
+        for (path, original) in &manifest.files {
+            let history_hash = path.starts_with(HISTORY).then_some(original.as_str());
+            files.insert(path.clone(), read(path, history_hash)?);
         }
         if let Some(path) =
             expected.and_then(|expected| expected.keys().find(|path| !hashes.contains_key(*path)))
