@@ -1,5 +1,4 @@
 ---
-blocked: 'audit verification failed after 2 attempts: malformed audit submission: - VLT-032: "transactional schema changes." No eval asserts that a failed migration rolls back schema changes already made by that migration.'
 module: vault
 phase: audit
 run: 20261205T164017-4dd79e638f134c9c269a4a1e
