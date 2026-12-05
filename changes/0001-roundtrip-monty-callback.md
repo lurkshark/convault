@@ -1,4 +1,8 @@
 ---
+blocked: |
+    impl verification failed after 2 attempts: global boundary hook: exit status 1 without a module-attributed violation
+    stderr:
+    rust-cargo boundaries: 'path'
 module: context-vault
 phase: impl
 run: 20261205T191610-4c9d7469941cfef613d3f6e7
