@@ -1,6 +1,6 @@
 ---
 module: runtime
-phase: impl
+phase: applied
 run: 20261205T050321-a57ec0d69b26f4cbf39392be
 set:
     depends_on:
@@ -37,10 +37,12 @@ Current and exact-revision task and goal reads MUST expose the saved execution o
 - Fail-first verification with the Fireweed runtime eval hook and Monty 1.7.0 passed 10 existing evals and failed all four new evals. RUN-003 failed because `ingest_trigger` was absent and the policy call returned a missing-attribute guest error instead of the capability diagnostic. RUN-004 failed because `read_item` returned `NOT_FOUND` for a task seeded through the vault interface and `ensure_task` was absent from the guest module.
 - The boundary check and all 39 vault and views evals passed. The RUN-002 unsupplied-operation probe now uses `save_procedure` because this change exposes `ensure_goal`.
 - The implementation-writable adapter is `packages/runtime/src/internal/context.rs` for both IDs. It already owns guest operation dispatch and record conversion, with JSON conversion support in `packages/runtime/src/internal/values.rs`.
+- Independent CLI processes ran the unchanged Sentry planner, raced planners and workers, and recovered historical Assessment basis. The same three scenarios failed against the earlier Observation-only binary. The runtime manifest and lockfile record the declared views dependency in the author setup commit.
 ## Provenance
 
 - evals 2026-12-05T05:08:02.309392Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=14 failing=4 passing=10
 - audit 2026-12-05T05:08:21.244256Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-05T05:14:24.909711Z agent=manual fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=18 failing=0 passing=18
 
 ## Audit
 

@@ -1,6 +1,7 @@
 ---
 depends_on:
     - vault
+    - views
 id_prefix: RUN
 interface:
     - src/lib.rs
@@ -17,6 +18,12 @@ A fresh Monty session MUST support import context, injected args, and the v0.2 a
 
 ### RUN-002
 Each invocation MUST start with fresh Python globals. The host captures guest print output separately from the last expression and converts supported JSON values without losing types. Only explicitly supplied host operations are callable. Apply bounded memory, host calls and execution time to guest computation. Subsequent invocations can read committed data through the bound vault.
+
+### RUN-003
+Monty programs MUST be able to use the implemented planner, worker, policy and brief calls with their v0.2 guest signatures. Pass the invocation's authority, actual actor and selected vault on every call. Convert the complete result, including pinned links and attempt evidence. Preserve distinguishable host failures and capture prints. The supplied sentry_planner.py must run unchanged with a concern_id in args.
+
+### RUN-004
+Current and exact-revision task and goal reads MUST expose the saved execution or evaluation fields in the v0.2 payload. A replay and its receipt MUST return the same guest-visible record as the original operation, including when the task has since completed. Public task records expose only the claim summary. The successful claimant receives the token in its claim result.
 
 ## Decisions
 

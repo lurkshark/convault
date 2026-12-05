@@ -9,6 +9,9 @@ use crate::ExecutionError;
 
 // Bound traversal and drop depth for the host-owned JSON tree.
 const MAX_JSON_DEPTH: usize = 512;
+// Vault JSON is read back by serde_json with its default recursion limit.
+// Leave room for the record and receipt result envelopes around an argument.
+const MAX_ARGUMENT_JSON_DEPTH: usize = 124;
 
 pub(super) fn from_json(value: Value) -> MontyObject {
     let mut graph = MontyGraph::new();
@@ -51,6 +54,13 @@ fn push_json(value: Value, graph: &mut MontyGraph) -> NodeId {
 
 pub(super) fn to_json(value: ObjectRef<'_>, mut budget: usize) -> Result<Value, ExecutionError> {
     convert(value, &mut budget, MAX_JSON_DEPTH)
+}
+
+pub(super) fn argument_to_json(
+    value: ObjectRef<'_>,
+    budget: &mut usize,
+) -> Result<Value, ExecutionError> {
+    convert(value, budget, MAX_ARGUMENT_JSON_DEPTH)
 }
 
 fn convert(
