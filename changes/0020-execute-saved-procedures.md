@@ -1,6 +1,6 @@
 ---
 module: runtime
-phase: audit
+phase: impl
 run: 20261205T091541-9806191dc1ebe5bf72fc7142
 ---
 
@@ -44,4 +44,8 @@ Provide the six reserved built-ins specified in handoff/docs/04-retrieval-proced
 ## Provenance
 
 - evals 2026-12-05T09:16:21.820894Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=48 failing=15 passing=33
+- audit 2026-12-05T09:16:33.396647Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
+## Audit
+
+No findings; checked RUN-007, RUN-008, RUN-009
