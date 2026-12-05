@@ -1045,6 +1045,7 @@ dependencies = [
  "monty-pool",
  "monty-types",
  "serde_json",
+ "sha2",
  "tokio",
  "vault",
  "views",

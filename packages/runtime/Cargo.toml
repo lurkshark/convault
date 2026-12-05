@@ -8,6 +8,7 @@ publish = false
 monty-pool = "=1.7.0"
 monty-types = "=1.7.0"
 serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "time", "io-util"] }
 vault = { path = "../vault" }
 views = { path = "../views" }

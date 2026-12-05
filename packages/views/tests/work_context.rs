@@ -1,8 +1,8 @@
-mod support;
 #[path = "work_context/bounded_briefs.rs"]
 mod bounded_briefs;
 #[path = "work_context/markdown.rs"]
 mod markdown;
+mod support;
 
 use std::time::{Duration, UNIX_EPOCH};
 
