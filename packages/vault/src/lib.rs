@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 #[path = "internal/continuation.rs"]
 mod continuation;
+#[path = "internal/evidence.rs"]
+mod evidence;
 #[path = "internal/goal_state.rs"]
 mod goal_state;
 mod internal;

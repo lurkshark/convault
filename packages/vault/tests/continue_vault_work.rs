@@ -8,6 +8,8 @@ mod support;
 
 #[path = "continuation/batch.rs"]
 mod batch;
+#[path = "continuation/evidence.rs"]
+mod evidence;
 #[path = "continuation/feed.rs"]
 mod feed;
 #[path = "continuation/invocation.rs"]

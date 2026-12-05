@@ -1,5 +1,7 @@
 ---
 module: vault
+phase: audit
+run: 20261205T081404-366e0391ae143aaff040eeaf
 ---
 
 ## Motivation
@@ -12,13 +14,13 @@ Expose bounded full-text discovery, invocation-scoped materialization accounting
 
 ## Added
 
-### new:search-evidence
+### VLT-023
 A vault-local full-text query MUST return bounded summary pages matching current record text, with optional kind and goal filters and a query-bound continuation. Include records in existing vaults and reflect later edits. Search and listing leave materialization counters unchanged.
 
-### new:account-materialization
+### VLT-024
 The host MUST be able to register and inspect content returned to a caller, including actor, invocation, item, semantic revision, operation, time, bytes and line range when applicable. Count a given item and revision at most once per invocation across operations. Telemetry preserves record history, authored freshness and the semantic feed.
 
-### new:record-recheck
+### VLT-025
 An authorized work or policy caller MUST be able to record and recover an attributed check against an exact content revision with outcome, method, scope, supporting Observation IDs and note. Reject unknown revisions, invalid outcomes, missing evidence and read-mode writes. Preserve historical reports across edits. A batch check uses the outer receipt and rolls back with the batch.
 
 ## Modified
@@ -26,3 +28,18 @@ An authorized work or policy caller MUST be able to record and recover an attrib
 ## Removed
 
 ## Decisions
+
+- `search_text` uses the existing summary page and the list limit of 1 to 200 with a default of 50. It matches authored text such as task actions, and continuations are scoped to the vault, query, kind and goal filters.
+- The host supplies the invocation ID when registering returned content. Inspection returns each delivery and a distinct count of item and semantic revision pairs scoped to the session actor and invocation.
+- `list_check_reports` selects one exact authored content revision. New reports can target existing historical content, and `MissingRevision` uses the supplied content revision for check operations.
+
+## Notes
+
+- `cargo test --offline -p vault --tests --no-fail-fast` ran 65 cases. The 57 existing cases passed and all eight new cases failed, covering VLT-023, VLT-024 and VLT-025. Search, telemetry and direct check calls reached the disposable stubs. The batch rejected `record_check` at envelope validation before it could reach the deliberately stale edit.
+- `fireweed verify discover-vault-evidence --json` accepted the fail-first results with no diagnostics.
+- `packages/vault/tests/fixtures/pre-discovery-vault.sqlite3` was created at baseline `76a740f` through `Vault::initialize` and `add_observation` before adding the new entry points.
+- Replace the disposable delegates in `packages/vault/src/internal/evidence.rs` for search, telemetry and direct check reports. The schema and record storage are implementation-writable in `src/internal.rs` and `src/internal/record_store.rs`. Batch dispatch and receipt handling are implementation-writable in `src/internal/continuation/batch.rs` and `src/internal/requests.rs`.
+## Provenance
+
+- evals 2026-12-05T08:19:41.563175Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=65 failing=8 passing=57
+
