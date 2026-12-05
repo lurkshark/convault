@@ -1,8 +1,13 @@
 ---
 module: interchange
+phase: audit
+run: 20261205T162220-8c2504ae91eda4e4884eff44
 set:
-    depends_on: [vault]
-    interface: [src/lib.rs, Cargo.toml]
+    depends_on:
+        - vault
+    interface:
+        - src/lib.rs
+        - Cargo.toml
 ---
 
 ## Motivation
@@ -15,10 +20,10 @@ Provide filesystem export, import planning and verified apply using the vault sn
 
 ## Added
 
-### new:okf-bundle
+### OKF-001
 Export and import MUST round-trip the seven-kind fixture and a live vault with an older, transitively pinned Assessment basis. Preserve stable IDs, source selectors, typed links, safe unknown extensions, procedure source and distinct historical bodies. Manifest hashes and versioned history paths identify the bounded snapshot.
 
-### new:verified-plan
+### OKF-002
 Planning and apply MUST reject duplicate identities, escaping or symlink inputs, invalid version mappings and unresolved references. Bind plans to input bytes including manifest, plan version, expected revisions, destination vault and epoch. Changed content or stale destination revisions require a new plan. Apply exactly the verified bytes in one bounded batch.
 
 ## Modified
@@ -26,3 +31,16 @@ Planning and apply MUST reject duplicate identities, escaping or symlink inputs,
 ## Removed
 
 ## Decisions
+
+- Exported manifest hashes describe the files as written. Import planning accepts authored Markdown edits and uses the current file bytes and manifest bytes to compute the plan hashes.
+- Historical record versions use `history/<id>/<revision>.md`, with each included version covered by the manifest file hashes.
+
+## Notes
+
+- `cargo test --offline -p interchange --test round_trip_okf` compiled all eight evals. Both OKF-001 evals and all six OKF-002 evals reached the disposable export or planning stubs and failed as expected.
+- `fireweed verify round-trip-okf` passed the evals phase with eight fail-first cases. Fireweed reported its eval-to-disposable line ratio warning while the implementation consists of stubs.
+- The implementation phase can replace the export, planning and apply stubs in `packages/interchange/src/internal.rs` and add helpers under `packages/interchange/src/internal/`. The retained signatures and plan types are in `packages/interchange/src/lib.rs`.
+## Provenance
+
+- evals 2026-12-05T16:29:43.001797Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=8 failing=8 passing=0
+
