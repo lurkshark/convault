@@ -1,5 +1,7 @@
 ---
 module: vault
+phase: audit
+run: 20261205T032152-66c3257a480501d1fd1d220f
 ---
 
 ## Motivation
@@ -12,13 +14,13 @@ Extend the explicitly selected Vault with typed Rust operations corresponding to
 
 ## Added
 
-### new:immutable-capture
+### VLT-003
 A work or policy caller can add an Observation using add_observation fields. The host MUST assign identity, actor, UTC timestamps, revision and content revision 1, recorded state and a SHA-256 body hash. Independent handles can read the original current or exact revision by ID, preserving content, revisions and freshness. Unknown IDs or revisions produce a distinguishable failure. A read-mode caller cannot add an Observation.
 
-### new:capture-identity
+### VLT-004
 Within a vault the four-part source, version (or body hash if omitted) and selector MUST identify a capture independently of request ID. Identical recaptures return the original record. Distinct selectors, source namespaces or versions can produce different records. A different body under the same explicit version and selector MUST conflict and preserve the original. Validate the complete nonempty source identity before committing.
 
-### new:capture-receipt
+### VLT-005
 Atomically save a receipt scoped to vault, actor and nonempty request ID. Replay MUST return the original result from an independent process. Changing arguments or operation under a successful key returns a request conflict. Hash sorted-key validated JSON with effective defaults, preserving array order. get_receipt returns the operation and original result or no receipt in that namespace. Failed mutations do not reserve the key.
 
 ## Modified
@@ -26,3 +28,34 @@ Atomically save a receipt scoped to vault, actor and nonempty request ID. Replay
 ## Removed
 
 ## Decisions
+
+- Bind actor and mode through a borrowed `VaultSession`. Exact-revision reads
+  distinguish a missing item from a missing revision with typed failures.
+- Encode the receipt payload hash as SHA-256 over compact UTF-8 JSON with
+  recursively sorted object keys and effective argument defaults. Look up the
+  receipt by its scoped request ID and check its operation separately.
+
+## Notes
+
+- `cargo test --offline -p vault` compiled and ran 13 evals. The three existing
+  evals passed and all ten capture evals failed against the temporary storage
+  stub. VLT-003 failed on capture and capability checks, VLT-004 failed on
+  capture and source validation, and VLT-005 failed on capture in the
+  independent writer, request validation, and concurrent arbitration.
+- `fireweed verify capture-observation` passed the evals phase with a
+  nonblocking eval-to-disposable line-ratio warning. The workspace boundary
+  hook also passed.
+- The legacy fixture was generated through the previous public
+  `Vault::initialize` and contains its original identity and epoch.
+- The current interface has one mutating operation and no array-valued
+  arguments, so cross-operation reuse and array ordering have no direct
+  public eval in this change. VLT-005 exercises changed arguments, default
+  equivalence, and the canonical digest.
+- Replace the VLT-003 through VLT-005 stubs in
+  `packages/vault/src/internal/observation.rs`. The existing disposable
+  `packages/vault/src/internal.rs` is the implementation point for connection
+  ownership and schema setup on initialize or open.
+## Provenance
+
+- evals 2026-12-05T03:28:19.299405Z agent=codex fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=13 failing=10 passing=3
+
