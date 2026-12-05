@@ -1,6 +1,6 @@
 ---
 module: app
-phase: audit
+phase: impl
 run: 20261205T035443-31a2efbc679053e1c06b35d8
 set:
     depends_on:
@@ -38,7 +38,11 @@ The CLI MUST initialize explicitly and execute Python with the selected vault, a
 - `cargo test --offline --package app --tests --no-fail-fast` compiled and ran the four APP-001 process evals against the CLI stub. Initialization and policy execution exited with the stub failure, and the read-mode and uninitialized-vault executions produced no JSON envelope.
 - `fireweed verify execute-local-program --json` accepted all four fail-first cases and reported the nonblocking eval-to-disposable line-ratio warning. The Cargo boundary hook, app formatting check, and all 23 vault and runtime dependency evals passed.
 - Replace `packages/app/src/internal.rs` to implement argument and input handling, explicit vault initialization and selection, actor and mode binding, runtime execution, JSON envelopes, and exit status. The retained binary and library already delegate to it.
+## Audit
+
+No findings; checked APP-001
 ## Provenance
 
 - evals 2026-12-05T03:58:07.83449Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=4 failing=4 passing=0
+- audit 2026-12-05T03:58:28.338657Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
