@@ -1,5 +1,7 @@
 ---
 module: vault
+phase: audit
+run: 20261205T031142-fc4c4c62c5c83d8fe090ce2b
 ---
 
 ## Motivation
@@ -19,13 +21,13 @@ open without parsing a diagnostic message.
 
 ## Added
 
-### new:durable-vault-identity
+### VLT-001
 Initializing a new local vault MUST assign it a host-generated vault ID and
 change-log epoch. Opening that directory through an independent handle after
 closing the initializer MUST return the same two values. Initializing another
 vault MUST give it its own ID and epoch and preserve the first vault's identity.
 
-### new:explicit-vault-selection
+### VLT-002
 Opening MUST select only the supplied directory. If that directory has no
 initialized vault, open MUST report a distinguishable missing-vault failure,
 leave it uninitialized, and preserve the identity of any existing vault.
@@ -35,3 +37,22 @@ leave it uninitialized, and preserve the identity of any existing vault.
 ## Removed
 
 ## Decisions
+
+Vault IDs and change-log epochs are distinct Rust types with opaque string views
+for use across processes. Opening an uninitialized directory returns the typed
+`VaultError::MissingVault` variant.
+
+## Notes
+
+- `cargo test --offline -p vault --test bind_local_vault` compiled and ran three
+  evals. The VLT-001 eval and the VLT-002 competing-vault eval failed at vault
+  initialization. The independent VLT-002 missing-vault eval expected
+  `VaultError::MissingVault` and received the temporary storage error.
+- `fireweed verify bind-local-vault` passed the evals phase and reported a
+  nonblocking eval-to-disposable line-ratio warning.
+- `packages/vault/src/internal.rs` contains the disposable initialization and open
+  stubs for both IDs. The implementation step can replace them there.
+## Provenance
+
+- evals 2026-12-05T03:15:37.03914Z agent=codex fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=3 failing=3 passing=0
+
