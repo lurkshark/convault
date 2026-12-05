@@ -42,6 +42,7 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
             &["expected_revision", "changes", "request_id"],
         ),
         Operation::GetItem => (&["item_id"], &["revision"]),
+        Operation::LookupWork => (&["kind", "work_key"], &["goal_id"]),
         Operation::ListItems => (&[], &["filters", "limit", "cursor"]),
         Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
         Operation::ReadGuidance => (&[], &["revision"]),
@@ -168,6 +169,7 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             id: args.item_id()?,
             revision: args.revision()?,
         }),
+        Operation::LookupWork => lookup_work(args),
         Operation::ListItems => Ok(Call::ListItems {
             filters: filters(args.take("filters"))?,
             limit: args.page_limit()?,
@@ -305,6 +307,28 @@ fn create(mut args: Arguments) -> Result<Call, DomainError> {
     Ok(Call::Mutate {
         request_id,
         mutation: Mutation::CreateItem { kind, intent },
+    })
+}
+
+fn lookup_work(mut args: Arguments) -> Result<Call, DomainError> {
+    let kind = Kind::from_name(&args.required_string("kind")?)
+        .filter(|kind| kind.is_work())
+        .ok_or_else(|| invalid("expected Goal or Task kind"))?;
+    let work_key = args.required_string("work_key")?;
+    if work_key.chars().count() > 512 {
+        return Err(invalid("invalid work key"));
+    }
+    let goal_id = match args.take("goal_id") {
+        Value::Null if kind == Kind::Goal => None,
+        goal_id if kind == Kind::Task && id_of_kind(&goal_id, Kind::Goal) => {
+            Some(goal_id.as_str().expect("validated Goal ID").into())
+        }
+        _ => return Err(invalid("lookup requires a Goal ID only for Task keys")),
+    };
+    Ok(Call::LookupWork {
+        kind,
+        work_key,
+        goal_id,
     })
 }
 
@@ -702,20 +726,22 @@ fn is_utc_timestamp(value: &str) -> bool {
 fn changes(mut args: Arguments) -> Result<Call, DomainError> {
     let subscription = args.required_string("subscription")?;
     let limit = args.integer_or_default("limit", 50)?;
+    let after_seq = args.integer_or_default("after_seq", 0)?;
     if args
         .take("filters")
         .as_object()
         .is_none_or(|filters| !filters.is_empty())
         || !args.take("cursor").is_null()
-        || args.integer_or_default("after_seq", 0)? != 0
+        || after_seq < 0
         || !(1..=200).contains(&limit)
     {
         return Err(invalid(
-            "changes requires empty filters, after_seq=0, and a limit from 1 to 200",
+            "changes requires empty filters, no cursor, a nonnegative after_seq, and a limit from 1 to 200",
         ));
     }
     Ok(Call::Changes {
         subscription,
+        after_seq,
         limit,
     })
 }

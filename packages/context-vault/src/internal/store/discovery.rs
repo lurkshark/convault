@@ -6,13 +6,23 @@ use super::{
     Store,
     capture::{DomainError, item_ref, json_column},
     read_identity,
-    records::relationships,
+    records::{Kind, find_identity, item_value, relationships, work_identity},
 };
 use crate::{FixtureLimits, VaultError};
 
 type QueryResult = Result<Result<Value, DomainError>, VaultError>;
 
 impl Store {
+    pub(crate) fn lookup_work(
+        &self,
+        kind: Kind,
+        work_key: &str,
+        goal_id: Option<&str>,
+    ) -> Result<Option<Value>, VaultError> {
+        let identity = work_identity(kind, work_key, goal_id);
+        Ok(find_identity(&self.0, &identity)?.map(item_value))
+    }
+
     pub(crate) fn list_items(
         &self,
         filters: &Map<String, Value>,
@@ -35,7 +45,11 @@ impl Store {
                         WHEN 'state' THEN history.item ->> '$.state' = filter.value
                         WHEN 'work_key' THEN history.item ->> '$.work_key' = filter.value
                         WHEN 'goal_id' THEN history.item ->> '$.fields.goal_id' = filter.value
-                        WHEN 'source_id' THEN history.item ->> '$.fields.source_ref.id' = filter.value
+                        WHEN 'source_id' THEN EXISTS (
+                            SELECT 1 FROM vault_events AS association
+                            WHERE association.subject_type = 'source_observation'
+                              AND association.source_id = filter.value AND association.id = current.id
+                        )
                         WHEN 'related_to' THEN EXISTS (
                             SELECT 1 FROM json_each(history.item, '$.related_to') AS related
                             WHERE related.value = filter.value

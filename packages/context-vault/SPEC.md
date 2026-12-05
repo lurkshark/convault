@@ -44,6 +44,12 @@ All six kinds MUST round-trip with host-owned metadata, valid kind-specific fiel
 ### CV-011
 Host-bound read, work and policy MUST be independent on the direct service and CLI callbacks. Creating, revising or changing the state of Source and Concern and revising guidance require policy. Other mutations require work and inspection requires read. Concurrent writers with one expected revision permit only one distinct edit. A stale no-op fails, while a valid no-op creates only a successful changed=false receipt without changing the revision, timestamp or event stream.
 
+### CV-012
+Creating an Observation MUST deduplicate by external service, namespace, object type, external ID, selector (default whole), and provider version or unversioned body hash. Conflicting bytes under a fully versioned identity or local capture_key fail with CAPTURE_CONFLICT and existing_ref. A changed selector or provider version is a distinct capture. Without origin or capture_key only request replay deduplicates. Multiple validated Sources can acquire the same capture while preserving its original bytes, revision and attribution. Each previously absent Source–Observation association emits exactly one discoverable semantic event; repeated acquisition adds none.
+
+### CV-013
+Concurrent planners MUST converge on one Goal per vault work key and one Task per owning Goal and work key. Reuse compares normalized original creation intent including authored fields, sets, defaults, relationships, state and scope. A match returns current work without overwriting later edits. Different intent returns WORK_KEY_CONFLICT with the existing exact ref. Terminal work retains its key, freezes its definition and cannot reopen. A terminal Goal rejects new Tasks. Existing work is discoverable through lookup_work.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -89,3 +95,11 @@ Host-bound read, work and policy MUST be independent on the direct service and C
 - version-vault-records: Missing local relationship targets return `NOT_FOUND`. Malformed, foreign, or wrong-kind references, cross-Goal dependencies, and dependency cycles return `VALIDATION_ERROR`.
 
 - version-vault-records: The numbered migration for versioned records is schema 4.
+
+- converge-vault-identities: The bounded `changes` read exposes `source_observation` events with the handoff's `source_id`, exact `source_ref`, and exact `observation_ref`. An empty-filter read can start after a sequence number and use a page limit without a continuation cursor.
+
+- converge-vault-identities: `lookup_work` returns the current `{item, ref}` in its read envelope, using the same exact ref shape as `get_item`.
+
+- converge-vault-identities: When earlier writes produced duplicate identities, future creates and work lookups resolve to the earliest committed item. Earlier IDs, revisions, and receipts stay recoverable.
+
+- converge-vault-identities: Upgrading to schema 5 appends one association event for each validated original Source reference, preserving the original event sequence numbers and receipt values.

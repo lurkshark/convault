@@ -1,7 +1,10 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use super::{Store, read_identity, records::Kind};
+use super::{
+    Store, read_identity,
+    records::{Kind, item_value},
+};
 use crate::{ExecutionFault, MutationReceipt, VaultError, VaultGrant};
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
@@ -38,6 +41,97 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
     Ok(())
 }
 
+pub(super) fn migrate_associations(tx: &Transaction<'_>) -> Result<(), VaultError> {
+    tx.execute_batch(
+        "ALTER TABLE vault_events RENAME TO events_v4;
+        CREATE TABLE vault_events (
+            seq INTEGER PRIMARY KEY CHECK (seq > 0),
+            subject_type TEXT NOT NULL,
+            kind TEXT,
+            id TEXT,
+            revision INTEGER,
+            guidance_revision INTEGER REFERENCES guidance_history (revision),
+            change TEXT NOT NULL,
+            source_id TEXT,
+            source_revision INTEGER,
+            FOREIGN KEY (id, revision) REFERENCES item_history (id, revision),
+            FOREIGN KEY (source_id, source_revision) REFERENCES item_history (id, revision),
+            CHECK (
+                (subject_type = 'item' AND kind IS NOT NULL AND id IS NOT NULL
+                 AND revision IS NOT NULL AND guidance_revision IS NULL
+                 AND source_id IS NULL AND source_revision IS NULL)
+                OR
+                (subject_type = 'guidance' AND kind IS NULL AND id IS NULL
+                 AND revision IS NULL AND guidance_revision IS NOT NULL
+                 AND source_id IS NULL AND source_revision IS NULL)
+                OR
+                (subject_type = 'source_observation' AND kind IS 'observation'
+                 AND id IS NOT NULL AND revision IS NOT NULL AND guidance_revision IS NULL
+                 AND source_id IS NOT NULL AND source_revision IS NOT NULL)
+            )
+        );
+        INSERT INTO vault_events (seq, subject_type, kind, id, revision, guidance_revision, change)
+        SELECT seq, subject_type, kind, id, revision, guidance_revision, change FROM events_v4;
+        CREATE UNIQUE INDEX source_observation_pair ON vault_events (source_id, id)
+        WHERE subject_type = 'source_observation';
+
+        ALTER TABLE mutation_receipts RENAME TO receipts_v4;
+        CREATE TABLE mutation_receipts (
+            actor TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            operation TEXT NOT NULL,
+            arguments TEXT NOT NULL,
+            value TEXT NOT NULL,
+            commit_seq INTEGER REFERENCES vault_events (seq),
+            grant TEXT NOT NULL CHECK (grant IN ('work', 'policy')),
+            legacy INTEGER NOT NULL DEFAULT 0 CHECK (legacy IN (0, 1)),
+            PRIMARY KEY (actor, request_id)
+        );
+        INSERT INTO mutation_receipts (actor, request_id, operation, arguments, value, commit_seq, grant, legacy)
+        SELECT actor, request_id, operation, arguments, value, commit_seq, grant, legacy FROM receipts_v4;
+        DROP TABLE receipts_v4;
+        DROP TABLE events_v4;
+
+        INSERT INTO vault_events (subject_type, kind, id, revision, change, source_id, source_revision)
+        SELECT 'source_observation', 'observation', obs.id, obs.revision, 'associate',
+               source.id, source.revision
+        FROM vault_events AS event
+        JOIN item_history AS obs ON (obs.id, obs.revision) = (event.id, event.revision)
+        JOIN item_history AS source
+          ON source.id = obs.item ->> '$.fields.source_ref.id'
+         AND source.revision = obs.item ->> '$.fields.source_ref.revision'
+        WHERE event.subject_type = 'item' AND event.kind = 'observation' AND event.change = 'create'
+          AND source.item ->> '$.kind' = 'source'
+          AND obs.item ->> '$.fields.source_ref.vault_id' = source.item ->> '$.vault_id'
+          AND obs.item ->> '$.vault_id' = source.item ->> '$.vault_id'
+        ORDER BY event.seq;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn associate_source(
+    tx: &Transaction<'_>,
+    source: &Value,
+    observation: &Value,
+) -> Result<Option<i64>, VaultError> {
+    if source.is_null() {
+        return Ok(None);
+    }
+    Ok(tx.query_row(
+        "INSERT INTO vault_events (subject_type, kind, id, revision, change, source_id, source_revision)
+         VALUES ('source_observation', 'observation', ?1, ?2, 'associate', ?3, ?4)
+         ON CONFLICT (source_id, id) WHERE subject_type = 'source_observation' DO NOTHING
+         RETURNING seq",
+        params![
+            observation["id"].as_str(),
+            observation["revision"].as_i64(),
+            source["id"].as_str(),
+            source["revision"].as_i64(),
+        ],
+        |row| row.get(0),
+    ).optional()?)
+}
+
 pub(crate) struct DomainError {
     code: &'static str,
     message: &'static str,
@@ -66,6 +160,18 @@ impl DomainError {
             code: "REVISION_CONFLICT",
             message: "the current revision differs from the expected revision",
             details,
+        }
+    }
+
+    pub(super) fn identity_conflict(
+        code: &'static str,
+        message: &'static str,
+        existing_ref: Value,
+    ) -> Self {
+        Self {
+            code,
+            message,
+            details: json!({"existing_ref": existing_ref}),
         }
     }
 
@@ -200,8 +306,7 @@ impl Store {
         id: &str,
         revision: Option<i64>,
     ) -> Result<Option<Value>, VaultError> {
-        Ok(read_item(&self.0, id, revision)?
-            .map(|item| json!({"ref": item_ref(&item), "item": item})))
+        Ok(read_item(&self.0, id, revision)?.map(item_value))
     }
 
     pub(crate) fn get_receipt(
@@ -212,9 +317,10 @@ impl Store {
         Ok(find_receipt(&self.0, actor, request_id)?.map(|(stored, _, _)| stored))
     }
 
-    pub(crate) fn first_changes(
+    pub(crate) fn changes_after(
         &self,
         subscription: &str,
+        after_seq: i64,
         limit: i64,
     ) -> Result<Value, VaultError> {
         let tx = self.0.unchecked_transaction()?;
@@ -226,12 +332,28 @@ impl Store {
         )?;
         let items = tx
             .prepare(
-                "SELECT seq, subject_type, kind, id, coalesce(revision, guidance_revision), change
-             FROM vault_events ORDER BY seq LIMIT ?1",
+                "SELECT seq, subject_type, kind, id, coalesce(revision, guidance_revision), change,
+                        source_id, source_revision
+                 FROM vault_events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
             )?
-            .query_map([limit], |row| {
+            .query_map(params![after_seq, limit], |row| {
+                let subject_type = row.get_ref(1)?.as_str()?;
+                if subject_type == "source_observation" {
+                    let source_id = row.get_ref(6)?.as_str()?;
+                    return Ok(json!({
+                        "seq": row.get::<_, i64>(0)?, "subject_type": subject_type,
+                        "source_id": source_id,
+                        "source_ref": {
+                            "vault_id": vault_id, "id": source_id, "revision": row.get::<_, i64>(7)?
+                        },
+                        "observation_ref": {
+                            "vault_id": vault_id, "id": row.get_ref(3)?.as_str()?,
+                            "revision": row.get::<_, i64>(4)?
+                        }
+                    }));
+                }
                 let mut event = json!({
-                    "seq": row.get::<_, i64>(0)?, "subject_type": row.get::<_, String>(1)?,
+                    "seq": row.get::<_, i64>(0)?, "subject_type": subject_type,
                     "revision": row.get::<_, i64>(4)?, "change": row.get::<_, String>(5)?
                 });
                 if let Some(kind) = row.get::<_, Option<String>>(2)? {
@@ -246,9 +368,9 @@ impl Store {
         let scanned_through = items
             .last()
             .and_then(|event| event["seq"].as_i64())
-            .unwrap_or(0);
+            .unwrap_or(after_seq);
         let cursor = |watermark: Option<i64>| {
-            // The two token purposes retain different state. This slice only issues first pages.
+            // These tokens retain their existing shapes. Reads here resume by sequence.
             let claims = json!([
                 vault_id,
                 epoch,

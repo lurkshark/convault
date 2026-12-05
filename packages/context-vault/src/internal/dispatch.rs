@@ -79,6 +79,11 @@ pub(super) fn call(
             };
         }
         Call::GetItem { id, revision } => store.get_item(&id, revision),
+        Call::LookupWork {
+            kind,
+            work_key,
+            goal_id,
+        } => store.lookup_work(kind, &work_key, goal_id.as_deref()),
         Call::ListItems {
             filters,
             limit,
@@ -104,8 +109,11 @@ pub(super) fn call(
         },
         Call::Changes {
             subscription,
+            after_seq,
             limit,
-        } => store.first_changes(&subscription, limit).map(Some),
+        } => store
+            .changes_after(&subscription, after_seq, limit)
+            .map(Some),
     };
     queried(read.map(|value| value.ok_or_else(DomainError::not_found)))
 }
@@ -156,6 +164,7 @@ pub(super) enum Operation {
     SetState,
     ReviseItem,
     GetItem,
+    LookupWork,
     ListItems,
     ListLinks,
     ReadGuidance,
@@ -171,6 +180,7 @@ impl Operation {
             "set_state" => Self::SetState,
             "revise_item" => Self::ReviseItem,
             "get_item" => Self::GetItem,
+            "lookup_work" => Self::LookupWork,
             "list_items" => Self::ListItems,
             "list_links" => Self::ListLinks,
             "read_guidance" => Self::ReadGuidance,
@@ -211,6 +221,11 @@ enum Call {
         id: String,
         revision: Option<i64>,
     },
+    LookupWork {
+        kind: Kind,
+        work_key: String,
+        goal_id: Option<String>,
+    },
     ListItems {
         filters: Map<String, Value>,
         limit: usize,
@@ -230,6 +245,7 @@ enum Call {
     },
     Changes {
         subscription: String,
+        after_seq: i64,
         limit: i64,
     },
 }

@@ -4,7 +4,9 @@ use sha2::{Digest, Sha256};
 
 use super::{
     Store,
-    capture::{DomainError, Mutation, item_ref, read_item, timestamp},
+    capture::{
+        DomainError, Mutation, associate_source, item_ref, json_column, read_item, timestamp,
+    },
     read_identity, vault_error,
 };
 use crate::{VaultError, VaultErrorKind};
@@ -68,6 +70,37 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
         DROP TABLE receipts_v3;
         DROP TABLE item_events;",
     )?;
+    Ok(())
+}
+
+pub(super) fn migrate_identities(tx: &Transaction<'_>) -> Result<(), VaultError> {
+    tx.execute_batch(
+        "CREATE TABLE item_identities (
+            identity TEXT PRIMARY KEY NOT NULL,
+            id TEXT NOT NULL UNIQUE REFERENCES item_creation_intents (id)
+        );",
+    )?;
+    // Creation sequence makes the first committed item canonical for existing
+    // duplicates. All other item IDs, revisions and receipts remain valid.
+    let mut creations = tx.prepare(
+        "SELECT event.id, intent.arguments FROM vault_events AS event
+         JOIN item_creation_intents AS intent ON intent.id = event.id
+         WHERE event.subject_type = 'item' AND event.change = 'create'
+           AND event.kind IN ('observation', 'goal', 'task')
+         ORDER BY event.seq",
+    )?;
+    let mut rows = creations.query([])?;
+    let mut insert =
+        tx.prepare("INSERT INTO item_identities VALUES (?1, ?2) ON CONFLICT(identity) DO NOTHING")?;
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let intent = json_column(row, 1)?;
+        let kind = item_kind(&intent);
+        let hash = (kind == Kind::Observation).then(|| body_hash(&intent));
+        if let Some(identity) = creation_identity(kind, &intent, hash.as_deref()) {
+            insert.execute(params![identity, id])?;
+        }
+    }
     Ok(())
 }
 
@@ -211,6 +244,15 @@ fn create(tx: &Transaction<'_>, actor: &str, kind: Kind, mut item: Value) -> Sta
     if let Err(error) = validate_relationships(tx, &vault_id, &id, &item, true, true)? {
         return Ok(Err(error));
     }
+
+    let hash = (kind == Kind::Observation).then(|| body_hash(&item));
+    let identity = creation_identity(kind, &item, hash.as_deref());
+    if let Some(identity) = &identity
+        && let Some(existing) = find_identity(tx, identity)?
+    {
+        return reuse(tx, kind, &item, existing);
+    }
+
     if kind == Kind::Task {
         let goal_id = string(&item["fields"]["goal_id"]);
         let goal = read_item(tx, goal_id, None)?.expect("validated Task owner");
@@ -223,9 +265,8 @@ fn create(tx: &Transaction<'_>, actor: &str, kind: Kind, mut item: Value) -> Sta
 
     let arguments = item.to_string();
     let now = timestamp(tx)?;
-    if kind == Kind::Observation {
-        item["fields"]["body_sha256"] =
-            json!(format!("{:x}", Sha256::digest(string(&item["body"]))));
+    if let Some(hash) = hash {
+        item["fields"]["body_sha256"] = json!(hash);
     }
     item.as_object_mut()
         .expect("validated creation intent")
@@ -239,14 +280,109 @@ fn create(tx: &Transaction<'_>, actor: &str, kind: Kind, mut item: Value) -> Sta
             ("created_at".into(), json!(now)),
             ("updated_at".into(), json!(now)),
         ]);
-    let (mut value, seq) = store_item(tx, item, "create")?;
+    let (value, seq) = store_item(tx, item, "create")?;
     tx.execute(
         "INSERT INTO item_creation_intents VALUES (?1, ?2)",
         params![id, arguments],
     )?;
-    value["created"] = json!(true);
-    value["matched_by"] = json!("new");
-    Ok(Ok((value, Some(seq))))
+    if let Some(identity) = identity {
+        tx.execute(
+            "INSERT INTO item_identities VALUES (?1, ?2)",
+            params![identity, id],
+        )?;
+    }
+    let source_seq = associate_source(tx, &value["item"]["fields"]["source_ref"], &value["ref"])?;
+    Ok(Ok((creation_value(value, "new"), source_seq.or(Some(seq)))))
+}
+
+fn body_hash(item: &Value) -> String {
+    format!("{:x}", Sha256::digest(string(&item["body"])))
+}
+
+fn creation_identity(kind: Kind, intent: &Value, body_hash: Option<&str>) -> Option<String> {
+    let fields = &intent["fields"];
+    let identity = match kind {
+        Kind::Goal | Kind::Task => {
+            return Some(work_identity(
+                kind,
+                string(&intent["work_key"]),
+                fields["goal_id"].as_str(),
+            ));
+        }
+        Kind::Observation if fields["origin"].is_object() => {
+            let origin = &fields["origin"];
+            let version = match origin["provider_version"].as_str() {
+                Some(version) => json!(["version", version]),
+                None => json!(["body", body_hash.expect("Observation body hash")]),
+            };
+            json!([
+                "origin",
+                origin["service"],
+                origin["namespace"],
+                origin["object_type"],
+                origin["external_id"],
+                origin["selector"].as_str().unwrap_or("whole"),
+                version
+            ])
+        }
+        Kind::Observation if fields["capture_key"].is_string() => {
+            json!(["capture_key", fields["capture_key"]])
+        }
+        _ => return None,
+    };
+    Some(identity.to_string())
+}
+
+pub(super) fn work_identity(kind: Kind, work_key: &str, goal_id: Option<&str>) -> String {
+    json!([kind.name(), work_key, goal_id]).to_string()
+}
+
+pub(super) fn find_identity(db: &Connection, identity: &str) -> Result<Option<Value>, VaultError> {
+    Ok(db
+        .query_row(
+            "SELECT history.item FROM item_identities AS identity
+         JOIN current_items USING (id)
+         JOIN item_history AS history USING (id, revision)
+         WHERE identity.identity = ?1",
+            [identity],
+            |row| json_column(row, 0),
+        )
+        .optional()?)
+}
+
+fn reuse(tx: &Transaction<'_>, kind: Kind, intent: &Value, existing: Value) -> Staged {
+    let value = item_value(existing);
+    if kind == Kind::Observation {
+        if intent["body"] != value["item"]["body"] {
+            return Ok(Err(DomainError::identity_conflict(
+                "CAPTURE_CONFLICT",
+                "capture identity already has different bytes",
+                value["ref"].clone(),
+            )));
+        }
+        let seq = associate_source(tx, &intent["fields"]["source_ref"], &value["ref"])?;
+        return Ok(Ok((creation_value(value, "observation_identity"), seq)));
+    }
+
+    let original = tx.query_row(
+        "SELECT arguments FROM item_creation_intents WHERE id = ?1",
+        [string(&value["ref"]["id"])],
+        |row| json_column(row, 0),
+    )?;
+    if &original != intent {
+        return Ok(Err(DomainError::identity_conflict(
+            "WORK_KEY_CONFLICT",
+            "work key already has a different creation intent",
+            value["ref"].clone(),
+        )));
+    }
+    Ok(Ok((creation_value(value, "work_key"), None)))
+}
+
+fn creation_value(mut value: Value, matched_by: &str) -> Value {
+    value["created"] = json!(matched_by == "new");
+    value["matched_by"] = json!(matched_by);
+    value
 }
 
 fn revise(
@@ -427,7 +563,7 @@ fn store_item(tx: &Transaction<'_>, item: Value, change: &str) -> Result<(Value,
     Ok((item_value(item), seq))
 }
 
-fn item_value(item: Value) -> Value {
+pub(super) fn item_value(item: Value) -> Value {
     json!({"ref": item_ref(&item), "item": item})
 }
 
