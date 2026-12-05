@@ -8,7 +8,7 @@ A caller needs reproducible saved programs and bounded evidence through either r
 
 ## Interface
 
-Expose the handoff guest signatures for retrieval, checks and procedures, and a Rust run entry point returning execution metadata and commit references. Provide inspectable guest stubs and describe from the dispatch signatures. Use production Monty sessions. Count bytes delivered by host reads to the guest separately from the final serialized guest answer so a caller can measure retrieval cost. Use one host-assigned invocation identity across all of its reads.
+Expose the handoff guest signatures for retrieval, checks and procedures, and a Rust run entry point returning execution metadata and commit references. Provide inspectable guest stubs and describe from the dispatch signatures. Use production Monty sessions. Count bytes delivered by host reads to the guest separately from the final serialized guest answer so a caller can measure retrieval cost. Use one host-assigned invocation identity across all of its reads. Both OS and direct readers can start at /index.md.
 
 ## Added
 
@@ -26,3 +26,5 @@ Provide the six reserved built-ins specified in handoff/docs/04-retrieval-proced
 ## Removed
 
 ## Decisions
+
+- For `builtin.review_due`, an Observation explicitly reported stale by a `record_check` with scope `freshness` and outcome `contradicted` is due for review. A later confirmed freshness report for that content revision clears the signal. Expose this convention in discovery and keep unrelated check scopes independent.
