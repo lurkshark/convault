@@ -10,6 +10,8 @@ Independent agents may capture one object through different acquisition recipes 
 
 Use the canonical business identities in handoff/docs/03-api-and-execution.md, independent of actor/request replay. Work creation, lookup_work, typed Source association discovery, and conflict results use the same live transaction and ordinary grant checks. Expose discovery of the unique source_observation semantic event through bounded typed reads or a narrow event read without requiring the M3 feed protocol. Demonstrate contention with synchronized independent processes.
 
+Apply identity rules to records already written through earlier M1 operations, including work that has since been edited. Keep all historical references and receipts recoverable. Verify the durable source_observation event through a typed read, including its Source and Observation.
+
 ## Added
 
 ### new:capture-identity
