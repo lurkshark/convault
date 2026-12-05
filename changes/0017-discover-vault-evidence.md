@@ -1,6 +1,6 @@
 ---
 module: vault
-phase: audit
+phase: impl
 run: 20261205T081404-366e0391ae143aaff040eeaf
 ---
 
@@ -39,7 +39,11 @@ An authorized work or policy caller MUST be able to record and recover an attrib
 - `fireweed verify discover-vault-evidence --json` accepted the fail-first results with no diagnostics.
 - `packages/vault/tests/fixtures/pre-discovery-vault.sqlite3` was created at baseline `76a740f` through `Vault::initialize` and `add_observation` before adding the new entry points.
 - Replace the disposable delegates in `packages/vault/src/internal/evidence.rs` for search, telemetry and direct check reports. The schema and record storage are implementation-writable in `src/internal.rs` and `src/internal/record_store.rs`. Batch dispatch and receipt handling are implementation-writable in `src/internal/continuation/batch.rs` and `src/internal/requests.rs`.
+## Audit
+
+No findings; checked VLT-023, VLT-024, VLT-025
 ## Provenance
 
 - evals 2026-12-05T08:19:41.563175Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=65 failing=8 passing=57
+- audit 2026-12-05T08:20:33.208931Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
