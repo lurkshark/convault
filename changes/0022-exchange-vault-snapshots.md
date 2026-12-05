@@ -1,6 +1,6 @@
 ---
 module: vault
-phase: audit
+phase: impl
 run: 20261205T155253-dd4a8c9dce4501f17cccb1ef
 set:
     interface:
@@ -44,7 +44,11 @@ Same-origin imports MUST compare base revisions and accept only authorized autho
 
 - `fireweed verify exchange-vault-snapshots` accepted the fail-first run. Nextest reported 72 passing existing vault evals and nine expected failures across VLT-028, VLT-029 and VLT-030. The new evals reached the export or planning stub after building fixtures through public vault operations.
 - The export, planning and apply stubs are in `packages/vault/src/internal/portability.rs`. The implementation phase can replace all three entry points and add helpers under `packages/vault/src/internal/` without editing the public interface.
+## Audit
+
+No findings; checked VLT-028, VLT-029, VLT-030
 ## Provenance
 
 - evals 2026-12-05T16:03:21.979249Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=81 failing=9 passing=72
+- audit 2026-12-05T16:04:05.339367Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
