@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: vault
-phase: impl
+phase: applied
 run: 20261205T072528-ac38da34f819fbb1e12df9d1
 ---
 
@@ -33,12 +33,15 @@ An invocation deadline MUST limit read and write lock waits, including contentio
 ## Notes
 
 A shared-handle change-feed read with a 40 ms deadline returned success after 2.008 seconds while another caller held the connection. The four original invocation evals also exercise concurrent replay identity, deadline rollback and independent writer contention.
+The corrected provider passed all 23 continuation cases, including the new shared-handle read and in-progress eligibility scan checks. All session reads and writes use the same deadline-aware connection access.
+
 ## Provenance
 
 - evals 2026-12-05T07:26:28.468667Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=56 failing=5 passing=51
 - audit 2026-12-05T07:27:06.226832Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-05T07:27:31.711541Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=57 failing=6 passing=51
 - audit 2026-12-05T07:27:52.162273Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-05T07:29:35.515028Z agent=manual fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=83 failing=0 passing=83
 
 ## Audit
 

@@ -28,9 +28,10 @@ pub(super) fn peek_next_task(
 ) -> Result<Option<Task>, VaultError> {
     let capabilities = args.capabilities.unwrap_or_default();
     validate_capabilities(&capabilities)?;
-    let database = session.vault.database()?;
-    let now = time::utc_timestamp(&database, clock())?;
-    Ok(work_store::next_task(&database, &capabilities, &now)?.map(|(task, _)| task))
+    session.with_read(|database| {
+        let now = time::utc_timestamp(database, clock())?;
+        Ok(work_store::next_task(database, &capabilities, &now)?.map(|(task, _)| task))
+    })
 }
 
 pub(super) fn claim_next_task(
@@ -235,9 +236,10 @@ pub(super) fn list_task_attempts(
     session: &VaultSession<'_>,
     task_id: &str,
 ) -> Result<Vec<TaskAttempt>, VaultError> {
-    let database = session.vault.database()?;
-    require_kind(&database, task_id, RecordKind::Task, "task_id")?;
-    work_store::attempts(&database, task_id)
+    session.with_read(|database| {
+        require_kind(database, task_id, RecordKind::Task, "task_id")?;
+        work_store::attempts(database, task_id)
+    })
 }
 
 pub(super) fn read_task_execution(
@@ -245,11 +247,12 @@ pub(super) fn read_task_execution(
     args: ReadItem,
 ) -> Result<TaskExecution, VaultError> {
     required("item_id", &args.item_id)?;
-    let database = session.vault.database()?;
-    let Record::Task(task) = record_store::read(&database, &args.item_id, args.revision)? else {
-        return Err(VaultError::ValidationError { field: "item_id" });
-    };
-    Ok(work_store::read_details(&database, &task.id, task.revision)?.unwrap_or_default())
+    session.with_read(|database| {
+        let Record::Task(task) = record_store::read(database, &args.item_id, args.revision)? else {
+            return Err(VaultError::ValidationError { field: "item_id" });
+        };
+        Ok(work_store::read_details(database, &task.id, task.revision)?.unwrap_or_default())
+    })
 }
 
 pub(super) fn read_goal_resolution(
@@ -257,14 +260,15 @@ pub(super) fn read_goal_resolution(
     args: ReadItem,
 ) -> Result<Option<GoalResolution>, VaultError> {
     required("item_id", &args.item_id)?;
-    let database = session.vault.database()?;
-    let Record::Goal(goal) = record_store::read(&database, &args.item_id, args.revision)? else {
-        return Err(VaultError::ValidationError { field: "item_id" });
-    };
-    if matches!(goal.state, GoalState::Active | GoalState::Paused) {
-        return Ok(None);
-    }
-    work_store::read_details(&database, &goal.id, goal.revision)
+    session.with_read(|database| {
+        let Record::Goal(goal) = record_store::read(database, &args.item_id, args.revision)? else {
+            return Err(VaultError::ValidationError { field: "item_id" });
+        };
+        if matches!(goal.state, GoalState::Active | GoalState::Paused) {
+            return Ok(None);
+        }
+        work_store::read_details(database, &goal.id, goal.revision)
+    })
 }
 
 fn validate_capabilities(capabilities: &[String]) -> Result<(), VaultError> {
@@ -302,12 +306,13 @@ pub(crate) fn read_live_claim(
     task_id: &str,
     clock: &dyn Fn() -> SystemTime,
 ) -> Result<Option<ClaimSummary>, VaultError> {
-    let database = session.vault.database()?;
-    require_kind(&database, task_id, RecordKind::Task, "task_id")?;
-    let now = time::utc_timestamp(&database, clock())?;
-    Ok(work_store::live_attempt(&database, task_id)?
-        .filter(|live| !lease_expired(&live.attempt, &now))
-        .map(|live| claim_summary(&live.attempt)))
+    session.with_read(|database| {
+        require_kind(database, task_id, RecordKind::Task, "task_id")?;
+        let now = time::utc_timestamp(database, clock())?;
+        Ok(work_store::live_attempt(database, task_id)?
+            .filter(|live| !lease_expired(&live.attempt, &now))
+            .map(|live| claim_summary(&live.attempt)))
+    })
 }
 
 pub(crate) fn renew_claim(

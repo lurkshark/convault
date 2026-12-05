@@ -23,12 +23,8 @@ pub(crate) fn list_revisions(
                 .ok_or(VaultError::ValidationError { field: "cursor" })
         })
         .transpose()?;
-    let items = store::revisions(
-        &*session.vault.database()?,
-        &args.item_id,
-        before,
-        args.limit + 1,
-    )?;
+    let items =
+        session.with_read(|db| store::revisions(db, &args.item_id, before, args.limit + 1))?;
     Ok(summary_page(items, args.limit, |item| {
         format!("{prefix}{}", item.revision)
     }))
@@ -39,14 +35,15 @@ pub(crate) fn list_deferred_triggers(
     args: ListDeferredTriggers,
 ) -> Result<ItemPage, VaultError> {
     validate_limit(args.limit)?;
-    let database = session.vault.database()?;
-    let due_at = time::utc_timestamp(&database, args.due_at)?;
-    let prefix = format!("{}{due_at}:", cursor_prefix(session, "deferred"));
-    let after = cursor_value(args.cursor.as_deref(), &prefix, "cursor")?.unwrap_or_default();
-    let items = store::deferred_triggers(&database, after, &due_at, args.limit + 1)?;
-    Ok(summary_page(items, args.limit, |item| {
-        format!("{prefix}{}", item.id)
-    }))
+    session.with_read(|database| {
+        let due_at = time::utc_timestamp(database, args.due_at)?;
+        let prefix = format!("{}{due_at}:", cursor_prefix(session, "deferred"));
+        let after = cursor_value(args.cursor.as_deref(), &prefix, "cursor")?.unwrap_or_default();
+        let items = store::deferred_triggers(database, after, &due_at, args.limit + 1)?;
+        Ok(summary_page(items, args.limit, |item| {
+            format!("{prefix}{}", item.id)
+        }))
+    })
 }
 
 pub(crate) fn read_state_reason(
@@ -54,10 +51,11 @@ pub(crate) fn read_state_reason(
     args: ReadItem,
 ) -> Result<Option<String>, VaultError> {
     required("item_id", &args.item_id)?;
-    let database = session.vault.database()?;
-    let item = store::read(&database, &args.item_id, args.revision)?;
-    let (id, _, revision) = metadata(&item);
-    store::state_reason(&database, id, revision)
+    session.with_read(|database| {
+        let item = store::read(database, &args.item_id, args.revision)?;
+        let (id, _, revision) = metadata(&item);
+        store::state_reason(database, id, revision)
+    })
 }
 
 pub(crate) fn set_observation_state(

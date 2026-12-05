@@ -396,7 +396,7 @@ pub(crate) fn apply_record_triage(
 
 pub(super) fn read_item(session: &VaultSession<'_>, args: ReadItem) -> Result<Record, VaultError> {
     required("item_id", &args.item_id)?;
-    store::read(&*session.vault.database()?, &args.item_id, args.revision)
+    session.with_read(|db| store::read(db, &args.item_id, args.revision))
 }
 
 pub(super) fn list_items(
@@ -406,7 +406,7 @@ pub(super) fn list_items(
     validate_limit(args.limit)?;
     let prefix = cursor_prefix(session, "items");
     let after = cursor_value(args.cursor.as_deref(), &prefix, "cursor")?.unwrap_or("");
-    let items = store::summaries(&*session.vault.database()?, &args, after)?;
+    let items = session.with_read(|db| store::summaries(db, &args, after))?;
     Ok(summary_page(items, args.limit, |item| {
         format!("{prefix}{}", item.id)
     }))
@@ -436,45 +436,46 @@ pub(super) fn changes(session: &VaultSession<'_>, args: Changes) -> Result<Chang
         .map(|cursor| change_sequence(cursor, &prefix, "after"))
         .transpose()?
         .unwrap_or(0);
-    let database = session.vault.database()?;
-    let latest = store::latest_sequence(&database)?;
-    let through = args
-        .through
-        .as_deref()
-        .map(|cursor| change_sequence(cursor, &prefix, "through"))
-        .transpose()?
-        .unwrap_or(latest);
-    if through > latest || through < after {
-        return Err(VaultError::ValidationError {
-            field: if args.through.is_some() {
-                "through"
-            } else {
-                "after"
-            },
-        });
-    }
-    let mut scanned = store::scan_changes(&database, after, through, args.limit + 1)?;
-    let has_more = scanned.len() > args.limit;
-    scanned.truncate(args.limit);
-    let next = if has_more {
-        scanned.last().map_or(after, |(seq, _)| *seq)
-    } else {
-        through
-    };
-    let changes = scanned
-        .into_iter()
-        .map(|(_, change)| change)
-        .filter(|change| {
-            args.kinds
-                .as_ref()
-                .is_none_or(|kinds| kinds.contains(&change.kind))
+    session.with_read(|database| {
+        let latest = store::latest_sequence(database)?;
+        let through = args
+            .through
+            .as_deref()
+            .map(|cursor| change_sequence(cursor, &prefix, "through"))
+            .transpose()?
+            .unwrap_or(latest);
+        if through > latest || through < after {
+            return Err(VaultError::ValidationError {
+                field: if args.through.is_some() {
+                    "through"
+                } else {
+                    "after"
+                },
+            });
+        }
+        let mut scanned = store::scan_changes(database, after, through, args.limit + 1)?;
+        let has_more = scanned.len() > args.limit;
+        scanned.truncate(args.limit);
+        let next = if has_more {
+            scanned.last().map_or(after, |(seq, _)| *seq)
+        } else {
+            through
+        };
+        let changes = scanned
+            .into_iter()
+            .map(|(_, change)| change)
+            .filter(|change| {
+                args.kinds
+                    .as_ref()
+                    .is_none_or(|kinds| kinds.contains(&change.kind))
+            })
+            .collect();
+        Ok(ChangePage {
+            changes,
+            next_cursor: format!("{prefix}{next}"),
+            through: format!("{prefix}{through}"),
+            has_more,
         })
-        .collect();
-    Ok(ChangePage {
-        changes,
-        next_cursor: format!("{prefix}{next}"),
-        through: format!("{prefix}{through}"),
-        has_more,
     })
 }
 
@@ -496,7 +497,8 @@ pub(super) fn get_receipt(
     request_id: &str,
 ) -> Result<Option<RequestReceipt>, VaultError> {
     required("request_id", request_id)?;
-    requests::find(&*session.vault.database()?, session.actor, request_id)?
+    session
+        .with_read(|db| requests::find(db, session.actor, request_id))?
         .map(|stored| stored.into_receipt(session.actor, request_id))
         .transpose()
 }

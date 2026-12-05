@@ -9,7 +9,7 @@ pub(crate) fn get_consumer_checkpoint(
     consumer_id: &str,
 ) -> Result<Option<String>, VaultError> {
     required("consumer_id", consumer_id)?;
-    read_checkpoint(&*session.vault.database()?, consumer_id)
+    session.with_read(|db| read_checkpoint(db, consumer_id))
 }
 
 pub(crate) fn checkpoint_consumer(

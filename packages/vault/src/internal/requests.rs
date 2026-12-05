@@ -5,9 +5,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{RequestReceipt, VaultError, VaultSession};
+use crate::{CommitReceipt, RequestReceipt, VaultError, VaultSession};
 
-use super::{storage_error, time};
+use super::{check_deadline, storage_error, time};
 
 pub(crate) struct Write<'a, 'conn> {
     pub database: &'a Transaction<'conn>,
@@ -41,45 +41,63 @@ pub(crate) fn commit_with_clock<T: Serialize + DeserializeOwned>(
     clock: &dyn Fn() -> SystemTime,
     mutate: impl FnOnce(&Write<'_, '_>) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
+    let deadline = session
+        .invocation
+        .as_ref()
+        .map(|invocation| invocation.deadline);
+    check_deadline(deadline)?;
     validate_request_id(request_id)?;
     let payload_hash = hash_arguments(arguments)?;
-    let mut database = session.vault.database()?;
-    // Take the writer lock before resolving either the receipt or a business key.
-    let transaction = database
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(storage_error)?;
-    if let Some(stored) = find(&transaction, session.actor, request_id)? {
-        if stored.operation != operation || stored.payload_hash != payload_hash {
-            return Err(VaultError::IdempotencyConflict {
-                request_id: request_id.into(),
-            });
+    let (result, replayed) = session.vault.with_database(deadline, |database| {
+        // Take the writer lock before resolving either the receipt or a business key.
+        let transaction = database
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        if let Some(stored) = find(&transaction, session.actor, request_id)? {
+            if stored.operation != operation || stored.payload_hash != payload_hash {
+                return Err(VaultError::IdempotencyConflict {
+                    request_id: request_id.into(),
+                });
+            }
+            return Ok((stored.decode()?, true));
         }
-        return stored.decode();
-    }
-    let now = clock();
-    let timestamp = time::utc_timestamp(&transaction, now)?;
-    let result = mutate(&Write {
-        database: &transaction,
-        actor: session.actor,
-        timestamp: &timestamp,
-        now,
+        check_deadline(deadline)?;
+        let now = clock();
+        let timestamp = time::utc_timestamp(&transaction, now)?;
+        check_deadline(deadline)?;
+        let result = mutate(&Write {
+            database: &transaction,
+            actor: session.actor,
+            timestamp: &timestamp,
+            now,
+        })?;
+        transaction
+            .execute(
+                "INSERT INTO request_receipts
+                    (actor, request_id, operation, payload_hash, committed_at, result_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    session.actor,
+                    request_id,
+                    operation,
+                    payload_hash,
+                    timestamp,
+                    serde_json::to_string(&result).map_err(storage_error)?,
+                ],
+            )
+            .map_err(storage_error)?;
+        check_deadline(deadline)?;
+        transaction.commit().map_err(storage_error)?;
+        Ok((result, false))
     })?;
-    transaction
-        .execute(
-            "INSERT INTO request_receipts
-                (actor, request_id, operation, payload_hash, committed_at, result_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                session.actor,
-                request_id,
-                operation,
-                payload_hash,
-                timestamp,
-                serde_json::to_string(&result).map_err(storage_error)?,
-            ],
-        )
-        .map_err(storage_error)?;
-    transaction.commit().map_err(storage_error)?;
+    // Release the connection before invoking host code, which may read this vault.
+    if let Some(invocation) = &session.invocation {
+        (invocation.on_commit)(CommitReceipt {
+            operation,
+            request_id: request_id.into(),
+            replayed,
+        });
+    }
     Ok(result)
 }
 

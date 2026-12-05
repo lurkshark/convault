@@ -2,7 +2,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 
 use crate::internal::requests::Write;
-use crate::internal::{Vault, record_store, requests, storage_error};
+use crate::internal::{record_store, requests, storage_error};
 use crate::{
     AddObservation, Mode, Observation, ObservationPayload, ObservationResult, ObservationState,
     Receipt, RecordKind, VaultError, VaultSession,
@@ -11,12 +11,10 @@ use crate::{
 const OPERATION: &str = "add_observation";
 
 pub(super) fn add(
-    vault: &Vault,
-    actor: &str,
-    mode: Mode,
+    session: &VaultSession<'_>,
     args: AddObservation,
 ) -> Result<ObservationResult, VaultError> {
-    if mode == Mode::Read {
+    if session.mode == Mode::Read {
         return Err(VaultError::CapabilityDenied {
             operation: OPERATION,
         });
@@ -33,28 +31,19 @@ pub(super) fn add(
         "source_url": args.source_url,
         "is_partial": args.is_partial,
     });
-    let session = VaultSession { vault, actor, mode };
     let request_id = args.request_id.clone();
-    requests::commit(&session, OPERATION, &request_id, arguments, |write| {
+    requests::commit(session, OPERATION, &request_id, arguments, |write| {
         capture(write, args)
     })
 }
 
-pub(super) fn read(
-    vault: &Vault,
-    item_id: &str,
-    revision: Option<u64>,
-) -> Result<Observation, VaultError> {
-    record_store::read_observation(&*vault.database()?, item_id, revision)
-}
-
 pub(super) fn receipt(
-    vault: &Vault,
+    db: &rusqlite::Connection,
     actor: &str,
     request_id: &str,
 ) -> Result<Option<Receipt>, VaultError> {
-    let Some(stored) = requests::find(&*vault.database()?, actor, request_id)?
-        .filter(|stored| stored.operation == OPERATION)
+    let Some(stored) =
+        requests::find(db, actor, request_id)?.filter(|stored| stored.operation == OPERATION)
     else {
         return Ok(None);
     };
