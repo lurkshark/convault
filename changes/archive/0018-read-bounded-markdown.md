@@ -1,6 +1,6 @@
 ---
 module: views
-phase: impl
+phase: applied
 run: 20261205T082622-b2cbd97f4aa12d24cf16f041
 ---
 
@@ -45,4 +45,5 @@ No findings; checked VW-004, VW-005
 
 - evals 2026-12-05T08:33:02.213847Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=18 failing=10 passing=8
 - audit 2026-12-05T08:33:24.41974Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-05T08:39:21.964729Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=51 failing=0 passing=51
 
