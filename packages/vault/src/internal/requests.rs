@@ -41,6 +41,26 @@ pub(crate) fn commit_with_clock<T: Serialize + DeserializeOwned>(
     clock: &dyn Fn() -> SystemTime,
     mutate: impl FnOnce(&Write<'_, '_>) -> Result<T, VaultError>,
 ) -> Result<T, VaultError> {
+    commit_checked(
+        session,
+        operation,
+        request_id,
+        arguments,
+        clock,
+        |_| Ok(()),
+        mutate,
+    )
+}
+
+pub(crate) fn commit_checked<T: Serialize + DeserializeOwned>(
+    session: &VaultSession<'_>,
+    operation: &'static str,
+    request_id: &str,
+    arguments: Value,
+    clock: &dyn Fn() -> SystemTime,
+    authorize_replay: impl FnOnce(&Connection) -> Result<(), VaultError>,
+    mutate: impl FnOnce(&Write<'_, '_>) -> Result<T, VaultError>,
+) -> Result<T, VaultError> {
     let deadline = session
         .invocation
         .as_ref()
@@ -59,6 +79,7 @@ pub(crate) fn commit_with_clock<T: Serialize + DeserializeOwned>(
                     request_id: request_id.into(),
                 });
             }
+            authorize_replay(&transaction)?;
             return Ok((stored.decode()?, true));
         }
         check_deadline(deadline)?;

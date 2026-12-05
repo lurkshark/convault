@@ -15,11 +15,21 @@ pub(crate) fn insert(
     item: &impl Serialize,
 ) -> Result<(), VaultError> {
     append(database, item_id, kind, 1, item)?;
+    insert_head(database, item_id, kind, business_key, 1)
+}
+
+pub(crate) fn insert_head(
+    database: &Transaction<'_>,
+    item_id: &str,
+    kind: RecordKind,
+    business_key: Option<&str>,
+    revision: i64,
+) -> Result<(), VaultError> {
     database
         .execute(
             "INSERT INTO record_heads (item_id, kind, business_key, revision)
-             VALUES (?1, ?2, ?3, 1)",
-            params![item_id, kind_name(kind), business_key],
+             VALUES (?1, ?2, ?3, ?4)",
+            params![item_id, kind_name(kind), business_key, revision],
         )
         .map_err(storage_error)?;
     Ok(())
@@ -34,6 +44,14 @@ pub(crate) fn update(
 ) -> Result<(), VaultError> {
     let revision = i64::try_from(revision).map_err(storage_error)?;
     append(database, item_id, kind, revision, item)?;
+    advance_head(database, item_id, revision)
+}
+
+pub(crate) fn advance_head(
+    database: &Transaction<'_>,
+    item_id: &str,
+    revision: i64,
+) -> Result<(), VaultError> {
     database
         .execute(
             "UPDATE record_heads SET revision = ?2 WHERE item_id = ?1",
@@ -43,7 +61,7 @@ pub(crate) fn update(
     Ok(())
 }
 
-fn append(
+pub(crate) fn append(
     database: &Transaction<'_>,
     item_id: &str,
     kind: RecordKind,
@@ -309,7 +327,7 @@ pub(crate) fn revision_timestamp(
         .map_err(storage_error)
 }
 
-fn kind_name(kind: RecordKind) -> &'static str {
+pub(crate) fn kind_name(kind: RecordKind) -> &'static str {
     match kind {
         RecordKind::Observation => "observation",
         RecordKind::Trigger => "trigger",

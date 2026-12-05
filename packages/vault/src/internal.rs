@@ -171,6 +171,7 @@ pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
     create_continuation_schema(&transaction)?;
     create_evidence_schema(&transaction)?;
     create_procedure_schema(&transaction)?;
+    super::portability_service::create_schema(&transaction)?;
     transaction.commit().map_err(storage_error)?;
     Ok(Vault {
         id,
@@ -223,7 +224,16 @@ pub(super) fn open_with_lock_wait(
     let has_procedures = database
         .table_exists(Some("main"), "procedure_heads")
         .map_err(storage_error)?;
-    if !has_records || !has_work || !has_continuation || !has_evidence || !has_procedures {
+    let has_portability = database
+        .table_exists(Some("main"), "portable_versions")
+        .map_err(storage_error)?;
+    if !has_records
+        || !has_work
+        || !has_continuation
+        || !has_evidence
+        || !has_procedures
+        || !has_portability
+    {
         let transaction = database
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
@@ -237,6 +247,9 @@ pub(super) fn open_with_lock_wait(
         create_evidence_schema(&transaction)?;
         if !has_procedures {
             create_procedure_schema(&transaction)?;
+        }
+        if !has_portability {
+            super::portability_service::create_schema(&transaction)?;
         }
         transaction.commit().map_err(storage_error)?;
     }
