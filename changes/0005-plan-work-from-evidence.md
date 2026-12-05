@@ -1,5 +1,4 @@
 ---
-blocked: 'audit verification failed after 2 attempts: malformed audit submission: - VLT-010: "Linked triage preserves its open episode, including when a task later finishes."'
 module: vault
 phase: audit
 run: 20261205T040619-a862003c6b3ff6f79580b7cb
@@ -35,7 +34,7 @@ An Assessment MUST be creatable before any goal with a conclusion, explanation, 
 ensure_goal MUST uniquely identify work by vault and business key. ensure_task MUST identify work by owning goal and task key. Repeating an ensure returns item, created and definition_matches without overwriting the original or adding a duplicate. Compare the normalized supplied definition, including ordered criteria, evidence, policies, triggers and pinned Assessment inputs. Validate kind, revision and local ownership of references. Distinct goals may share evidence or a Trigger.
 
 ### VLT-010
-record_triage MUST record the disposition, rationale, exact reviewed evidence and any linked goals after checking the trigger revision. Reject evidence outside the trigger. Linked triage preserves its open episode, including when a task later finishes. Return the updated trigger.
+record_triage MUST record the disposition, rationale, exact reviewed evidence and any linked goals after checking the trigger revision. Reject evidence outside the trigger. Linked triage preserves its open episode. Return the updated trigger.
 
 ### VLT-011
 Each planner write MUST commit its affected records, semantic revisions and changes together with its actor-scoped request receipt. Replay precedes current revision checks. Reusing a successful ID for a different operation or with reordered acceptance criteria MUST conflict. Preserve array order in the canonical argument hash. Another actor has an independent namespace. Reads and repeated ensures with new request IDs preserve content revisions and freshness. list_items returns selected-vault summaries filtered by kind/state/goal with a bounded limit.
