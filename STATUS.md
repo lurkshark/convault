@@ -1,25 +1,38 @@
 # Project status
 
-Milestone 1 is in progress. An Observation can be captured and recovered across fresh Rust CLI and Monty invocations. The vault also supports planning across all seven record kinds.
+Milestone 1, **One reliable work loop**, passes through the Rust CLI, Monty and SQLite. Independent processes ran the unchanged Sentry planner, recovered a lost reply, competed for work and reconstructed the outcome. The final worker recorded a passing synthetic regression. Its goal stayed active until a separate caller recorded that the draft PR criterion was unmet and explicitly abandoned the goal. [Milestone roadmap](ROADMAP.md) · [Sentry guest](handoff/examples/sentry_planner.py)
 
-## Executed verification
+## Acceptance evidence
 
-| Scope | Spec IDs and eval | Result |
+All seven assigned checks passed. The process driver launches the built `context-vault` binary separately for each invocation. It supplies synthetic inputs and compares JSON responses without opening the database. [Retained CLI evals](packages/app/tests/sentry_work.rs) · [Process scenarios](packages/app/tests/support/sentry.py) · [Numbered checks](handoff/docs/05-implementation-and-validation.md#required-technical-checks)
+
+| Checks | Executed eval | Observed result |
 | --- | --- | --- |
-| Durable binding | VLT-001, VLT-002 in `packages/vault/tests/bind_local_vault.rs` | Three fail-first cases, then three passes in `fireweed verify bind-local-vault` and `fireweed done bind-local-vault`. Includes a child-process reopen, competing directories and missing vaults. |
-| Observation capture and receipts | VLT-003–005 in `packages/vault/tests/capture_observation.rs` | Ten fail-first cases, then all ten passed along with the three binding evals in Fireweed and `cargo test --offline -p vault --tests`. Covers selectors, immutable reads, independent-process replay, conflicts, scope, prior vaults and concurrent receipt arbitration. |
-| SQLite selection | `SELECT sqlite_version()` through the locked bundled rusqlite library | 3.54.1 on macOS arm64. Vault initialization selects WAL. Connections enable foreign keys and a three-second busy timeout. |
-| Bound Monty session | RUN-001–002 in `packages/runtime/tests/` | Four host-call and six isolation/limit evals failed on the stub and passed with the real worker. |
-| JSON CLI | APP-001 in `packages/app/tests/execute_local_program.rs` | All four fail-first process evals passed after implementation. An independent CLI probe initialized a vault, captured a Sentry Observation, and returned its exact revision and body in a separate reader invocation. |
-| Planner and history | VLT-006–011 in `packages/vault/tests/plan_work_from_evidence.rs` | All 12 new cases failed first and passed after implementation. They cover capture and episode identity, policy authority, pinned and competing Assessments, business-key arbitration, triage, scoped receipts, and bounded reads. All 39 vault, runtime and app evals passed. |
-| Claims, completion and goal evaluation | VLT-012–014 in `packages/vault/tests/claim_and_evaluate_work.rs` | Nine new fail-first cases passed. They exercise concurrent claimants, paused-goal eligibility, deterministic lease expiry and replacement, token ownership, evidence, and separate explicit goal evaluation. Fireweed verified 48 passing evals across the workspace. |
-| Work briefs | VW-001–002 in `packages/views/tests/work_context.rs` | Five fail-first cases passed. Task briefs include active guardrails, evidence and attempts. Goal briefs distinguish task completion from evaluation. Assessment briefs resolve exact support revisions. Compact JSON budgets reject mandatory guidance that cannot fit. |
-| Runtime selection | Standalone Rust checkout/import/callback probe against `monty-runtime 1.7.0` | monty-pool 1.7.0 imported context, suspended at read_item and returned a dictionary whose revision the guest read. The worker needed a resolved path. The Rust client requires Rust 1.98, now pinned in the workspace. |
+| 4, 5, 6 | APP-002, planner processes | Discarded the first planner reply, recovered its goal receipt and replayed the original guest. Two processes using different request IDs raced on a new business key. Exactly one created each goal and task, and both returned the same IDs. Changed arguments conflicted under a successful request ID. A new ID reported a definition mismatch and preserved the original. |
+| 1 | APP-003, worker processes | Two eligible workers raced on one ready task. One acquired it and one received null. A fresh reader saw one attempt, the guardrail, goal criteria and captured evidence. A wrong token left the task claimed. The owner completed it with a synthetic tool Observation. The goal stayed active until explicit evaluation. |
+| 7, 21, 23 | APP-004, historical Assessment context | Created a supported Assessment before any goal and cited it from two goals. Intervening reads preserved revisions and freshness through two policy edits. A new reader recovered the original policy instruction and Observation body at their pinned revisions. An empty basis required an explanation. A labeled unsupported hypothesis and its supported competitor stayed distinct and active. |
 
-The foundation passed `fireweed ci origin/main..HEAD`, including the doctor canaries. The boundary hook handles the macOS system Python used in scratch.
+The same evals also cover separate vaults, denied concern and guardrail writes, distinct capture selectors, reuse within an episode, and a reopened episode. A Trigger can support two goals, and a goal can cite two Triggers. An independent combined CLI run additionally cited the same pre-goal Assessment from the completed task and the evaluated goal.
 
-## Acceptance
+## Executed Fireweed evals
 
-Production checks 1, 4–7, 21 and 23 await the process-level work-loop evals. The [prototype validation](handoff/reviews/VALIDATION.md) and [Assessment addendum](handoff/reviews/ASSESSMENT_ADDENDUM.md) describe separate handoff experiments.
+| Module | Assigned specs | Retained evals | Passing cases |
+| --- | --- | --- | ---: |
+| vault | VLT-001–002 | [Durable vault binding](packages/vault/tests/bind_local_vault.rs) | 3 |
+| vault | VLT-003–005 | [Observation identity, capture and replay](packages/vault/tests/capture_observation.rs) | 10 |
+| vault | VLT-006–011 | [Planning, policy, history and scoped receipts](packages/vault/tests/plan_work_from_evidence.rs) | 12 |
+| vault | VLT-012–014 | [Eligibility, claims, completion and goal evaluation](packages/vault/tests/claim_and_evaluate_work.rs) | 9 |
+| views | VW-001–002 | [Task, goal and Assessment briefs and byte budgets](packages/views/tests/work_context.rs) | 5 |
+| runtime | RUN-001–002 | [Observation sessions](packages/runtime/tests/observation_session.rs), [worker selection](packages/runtime/tests/worker_selection.rs), [execution limits](packages/runtime/tests/execution_limits.rs) | 10 |
+| runtime | RUN-003–004 | [Work guest calls and exact-revision receipt payloads](packages/runtime/tests/work_loop.rs) | 4 |
+| app | APP-001 | [CLI input, authority, output and process isolation](packages/app/tests/execute_local_program.rs) | 4 |
+| app | APP-002–004 | [Sentry process acceptance](packages/app/tests/sentry_work.rs) | 3 |
 
-Both the planner implementation at `7eee0fb` and the claim implementation at `ec4a45e` passed `fireweed ci origin/main..HEAD` in a clean checkout. The early CLI fails the Sentry acceptance probe at its first policy guest call. The views implementation at `b5265fb` passed its Fireweed verification. Guest dispatch and fresh-process work-loop acceptance remain in the queue.
+Each provider change records fail-first results and passing implementation verification. The final three app scenarios already passed after the runtime integration at `5354c46`. Running the same driver against the earlier CLI at `3dd059a` failed on the missing `list_items`, `claim_next_task` and `create_assessment` guest calls. The archived app change records that distinction. [Fireweed phase evidence](changes/archive/)
+
+## Reproducibility
+
+- `cargo test --offline --locked --workspace` passed all 60 cases. To repeat just the three process scenarios, run `cargo test --offline -p app --test sentry_work`.
+- `cargo fmt --all -- --check` and `fireweed ci origin/main..HEAD` passed. Fireweed reported one advisory on the length of the vault spec’s Decisions section (326 words against a 300-word guideline).
+- Verified on macOS arm64 with Rust 1.98.0, Monty client and worker 1.7.0, Fireweed 0.3.1 and cargo-nextest 0.9.150. A query through the locked bundled rusqlite library returned SQLite 3.54.1. The vault uses WAL, foreign keys on each connection and a three-second busy timeout.
+- The roadmap selects a Rust host. A real Rust import and callback probe established the client/worker pairing and the need for Rust 1.98. The runtime resolves the worker executable before launching it. The Fireweed hooks support registry dependencies and the system Python used in a clean macOS scratch checkout.
