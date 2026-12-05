@@ -8,7 +8,7 @@ CLI users need repeatable evidence that both retrieval paths can support the sam
 
 ## Interface
 
-Expose run ALIAS with JSON args and optional expected revision, describe and procedures list using the production runtime and existing CLI authority, output and exit conventions. Retain a fresh-process comparison with evidence IDs, byte counts and actual host calls.
+Expose run ALIAS with JSON args and optional expected revision, describe and procedures list using the production runtime and existing CLI authority, output and exit conventions. Allow read-only discovery with --vault DIRECTORY describe [TOPIC] and procedures list. Preserve the explicit actor and mode on exec and run. Use the runtime invocation identity in the JSON envelope for calls that reach Monty. Retain a runnable fresh-process comparison that prints the measured evidence IDs, host response and final answer byte counts, and actual host calls for STATUS.md.
 
 ## Added
 
