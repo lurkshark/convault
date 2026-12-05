@@ -6,6 +6,7 @@ interface:
     - src/records.rs
     - src/planning.rs
     - src/work.rs
+    - src/portability.rs
 name: vault
 ---
 
@@ -99,6 +100,21 @@ Saving a user procedure MUST validate the alias, bounded source, description, mo
 ### VLT-027
 Narrowing a bound session to a procedure mode MUST enforce the lesser of caller and procedure authority across semantic operations, including batches, while retaining vault, actor, deadline and commit reporting.
 
+### VLT-028
+A portable snapshot MUST include all seven kinds, current procedure definitions, selectors, typed links, extensions and exact historical link closure. Visit each version once and reject over-limit snapshots. Include claimed state marked for reconciliation and meaningful task results and goal resolutions while omitting live ownership, tokens, receipts and telemetry.
+
+### VLT-029
+Planning MUST report creates, updates, unchanged entries and blocking conflicts. Atomic apply MUST recheck destination identity/epoch, expected revisions, exact version mappings, authority, duplicate IDs, unresolved or wrong-kind references and domain invariants. For foreign snapshots stamp local authorship and retain origin versions as provenance. Reconcile claimed work to blocked with a reason. Preserve policy only on explicit adoption with policy capability. Store validated procedure source without executing it.
+
+### VLT-030
+Same-origin imports MUST compare base revisions and accept only authorized authored edits. Preserve immutable observations, protected metadata, workflow state, epoch and unrelated claims. Preserve safe unknown extensions across export. Failures leave records, authority, receipts and feed intact.
+
+### VLT-031
+Backing up an open WAL vault and restoring the snapshot MUST preserve committed content, history, attempts and vault ID. Restore into a fresh destination with a new change epoch, invalid checkpoints and revoked, blocked claims. An old import plan is invalid in the restored epoch even when its earlier receipt exists. The source stays usable with its original ownership. A failed backup or restore leaves no usable partial destination.
+
+### VLT-032
+Opening or initializing an older supported database MUST preserve an independently readable pre-migration backup before transactional schema changes. Preserve data and identity, complete the upgrade once, support fresh and current vaults, and reject unknown newer versions without mutation.
+
 ## Decisions
 
 - bind-local-vault: Vault IDs and change-log epochs are distinct Rust types with opaque string views
@@ -168,3 +184,13 @@ revision while preserving its authored content freshness.
 - store-procedure-revisions: The catalog uses `MissingItem`, `MissingRevision`, and `RevisionConflict` with the alias in `item_id`. Invalid schemas report `parameters`, invalid argument data reports `args`, and attempts to save in the reserved namespace report `alias`.
 
 - store-procedure-revisions: A nullable field accepts its declared type or null, in either order in the two-element type array. The root remains an object.
+
+- exchange-vault-snapshots: The default bounds are 1,000 record versions, 100 current procedures and 8 MiB of compact UTF-8 JSON. Export callers can tighten each bound, and historical targets count against the same version limit as current records.
+
+- exchange-vault-snapshots: A current record's envelope revision serves as the base revision for same-origin edits. Import plans bind the supplied batch to the destination vault and epoch and report blocking conflicts with a code and subject.
+
+- exchange-vault-snapshots: Foreign policy records and policy-mode procedures are staged unless a policy session explicitly adopts them. Successful apply uses one actor-scoped request receipt.
+
+- recover-vault-database: `Vault::backup` takes a destination file path. `Vault::restore` takes a snapshot file and a destination directory that must not already exist, and returns the opened vault.
+
+- recover-vault-database: Store the schema version in SQLite's `user_version` pragma and report an unknown version with `VaultError::UnsupportedSchemaVersion`. Publish the pre-migration backup as `vault.pre-migration.sqlite3` beside `vault.sqlite3`.

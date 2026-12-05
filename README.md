@@ -5,6 +5,20 @@ in SQLite. Each `exec` runs a fresh Monty guest bound to a vault, actor and
 mode. [Milestone results](STATUS.md) · [Implementation roadmap](ROADMAP.md) ·
 [Project overview](SYSTEM.md) · [Handoff and contracts](handoff/README.md)
 
+## Install and operate a vault
+
+With Rustup, a C build toolchain, uv and Python 3.11 or later on PATH, install the locked CLI and its matching Monty 1.7.0 worker into a fresh prefix.
+
+```sh
+prefix="$HOME/.local/context-vault"
+sh packages/app/src/internal/operations/install.sh "$prefix"
+export PATH="$prefix/bin:$PATH"
+monty --version
+context-vault init ./busywork
+```
+
+Use `export`, `import-plan` and `import-apply` to exchange portable work. Use `backup` and `restore` for operational recovery. The installer and work loop have been verified on macOS and Debian Linux arm64. [Operator commands and examples](packages/app/src/internal/operations/README.md) · [Release evidence and limits](STATUS.md#milestone-4--portability-and-operations)
+
 ## Run the CLI
 
 Install the matching Monty worker and make its `monty` executable available on

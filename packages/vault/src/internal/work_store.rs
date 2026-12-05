@@ -40,7 +40,9 @@ pub(crate) fn next_task(
             "SELECT task.record_json, json_extract(goal.record_json, '$.content_revision')
              FROM record_heads head
              JOIN record_versions task ON (task.item_id, task.revision) = (head.item_id, head.revision)
-             JOIN record_versions original ON (original.item_id, original.revision) = (head.item_id, 1)
+             JOIN record_versions original ON original.sequence = (
+                 SELECT min(sequence) FROM record_versions WHERE item_id = head.item_id
+             )
              JOIN record_heads owner ON owner.item_id = json_extract(task.record_json, '$.payload.goal_id')
              JOIN record_versions goal ON (goal.item_id, goal.revision) = (owner.item_id, owner.revision)
              LEFT JOIN task_attempts live ON live.task_id = head.item_id AND live.token_hash IS NOT NULL
@@ -138,6 +140,25 @@ pub(crate) fn read_details<T: DeserializeOwned>(
         .map_err(storage_error)?;
     json.map(|json| serde_json::from_str(&json).map_err(storage_error))
         .transpose()
+}
+
+pub(crate) fn completed_artifacts(
+    database: &Connection,
+    task_id: &str,
+) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, VaultError> {
+    let json: Option<String> = database
+        .query_row(
+            "SELECT json_extract(attempt_json, '$.external_refs') FROM task_attempts
+             WHERE task_id = ?1 AND json_extract(attempt_json, '$.outcome') = 'succeeded'
+             ORDER BY attempt DESC LIMIT 1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    json.map(|json| serde_json::from_str(&json).map_err(storage_error))
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 pub(crate) fn attempts(

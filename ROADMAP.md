@@ -23,16 +23,15 @@ from the handoff and evidence for them in [STATUS.md](STATUS.md).
 ## Module boundaries
 
 Each row is one Cargo package and Fireweed module. The dependency column lists
-proposed **direct** dependencies. Only `vault` and `app` have scaffolds today.
-Introduce each remaining module with its first consumer.
+**direct** dependencies at the milestone 4 exit. All five modules have production implementations.
 
 | Module | Depends on | Retained interface and responsibility |
 | --- | --- | --- |
 | `vault` | — | Open one vault and expose typed commands, reads and structured failures. Own SQLite, validation and permissions, revisions, claims, receipts, search queries, procedure records, migrations and consistent backup/restore. |
 | `views` | `vault` | Assemble bounded task, goal and Assessment context. Render stable Markdown paths, indexes and line ranges. Both direct helpers and virtual file reads use the same materialization and permission path. |
 | `runtime` | `vault`, `views` | Bind the guest `context` module to one invocation. Own fresh Monty sessions, host-call dispatch, guest signatures/stubs, procedure execution and resource limits. |
-| `interchange` | `vault`, `views` | Encode the OKF profile, manifest and versioned history. Plan and verify imports. Submit validated changes through a bounded vault operation. |
-| `app` | `vault`, `runtime`, later `interchange` | Own the `context-vault` binary, argument and input handling, selection of vault/actor/mode, JSON output and exit behavior. Keep process-level evals here. |
+| `interchange` | `vault` | Encode the OKF profile, manifest and versioned history. Plan and verify imports. Submit validated changes through a bounded vault operation. |
+| `app` | `vault`, `runtime`, `interchange` | Own the `context-vault` binary, argument and input handling, selection of vault/actor/mode, JSON output and exit behavior. Keep process-level evals here. |
 
 Keep domain rules and SQLite code in separate private parts of `vault`. The
 public unit of mutation is a semantic operation. For example, claiming work
@@ -221,7 +220,7 @@ database and rerun the M1 workflow with the cleanly installed CLI.
 
 Use the numbers from the [handoff checklist](handoff/docs/05-implementation-and-validation.md#required-technical-checks).
 The table assigns each check to the milestone that closes it. Earlier slices
-can exercise part of a later check. All entries currently await production evals.
+can exercise part of a later check. All 24 checks have production evidence in the [release checklist](STATUS.md#release-checklist).
 
 | Milestone | Technical checks to close | Product scenarios to retain as regressions |
 | --- | --- | --- |

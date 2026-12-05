@@ -144,9 +144,21 @@ pub(super) fn capture(
         },
         links: Vec::new(),
     };
+    insert_capture_key(transaction, &item)?;
+    record_store::insert(transaction, &item.id, item.kind, None, &item)?;
+    Ok(ObservationResult {
+        item,
+        created: true,
+    })
+}
+
+pub(super) fn insert_capture_key(
+    database: &rusqlite::Transaction<'_>,
+    item: &Observation,
+) -> Result<(), VaultError> {
     let source = &item.payload.source;
-    let record_json = serde_json::to_string(&item).map_err(storage_error)?;
-    transaction
+    let record_json = serde_json::to_string(item).map_err(storage_error)?;
+    database
         .execute(
             "INSERT INTO observations
                 (id, service, namespace, object_type, object_id, source_version, capture_selector, record_json)
@@ -163,11 +175,7 @@ pub(super) fn capture(
             ],
         )
         .map_err(storage_error)?;
-    record_store::insert(transaction, &item.id, item.kind, None, &item)?;
-    Ok(ObservationResult {
-        item,
-        created: true,
-    })
+    Ok(())
 }
 
 pub(crate) fn decode_capture(

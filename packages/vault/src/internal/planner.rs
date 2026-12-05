@@ -756,7 +756,7 @@ pub(super) fn required(field: &'static str, value: &str) -> Result<(), VaultErro
     Ok(())
 }
 
-fn validate_criteria(criteria: &[String]) -> Result<(), VaultError> {
+pub(super) fn validate_criteria(criteria: &[String]) -> Result<(), VaultError> {
     if criteria.is_empty() {
         return Err(VaultError::ValidationError {
             field: "acceptance_criteria",
@@ -850,7 +850,7 @@ fn valid_utc_timestamp(value: &str) -> bool {
         && pair(s1, s2) <= 60
 }
 
-fn compound_key(parts: &impl Serialize) -> Result<String, VaultError> {
+pub(super) fn compound_key(parts: &impl Serialize) -> Result<String, VaultError> {
     serde_json::to_string(parts).map_err(storage_error)
 }
 

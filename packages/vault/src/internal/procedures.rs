@@ -23,15 +23,7 @@ pub(super) fn save(
     if session.mode == Mode::Read || (session.mode == Mode::Work && args.mode == Mode::Policy) {
         return Err(VaultError::CapabilityDenied { operation: SAVE });
     }
-    if !valid_alias(&args.alias) || args.alias.starts_with("builtin.") {
-        return Err(VaultError::ValidationError { field: "alias" });
-    }
-    if args.code.len() > MAX_CODE_BYTES {
-        return Err(VaultError::ValidationError { field: "code" });
-    }
-    required("code", &args.code)?;
-    required("description", &args.description)?;
-    validate_parameters(&args.parameters)?;
+    validate_definition(&args.alias, &args.description, &args.parameters, &args.code)?;
 
     mutate(session, SAVE, &args.request_id, &args, |write| {
         let current = current_summary(write.database, &args.alias)?;
@@ -79,26 +71,49 @@ pub(super) fn save(
             code: args.code.clone(),
         };
 
-        let number = i64::try_from(revision.summary.revision).map_err(storage_error)?;
-        let summary_json = serde_json::to_string(&revision.summary).map_err(storage_error)?;
-        write
-            .database
-            .execute(
-                "INSERT INTO procedure_revisions (alias, revision, summary_json, code)
-             VALUES (?1, ?2, ?3, ?4)",
-                params![args.alias, number, summary_json, revision.code],
-            )
-            .map_err(storage_error)?;
-        write
-            .database
-            .execute(
-                "INSERT INTO procedure_heads (alias, revision) VALUES (?1, ?2)
-             ON CONFLICT (alias) DO UPDATE SET revision = excluded.revision",
-                params![args.alias, number],
-            )
-            .map_err(storage_error)?;
+        store_revision(write.database, &revision)?;
         Ok(revision)
     })
+}
+
+pub(super) fn validate_definition(
+    alias: &str,
+    description: &str,
+    parameters: &Value,
+    code: &str,
+) -> Result<(), VaultError> {
+    if !valid_alias(alias) || alias.starts_with("builtin.") {
+        return Err(VaultError::ValidationError { field: "alias" });
+    }
+    if code.len() > MAX_CODE_BYTES {
+        return Err(VaultError::ValidationError { field: "code" });
+    }
+    required("code", code)?;
+    required("description", description)?;
+    validate_parameters(parameters)
+}
+
+pub(super) fn store_revision(
+    database: &rusqlite::Transaction<'_>,
+    revision: &ProcedureRevision,
+) -> Result<(), VaultError> {
+    let number = i64::try_from(revision.summary.revision).map_err(storage_error)?;
+    let summary_json = serde_json::to_string(&revision.summary).map_err(storage_error)?;
+    database
+        .execute(
+            "INSERT INTO procedure_revisions (alias, revision, summary_json, code)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![revision.summary.alias, number, summary_json, revision.code],
+        )
+        .map_err(storage_error)?;
+    database
+        .execute(
+            "INSERT INTO procedure_heads (alias, revision) VALUES (?1, ?2)
+             ON CONFLICT (alias) DO UPDATE SET revision = excluded.revision",
+            params![revision.summary.alias, number],
+        )
+        .map_err(storage_error)?;
+    Ok(())
 }
 
 fn current_summary(
@@ -124,39 +139,45 @@ pub(super) fn read(
     alias: &str,
     revision: Option<u64>,
 ) -> Result<ProcedureRevision, VaultError> {
+    session.with_read(|database| read_revision(database, alias, revision))
+}
+
+pub(super) fn read_revision(
+    database: &Connection,
+    alias: &str,
+    revision: Option<u64>,
+) -> Result<ProcedureRevision, VaultError> {
     // An exact revision outside SQLite's positive integer range is absent.
     let selected = revision.map(|value| i64::try_from(value).unwrap_or(-1));
-    session.with_read(|database| {
-        let stored: Option<(Option<String>, Option<String>)> = database
-            .query_row(
-                "SELECT r.summary_json, r.code FROM procedure_heads h
+    let stored: Option<(Option<String>, Option<String>)> = database
+        .query_row(
+            "SELECT r.summary_json, r.code FROM procedure_heads h
                  LEFT JOIN procedure_revisions r
                    ON r.alias = h.alias AND r.revision = coalesce(?2, h.revision)
                  WHERE h.alias = ?1",
-                params![alias, selected],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(storage_error)?;
-        match stored {
-            Some((Some(json), Some(code))) => Ok(ProcedureRevision {
-                summary: serde_json::from_str(&json).map_err(storage_error)?,
-                code,
-            }),
-            Some(_) => match revision {
-                Some(revision) => Err(VaultError::MissingRevision {
-                    item_id: alias.into(),
-                    revision,
-                }),
-                None => Err(storage_error(std::io::Error::other(
-                    "missing current procedure revision",
-                ))),
-            },
-            None => Err(VaultError::MissingItem {
+            params![alias, selected],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    match stored {
+        Some((Some(json), Some(code))) => Ok(ProcedureRevision {
+            summary: serde_json::from_str(&json).map_err(storage_error)?,
+            code,
+        }),
+        Some(_) => match revision {
+            Some(revision) => Err(VaultError::MissingRevision {
                 item_id: alias.into(),
+                revision,
             }),
-        }
-    })
+            None => Err(storage_error(std::io::Error::other(
+                "missing current procedure revision",
+            ))),
+        },
+        None => Err(VaultError::MissingItem {
+            item_id: alias.into(),
+        }),
+    }
 }
 
 pub(super) fn list(session: &VaultSession<'_>) -> Result<Vec<ProcedureSummary>, VaultError> {

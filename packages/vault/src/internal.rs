@@ -7,7 +7,10 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::config::DbConfig;
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 
 use super::{ChangeLogEpoch, VaultError, VaultId};
 
@@ -16,9 +19,10 @@ pub(super) mod requests;
 pub(super) mod time;
 pub(super) mod work_store;
 
-const DEFAULT_LOCK_WAIT: Duration = Duration::from_secs(3);
+pub(super) const DEFAULT_LOCK_WAIT: Duration = Duration::from_secs(3);
 const MAX_LOCK_WAIT: Duration = Duration::from_millis(i32::MAX as u64);
-const DATABASE_FILENAME: &str = "vault.sqlite3";
+pub(super) const DATABASE_FILENAME: &str = "vault.sqlite3";
+const SCHEMA_VERSION: i64 = 1;
 
 pub(super) struct Vault {
     pub(super) id: VaultId,
@@ -136,11 +140,16 @@ fn poisoned_connection() -> VaultError {
 pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
     let directory = absolute(directory).map_err(storage_error)?;
     fs::create_dir_all(&directory).map_err(storage_error)?;
-    let mut database = connect(
-        directory.join(DATABASE_FILENAME),
+    let path = directory.join(DATABASE_FILENAME);
+    let database = connect(
+        &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
         DEFAULT_LOCK_WAIT,
     )?;
+    load(database, &path, DEFAULT_LOCK_WAIT, true)
+}
+
+pub(super) fn enable_wal(database: &Connection) -> Result<(), VaultError> {
     let journal_mode: String = database
         .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
         .map_err(storage_error)?;
@@ -149,35 +158,7 @@ pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
             "could not enable vault WAL",
         )));
     }
-
-    let transaction = database
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(storage_error)?;
-    transaction
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS vault_meta (
-                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                vault_id TEXT NOT NULL,
-                change_log_epoch TEXT NOT NULL
-            );
-            INSERT INTO vault_meta (singleton, vault_id, change_log_epoch)
-            VALUES (1, lower(hex(randomblob(16))), lower(hex(randomblob(16))))
-            ON CONFLICT (singleton) DO NOTHING;",
-        )
-        .map_err(storage_error)?;
-    let (id, change_log_epoch) = read_identity(&transaction)?;
-    create_record_schema(&transaction)?;
-    work_store::create_schema(&transaction)?;
-    create_continuation_schema(&transaction)?;
-    create_evidence_schema(&transaction)?;
-    create_procedure_schema(&transaction)?;
-    transaction.commit().map_err(storage_error)?;
-    Ok(Vault {
-        id,
-        change_log_epoch,
-        database: Mutex::new(database),
-        lock_wait: DEFAULT_LOCK_WAIT,
-    })
+    Ok(())
 }
 
 pub(super) fn open(directory: &Path) -> Result<Vault, VaultError> {
@@ -199,48 +180,55 @@ pub(super) fn open_with_lock_wait(
         Err(error) => return Err(storage_error(error)),
     }
 
-    let mut database = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, lock_wait)?;
-    if !database
-        .table_exists(Some("main"), "vault_meta")
-        .map_err(storage_error)?
-    {
-        return Err(VaultError::MissingVault);
-    }
-    let (id, change_log_epoch) = read_identity(&database)?;
+    let database = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE, lock_wait)?;
+    load(database, &path, lock_wait, false)
+}
 
-    let has_records = database
-        .table_exists(Some("main"), "record_heads")
+fn load(
+    mut database: Connection,
+    path: &Path,
+    lock_wait: Duration,
+    initialize: bool,
+) -> Result<Vault, VaultError> {
+    // Closing a rejected WAL database must not checkpoint its committed pages.
+    let no_checkpoint_on_close = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+    database
+        .set_db_config(no_checkpoint_on_close, true)
         .map_err(storage_error)?;
-    let has_work = database
-        .table_exists(Some("main"), "task_attempts")
-        .map_err(storage_error)?;
-    let has_continuation = database
-        .table_exists(Some("main"), "consumer_checkpoints")
-        .map_err(storage_error)?;
-    let has_evidence = database
-        .table_exists(Some("main"), "record_search")
-        .map_err(storage_error)?;
-    let has_procedures = database
-        .table_exists(Some("main"), "procedure_heads")
-        .map_err(storage_error)?;
-    if !has_records || !has_work || !has_continuation || !has_evidence || !has_procedures {
+    if schema_version(&database)? == 0 {
+        if !initialize && !has_metadata(&database)? {
+            return Err(VaultError::MissingVault);
+        }
         let transaction = database
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        if !has_records {
-            create_record_schema(&transaction)?;
-        }
-        if !has_records || !has_work || !has_continuation {
-            work_store::create_schema(&transaction)?;
-            create_continuation_schema(&transaction)?;
-        }
-        create_evidence_schema(&transaction)?;
-        if !has_procedures {
-            create_procedure_schema(&transaction)?;
+        // Another opener may have upgraded the vault while this connection waited.
+        if schema_version(&transaction)? == 0 {
+            if has_metadata(&transaction)? {
+                read_identity(&transaction)?;
+                // Keep the writer reservation until commit. A separate reader
+                // supplies the committed pages to SQLite's backup API.
+                super::recovery::backup_before_migration(path, lock_wait)?;
+            } else if initialize {
+                create_metadata(&transaction)?;
+            } else {
+                return Err(VaultError::MissingVault);
+            }
+            upgrade_schema(&transaction)?;
         }
         transaction.commit().map_err(storage_error)?;
     }
 
+    if !has_metadata(&database)? {
+        return Err(VaultError::MissingVault);
+    }
+    let (id, change_log_epoch) = read_identity(&database)?;
+    if initialize {
+        enable_wal(&database)?;
+    }
+    database
+        .set_db_config(no_checkpoint_on_close, false)
+        .map_err(storage_error)?;
     Ok(Vault {
         id,
         change_log_epoch,
@@ -249,7 +237,49 @@ pub(super) fn open_with_lock_wait(
     })
 }
 
-fn connect(
+pub(super) fn schema_version(database: &Connection) -> Result<i64, VaultError> {
+    let version = database
+        .pragma_query_value(Some("main"), "user_version", |row| row.get(0))
+        .map_err(storage_error)?;
+    match version {
+        0 | SCHEMA_VERSION => Ok(version),
+        _ => Err(VaultError::UnsupportedSchemaVersion { version }),
+    }
+}
+
+fn has_metadata(database: &Connection) -> Result<bool, VaultError> {
+    database
+        .table_exists(Some("main"), "vault_meta")
+        .map_err(storage_error)
+}
+
+fn create_metadata(database: &Transaction<'_>) -> Result<(), VaultError> {
+    database
+        .execute_batch(
+            "CREATE TABLE vault_meta (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                vault_id TEXT NOT NULL,
+                change_log_epoch TEXT NOT NULL
+            );
+            INSERT INTO vault_meta (singleton, vault_id, change_log_epoch)
+            VALUES (1, lower(hex(randomblob(16))), lower(hex(randomblob(16))));",
+        )
+        .map_err(storage_error)
+}
+
+pub(super) fn upgrade_schema(database: &Transaction<'_>) -> Result<(), VaultError> {
+    create_record_schema(database)?;
+    work_store::create_schema(database)?;
+    create_continuation_schema(database)?;
+    create_evidence_schema(database)?;
+    create_procedure_schema(database)?;
+    super::portability_service::create_schema(database)?;
+    database
+        .pragma_update(Some("main"), "user_version", SCHEMA_VERSION)
+        .map_err(storage_error)
+}
+
+pub(super) fn connect(
     path: impl AsRef<Path>,
     flags: OpenFlags,
     lock_wait: Duration,
@@ -264,7 +294,9 @@ fn connect(
     Ok(database)
 }
 
-fn read_identity(database: &Connection) -> Result<(VaultId, ChangeLogEpoch), VaultError> {
+pub(super) fn read_identity(
+    database: &Connection,
+) -> Result<(VaultId, ChangeLogEpoch), VaultError> {
     database
         .query_row(
             "SELECT vault_id, change_log_epoch FROM main.vault_meta WHERE singleton = 1",
@@ -368,7 +400,6 @@ fn create_procedure_schema(database: &Connection) -> Result<(), VaultError> {
 }
 
 fn create_evidence_schema(database: &Connection) -> Result<(), VaultError> {
-    // Recheck under the writer lock because another handle may have migrated the vault.
     if database
         .table_exists(Some("main"), "record_search")
         .map_err(storage_error)?
