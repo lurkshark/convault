@@ -1,6 +1,6 @@
 ---
 module: vault
-phase: audit
+phase: impl
 run: 20261205T091303-63af0e010cddec81d08f9be7
 ---
 
@@ -38,4 +38,8 @@ Narrowing a bound session to a procedure mode MUST enforce the lesser of caller 
 ## Provenance
 
 - evals 2026-12-05T09:13:53.087101Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=72 failing=6 passing=66
+- audit 2026-12-05T09:14:18.126719Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
+## Audit
+
+No findings; checked VLT-026, VLT-027
