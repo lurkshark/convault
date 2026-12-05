@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     env, fs,
+    future::pending,
     path::{Path, PathBuf},
     process::{self, Command},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -8,7 +9,7 @@ use std::{
 
 use context_vault::{
     FixtureError, FixtureErrorKind, FixtureLimit, FixtureLimits, run_fixture,
-    run_fixture_with_limits,
+    run_fixture_interruptible, run_fixture_with_limits,
 };
 use serde_json::{Value, json};
 
@@ -454,4 +455,187 @@ print("é")
         .await
         .expect("the configured maxima are inclusive");
     assert_eq!(result, expected);
+}
+
+#[tokio::test]
+async fn test_cv_005_successive_invocations_start_with_fresh_globals() {
+    let worker = matching_worker();
+    let result = run_fixture_interruptible(
+        &worker,
+        "session_secret = 'prior session'\nsession_secret",
+        &BTreeMap::new(),
+        true,
+        FixtureLimits::default(),
+        Duration::from_secs(5),
+        pending(),
+    )
+    .await
+    .expect("seed a global in a completed session");
+    assert_eq!(result, json!("prior session"));
+
+    assert_fresh_checked_session(&worker).await;
+}
+
+async fn assert_fresh_checked_session(worker: &Path) {
+    let source = r#"
+import ctx
+
+secret_visible = True
+try:
+    session_secret  # type: ignore
+except NameError:
+    secret_visible = False
+
+record = ctx.fixture_add_observation(args["body"])
+{"secret_visible": secret_visible, "record": ctx.fixture_read_record(record["id"])}
+"#;
+    let body = "## Fresh session\nEvidence from the new invocation.";
+    let args = BTreeMap::from([("body".into(), body.into())]);
+    let result = run_fixture_interruptible(
+        worker,
+        source,
+        &args,
+        true,
+        FixtureLimits::default(),
+        Duration::from_secs(5),
+        pending(),
+    )
+    .await
+    .expect("complete a checked callback in the next session");
+    assert_eq!(result["secret_visible"].as_bool(), Some(false));
+    assert_eq!(result["record"]["body"].as_str(), Some(body));
+    assert_eq!(result["record"]["revision"].as_i64(), Some(1));
+}
+
+#[cfg(unix)]
+mod interruption {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use context_vault::FixtureInterruption;
+    use tokio::{sync::Notify, time};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn test_cv_005_caller_can_interrupt_a_live_worker_and_run_a_fresh_session() {
+        assert_interruption(FixtureInterruption::Requested).await;
+    }
+
+    #[tokio::test]
+    async fn test_cv_005_invocation_deadline_discards_a_stalled_worker() {
+        assert_interruption(FixtureInterruption::Deadline).await;
+    }
+
+    async fn assert_interruption(reason: FixtureInterruption) {
+        let directory = WorkerDirectory::new();
+        let worker = observed_worker(&directory);
+        let source = r#"
+session_secret = 'interrupted session'
+print('cv005_guest_' + 'running')
+while True:
+    pass
+"#;
+        let args = BTreeMap::new();
+        let interrupt = Notify::new();
+        let deadline = if reason == FixtureInterruption::Requested {
+            Duration::from_secs(5)
+        } else {
+            // Let the invocation deadline expire before the worker request limit.
+            Duration::from_millis(1_500)
+        };
+        let run = run_fixture_interruptible(
+            &worker,
+            source,
+            &args,
+            false,
+            FixtureLimits::default(),
+            deadline,
+            interrupt.notified(),
+        );
+        let observe = async {
+            let pid = wait_for_guest_print(&worker).await;
+            assert!(
+                signal_worker("-0", &pid),
+                "guest worker must still be alive"
+            );
+            if reason == FixtureInterruption::Requested {
+                interrupt.notify_one();
+            } else {
+                // Hold the live turn so the guest cannot reach its own computation
+                // limit before the host deadline expires.
+                assert!(signal_worker("-STOP", &pid), "stall the live worker");
+            }
+            pid
+        };
+        let (outcome, pid) =
+            time::timeout(Duration::from_secs(8), async { tokio::join!(run, observe) })
+                .await
+                .expect("interruption and worker cleanup must return within the test bound");
+        let error = outcome.expect_err("interrupt the active invocation");
+        assert_eq!(
+            error.kind(),
+            FixtureErrorKind::Interrupted {
+                reason,
+                worker_exit_confirmed: true,
+            },
+            "{error:?}"
+        );
+        assert!(!signal_worker("-0", &pid), "worker {pid} must have exited");
+
+        assert_fresh_checked_session(&worker).await;
+    }
+
+    fn observed_worker(directory: &WorkerDirectory) -> PathBuf {
+        let worker = directory.0.join("observed-monty");
+        symlink(matching_worker(), worker.with_extension("real")).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(worker.with_extension("pipe"))
+                .status()
+                .expect("create a pipe for observing worker output")
+                .success()
+        );
+        // Keep Monty as the direct child. The tap copies its stdout while leaving
+        // version validation and the Monty protocol unchanged.
+        let wrapper = r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    exec "$0.real" "$@"
+fi
+printf '%s\n' "$$" > "$0.pid"
+/usr/bin/tee "$0.output" < "$0.pipe" &
+exec "$0.real" "$@" > "$0.pipe"
+"#;
+        fs::write(&worker, wrapper).unwrap();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        worker
+    }
+
+    async fn wait_for_guest_print(worker: &Path) -> String {
+        let output = worker.with_extension("output");
+        let marker = b"cv005_guest_running";
+        loop {
+            match fs::read(&output) {
+                Ok(bytes) if bytes.windows(marker.len()).any(|window| window == marker) => {
+                    return fs::read_to_string(worker.with_extension("pid"))
+                        .expect("read the observed worker PID")
+                        .trim()
+                        .to_owned();
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("read the worker output: {error}"),
+            }
+            time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn signal_worker(signal: &str, pid: &str) -> bool {
+        assert!(pid.parse::<u32>().is_ok_and(|pid| pid > 0));
+        Command::new("/bin/kill")
+            .args([signal, pid])
+            .output()
+            .expect("signal the observed worker PID")
+            .status
+            .success()
+    }
 }

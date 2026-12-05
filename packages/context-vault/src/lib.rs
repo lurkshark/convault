@@ -3,13 +3,18 @@
 use std::{
     collections::BTreeMap,
     error::Error,
-    fmt, io,
+    fmt,
+    future::Future,
+    io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 mod internal;
 #[path = "internal/limits.rs"]
 mod limits;
+#[path = "internal/session.rs"]
+mod session;
 
 /// Failure to select a compatible worker or execute a fixture program.
 #[derive(Debug)]
@@ -36,8 +41,24 @@ pub enum FixtureErrorKind {
     HostAccessDenied,
     /// The invocation exceeded a budget.
     Limit(FixtureLimit),
+    /// An active invocation was interrupted and its checkout was discarded.
+    Interrupted {
+        reason: FixtureInterruption,
+        /// Whether cleanup observed the subprocess exit.
+        worker_exit_confirmed: bool,
+    },
     /// Another execution failure.
     Execution,
+}
+
+/// Why the host interrupted an active fixture invocation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum FixtureInterruption {
+    /// The caller's interruption future resolved.
+    Requested,
+    /// The invocation deadline elapsed.
+    Deadline,
 }
 
 /// The budget that caused a fixture invocation to fail.
@@ -136,4 +157,32 @@ pub async fn run_fixture_with_limits(
     limits: FixtureLimits,
 ) -> Result<serde_json::Value, FixtureError> {
     limits::run_fixture(worker, source, args, type_check, limits).await
+}
+
+/// Execute a fixture with explicit budgets, a deadline, and a caller interrupt.
+///
+/// Once the fresh checkout is acquired, `invocation_timeout` bounds program
+/// execution and `interrupt` can request early termination by resolving to `()`.
+/// An interruption discards the checkout and returns an execution error with
+/// [`FixtureErrorKind::Interrupted`] after a bounded attempt to confirm worker exit.
+/// Worker selection and the guest result follow the same contract as [`run_fixture`].
+pub async fn run_fixture_interruptible(
+    worker: &Path,
+    source: &str,
+    args: &BTreeMap<String, String>,
+    type_check: bool,
+    limits: FixtureLimits,
+    invocation_timeout: Duration,
+    interrupt: impl Future<Output = ()> + Send,
+) -> Result<serde_json::Value, FixtureError> {
+    session::run_fixture(
+        worker,
+        source,
+        args,
+        type_check,
+        limits,
+        invocation_timeout,
+        interrupt,
+    )
+    .await
 }
