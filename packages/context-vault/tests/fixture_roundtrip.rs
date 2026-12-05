@@ -3,11 +3,14 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{self, Command},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use context_vault::{FixtureError, run_fixture};
-use serde_json::json;
+use context_vault::{
+    FixtureError, FixtureErrorKind, FixtureLimit, FixtureLimits, run_fixture,
+    run_fixture_with_limits,
+};
+use serde_json::{Value, json};
 
 const WORKER_VERSION: &str = "monty-runtime 1.7.0";
 
@@ -214,4 +217,241 @@ async fn test_cv_002_requires_a_successful_exact_worker_version() {
             worker.display()
         );
     }
+}
+
+fn assert_execution_failure(outcome: Result<Value, FixtureError>, expected: FixtureErrorKind) {
+    let error = outcome.expect_err("expected the fixture invocation to fail");
+    assert!(matches!(error, FixtureError::Execution(_)), "{error:?}");
+    assert_eq!(error.kind(), expected, "{error:?}");
+}
+
+#[tokio::test]
+async fn test_cv_003_checked_bad_argument_precedes_fixture_callbacks() {
+    let source = r#"
+import ctx
+ctx.fixture_add_observation("valid body")
+ctx.fixture_add_observation(17)
+"#;
+    let limits = FixtureLimits {
+        max_fixture_calls: 0,
+        ..FixtureLimits::default()
+    };
+    let worker = matching_worker();
+    let args = BTreeMap::new();
+    assert_execution_failure(
+        run_fixture_with_limits(&worker, source, &args, true, limits).await,
+        FixtureErrorKind::Typing,
+    );
+    assert_execution_failure(
+        run_fixture_with_limits(&worker, source, &args, false, limits).await,
+        FixtureErrorKind::Limit(FixtureLimit::FixtureCalls),
+    );
+}
+
+#[tokio::test]
+async fn test_cv_003_unchecked_bad_argument_reports_callback_type_error() {
+    let worker = matching_worker();
+    let args = BTreeMap::new();
+    let source = "import ctx\nctx.fixture_add_observation(17)";
+    assert_execution_failure(
+        run_fixture(&worker, source, &args, false).await,
+        FixtureErrorKind::CallbackType,
+    );
+}
+
+#[tokio::test]
+async fn test_cv_003_guest_type_error_has_execution_category() {
+    let source = "raise TypeError('guest error')";
+    assert_execution_failure(
+        run_fixture(&matching_worker(), source, &BTreeMap::new(), false).await,
+        FixtureErrorKind::Execution,
+    );
+}
+
+#[tokio::test]
+async fn test_cv_003_unchecked_bad_argument_leaves_record_absent() {
+    let source = r#"
+import ctx
+state = "invalid call returned"
+try:
+    ctx.fixture_add_observation(17)
+except TypeError:
+    state = "record exists"
+    try:
+        ctx.fixture_read_record("obs_fixture")
+    except KeyError:
+        state = "record absent"
+state
+"#;
+    let result = run_fixture(&matching_worker(), source, &BTreeMap::new(), false)
+        .await
+        .expect("inspect the same fixture after catching the callback error");
+    assert_eq!(result, json!("record absent"));
+}
+
+#[tokio::test]
+async fn test_cv_003_rejects_unknown_callback() {
+    let source = "fixture_not_registered('body')";
+    assert_execution_failure(
+        run_fixture(&matching_worker(), source, &BTreeMap::new(), false).await,
+        FixtureErrorKind::UnknownCallback,
+    );
+}
+
+#[tokio::test]
+async fn test_cv_003_denies_read_of_existing_host_file() {
+    let directory = WorkerDirectory::new();
+    let path = directory.0.join("host-only.txt");
+    fs::write(&path, "host-only fixture content").expect("write host file");
+    let args = BTreeMap::from([("path".into(), path.to_str().unwrap().into())]);
+    let source = "open(args['path'], 'r').read()";
+    assert_execution_failure(
+        run_fixture(&matching_worker(), source, &args, false).await,
+        FixtureErrorKind::HostAccessDenied,
+    );
+}
+
+#[tokio::test]
+async fn test_cv_004_rejects_oversized_source_before_parsing() {
+    let source = "# éé\ndef";
+    let limits = FixtureLimits {
+        max_source_bytes: source.len() - 1,
+        ..FixtureLimits::default()
+    };
+    assert_execution_failure(
+        run_fixture_with_limits(&matching_worker(), source, &BTreeMap::new(), true, limits).await,
+        FixtureErrorKind::Limit(FixtureLimit::SourceBytes),
+    );
+}
+
+#[tokio::test]
+async fn test_cv_004_default_source_limit_applies_to_existing_runner() {
+    let source = format!(
+        "#{}\n42",
+        "x".repeat(FixtureLimits::default().max_source_bytes)
+    );
+    assert_execution_failure(
+        run_fixture(&matching_worker(), &source, &BTreeMap::new(), false).await,
+        FixtureErrorKind::Limit(FixtureLimit::SourceBytes),
+    );
+}
+
+#[tokio::test]
+async fn test_cv_004_counts_bound_arg_keys_and_values_before_parsing() {
+    let args = BTreeMap::from([("é".into(), "a".into()), ("b".into(), "é".into())]);
+    let limits = FixtureLimits {
+        max_args_bytes: 5,
+        ..FixtureLimits::default()
+    };
+    assert_execution_failure(
+        run_fixture_with_limits(&matching_worker(), "def", &args, true, limits).await,
+        FixtureErrorKind::Limit(FixtureLimit::ArgsBytes),
+    );
+}
+
+#[tokio::test]
+async fn test_cv_004_bounds_expanded_result_bytes() {
+    let source = "item = 'é' * 5\n[item, item]";
+    let limits = FixtureLimits {
+        max_result_bytes: 20,
+        ..FixtureLimits::default()
+    };
+    assert_execution_failure(
+        run_fixture_with_limits(&matching_worker(), source, &BTreeMap::new(), false, limits).await,
+        FixtureErrorKind::Limit(FixtureLimit::ResultBytes),
+    );
+}
+
+#[tokio::test]
+async fn test_cv_004_bounds_result_nesting() {
+    let source = "{'entry': [[1]]}";
+    let limits = FixtureLimits {
+        max_result_depth: 2,
+        ..FixtureLimits::default()
+    };
+    assert_execution_failure(
+        run_fixture_with_limits(&matching_worker(), source, &BTreeMap::new(), false, limits).await,
+        FixtureErrorKind::Limit(FixtureLimit::ResultDepth),
+    );
+}
+
+#[tokio::test]
+async fn test_cv_004_counts_discarded_print_bytes_across_callback_turns() {
+    let source = r#"
+import ctx
+print("é")
+ctx.fixture_add_observation("body")
+print("é")
+42
+"#;
+    let limits = FixtureLimits {
+        max_print_bytes: 5,
+        ..FixtureLimits::default()
+    };
+    assert_execution_failure(
+        run_fixture_with_limits(&matching_worker(), source, &BTreeMap::new(), false, limits).await,
+        FixtureErrorKind::Limit(FixtureLimit::PrintBytes),
+    );
+}
+
+#[tokio::test]
+async fn test_cv_004_bounds_fixture_call_count() {
+    let source = r#"
+import ctx
+added = ctx.fixture_add_observation("body")
+try:
+    ctx.fixture_read_record(added["id"])
+except Exception:
+    pass
+42
+"#;
+    let limits = FixtureLimits {
+        max_fixture_calls: 1,
+        ..FixtureLimits::default()
+    };
+    assert_execution_failure(
+        run_fixture_with_limits(&matching_worker(), source, &BTreeMap::new(), false, limits).await,
+        FixtureErrorKind::Limit(FixtureLimit::FixtureCalls),
+    );
+}
+
+#[tokio::test]
+async fn test_cv_004_bounds_guest_computation() {
+    let worker = matching_worker();
+    let args = BTreeMap::new();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(20),
+        run_fixture(&worker, "while True:\n    pass", &args, false),
+    )
+    .await
+    .expect("fixture invocation should return within the handoff runtime budgets");
+    assert_execution_failure(
+        outcome,
+        FixtureErrorKind::Limit(FixtureLimit::GuestExecution),
+    );
+}
+
+#[tokio::test]
+async fn test_cv_004_returns_ordinary_result_at_host_limits() {
+    let source = r#"
+import ctx
+print("é")
+ctx.fixture_add_observation(args["é"])
+print("é")
+{"body": [args["é"], args["b"]]}
+"#;
+    let args = BTreeMap::from([("é".into(), "a".into()), ("b".into(), "é".into())]);
+    let expected = json!({"body": ["a", "é"]});
+    let limits = FixtureLimits {
+        max_source_bytes: source.len(),
+        max_args_bytes: 6,
+        max_result_bytes: serde_json::to_vec(&expected).unwrap().len(),
+        max_result_depth: 2,
+        max_print_bytes: 6,
+        max_fixture_calls: 1,
+    };
+    let result = run_fixture_with_limits(&matching_worker(), source, &args, true, limits)
+        .await
+        .expect("the configured maxima are inclusive");
+    assert_eq!(result, expected);
 }

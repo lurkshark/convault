@@ -8,6 +8,8 @@ use std::{
 };
 
 mod internal;
+#[path = "internal/limits.rs"]
+mod limits;
 
 /// Failure to select a compatible worker or execute a fixture program.
 #[derive(Debug)]
@@ -16,6 +18,49 @@ pub enum FixtureError {
     Worker { path: PathBuf, source: io::Error },
     /// The fixture invocation failed.
     Execution(Box<dyn Error + Send + Sync>),
+}
+
+/// A fixture failure category suitable for matching without parsing a diagnostic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum FixtureErrorKind {
+    /// The worker could not be selected or prepared.
+    Worker,
+    /// The type checker rejected the program.
+    Typing,
+    /// The host rejected the type or shape of a fixture callback's arguments.
+    CallbackType,
+    /// The guest requested an unavailable callback.
+    UnknownCallback,
+    /// The host denied an OS operation.
+    HostAccessDenied,
+    /// The invocation exceeded a budget.
+    Limit(FixtureLimit),
+    /// Another execution failure.
+    Execution,
+}
+
+/// The budget that caused a fixture invocation to fail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum FixtureLimit {
+    SourceBytes,
+    ArgsBytes,
+    ResultBytes,
+    ResultDepth,
+    PrintBytes,
+    FixtureCalls,
+    GuestExecution,
+}
+
+impl FixtureError {
+    /// Return the category of this failure.
+    pub fn kind(&self) -> FixtureErrorKind {
+        match self {
+            Self::Worker { .. } => FixtureErrorKind::Worker,
+            Self::Execution(source) => limits::execution_error_kind(source.as_ref()),
+        }
+    }
 }
 
 impl fmt::Display for FixtureError {
@@ -36,15 +81,59 @@ impl Error for FixtureError {
     }
 }
 
+/// Host-side budgets for one fixture invocation.
+#[derive(Clone, Copy, Debug)]
+pub struct FixtureLimits {
+    /// UTF-8 bytes of source.
+    pub max_source_bytes: usize,
+    /// Total UTF-8 bytes in the keys and values of `args`.
+    pub max_args_bytes: usize,
+    /// UTF-8 bytes of the compact JSON result.
+    pub max_result_bytes: usize,
+    /// Maximum result nesting depth, with the root value at depth zero.
+    pub max_result_depth: usize,
+    /// Total UTF-8 bytes printed, including line endings, across the invocation.
+    pub max_print_bytes: usize,
+    /// Number of fixture callback attempts, excluding module and stub imports.
+    pub max_fixture_calls: usize,
+}
+
+impl Default for FixtureLimits {
+    fn default() -> Self {
+        Self {
+            max_source_bytes: 64 * 1024,
+            max_args_bytes: 64 * 1024,
+            max_result_bytes: 1024 * 1024,
+            max_result_depth: 64,
+            max_print_bytes: 64 * 1024,
+            max_fixture_calls: 16,
+        }
+    }
+}
+
 /// Execute Python with a fresh fixture, binding `args` as a string-valued dictionary.
 ///
 /// `worker` must be an absolute path to a compatible Monty worker executable.
-/// Returns the guest's final value as plain JSON.
+/// Uses [`FixtureLimits::default`] and returns the guest's final value as plain JSON.
 pub async fn run_fixture(
     worker: &Path,
     source: &str,
     args: &BTreeMap<String, String>,
     type_check: bool,
 ) -> Result<serde_json::Value, FixtureError> {
-    internal::run_fixture(worker, source, args, type_check).await
+    run_fixture_with_limits(worker, source, args, type_check, FixtureLimits::default()).await
+}
+
+/// Execute a fixture with explicit host budgets and finite worker safeguards.
+///
+/// Budget values are inclusive maxima. The worker path and result follow the same
+/// contract as [`run_fixture`].
+pub async fn run_fixture_with_limits(
+    worker: &Path,
+    source: &str,
+    args: &BTreeMap<String, String>,
+    type_check: bool,
+    limits: FixtureLimits,
+) -> Result<serde_json::Value, FixtureError> {
+    limits::run_fixture(worker, source, args, type_check, limits).await
 }
