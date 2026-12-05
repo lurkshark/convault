@@ -10,6 +10,8 @@ An agent can lose the reply to a successful capture or fail later in its program
 
 Implement the Observation vertical slice before the other kinds. Exercise handoff/examples/capture.py through cv exec --vault DIR --actor ACTOR --allow read,work --file FILE --args JSON_FILE using MONTY_BINARY or an explicit absolute worker path. Bind JSON values, supply checked ctx declarations for the supported operations, and reuse the bounded M0 session. Expose the same dispatch on the retained Rust API. Use the envelopes and names in handoff/docs/03-api-and-execution.md. Provide controlled, host-side precommit and postcommit-reply fault injection for evals. Keep the execution ID, bounded prints, known receipts and unresolved request IDs available on error.
 
+Upgrade previously initialized vaults through a numbered migration so the capture tables are available before the first operation. Update the initialization eval's current-version expectation with the new migration and retain the v1 upgrade and rollback checks. Verify the new operations against both a fresh and an existing vault.
+
 ## Added
 
 ### new:capture-replay
