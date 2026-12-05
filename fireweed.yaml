@@ -1,11 +1,15 @@
 agent:
     commands:
         codex-gpt-6-2-sol-high: >-
+            python3 -c 'import sys; sys.stdin.reconfigure(encoding="utf-8", errors="backslashreplace");
+            sys.stdout.write(sys.stdin.read().replace(chr(0), r"\0"))' < {prompt_file} |
             codex exec --ephemeral --ignore-user-config -m gpt-6.2-sol
-            -c 'model_reasoning_effort="high"' -s workspace-write - < {prompt_file}
+            -c 'model_reasoning_effort="high"' -s workspace-write -
         codex-gpt-6-2-astra-high: >-
+            python3 -c 'import sys; sys.stdin.reconfigure(encoding="utf-8", errors="backslashreplace");
+            sys.stdout.write(sys.stdin.read().replace(chr(0), r"\0"))' < {prompt_file} |
             codex exec --ephemeral --ignore-user-config -m gpt-6.2-astra
-            -c 'model_reasoning_effort="high"' -s workspace-write - < {prompt_file}
+            -c 'model_reasoning_effort="high"' -s workspace-write -
         opencode-deepseek-v4-1-flash-high:
             - ./scripts/opencode
             - --standalone
