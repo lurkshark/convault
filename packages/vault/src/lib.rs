@@ -27,6 +27,8 @@ mod portability_service;
 #[path = "internal/procedures.rs"]
 mod procedures;
 mod records;
+#[path = "internal/recovery.rs"]
+mod recovery;
 mod work;
 #[path = "internal/work.rs"]
 mod work_service;
@@ -82,6 +84,19 @@ impl Vault {
         lock_wait: std::time::Duration,
     ) -> Result<Self, VaultError> {
         continuation::open_with_lock_wait(directory, lock_wait)
+    }
+
+    /// Publishes a consistent SQLite snapshot at a new file path.
+    /// The snapshot includes committed WAL data and can be read independently.
+    pub fn backup(&self, destination: &Path) -> Result<(), VaultError> {
+        recovery::backup(&self.inner, destination)
+    }
+
+    /// Restores a SQLite snapshot into a new vault directory and opens it.
+    /// The restored vault keeps its ID and history, starts a new change-log epoch,
+    /// and requires reconciliation of previously claimed tasks.
+    pub fn restore(backup: &Path, directory: &Path) -> Result<Self, VaultError> {
+        recovery::restore(backup, directory).map(|inner| Self { inner })
     }
 
     /// Returns the selected vault's ID.
@@ -384,6 +399,8 @@ pub enum VaultError {
     },
     /// The import could not be applied because one or more checks failed.
     ImportRejected { conflicts: Vec<ImportConflict> },
+    /// The database uses an unrecognized SQLite user schema version.
+    UnsupportedSchemaVersion { version: i64 },
     /// The vault operation failed in the storage layer.
     Storage(Box<dyn Error + Send + Sync>),
 }
@@ -434,6 +451,9 @@ impl fmt::Display for VaultError {
                     "import has {} blocking conflicts",
                     conflicts.len()
                 )
+            }
+            Self::UnsupportedSchemaVersion { version } => {
+                write!(formatter, "unsupported vault schema version {version}")
             }
             Self::Storage(error) => write!(formatter, "vault storage error: {error}"),
         }
