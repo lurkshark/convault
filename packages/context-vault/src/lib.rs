@@ -13,6 +13,8 @@ use std::{
 mod internal;
 #[path = "internal/limits.rs"]
 mod limits;
+#[path = "internal/operations.rs"]
+mod operations;
 #[path = "internal/session.rs"]
 mod session;
 
@@ -157,6 +159,31 @@ pub async fn run_fixture_with_limits(
     limits: FixtureLimits,
 ) -> Result<serde_json::Value, FixtureError> {
     limits::run_fixture(worker, source, args, type_check, limits).await
+}
+
+/// Host operations available to the fixture program for one invocation.
+pub trait FixtureOperations: Send {
+    /// Add an observation with a validated body. An error message becomes a guest `ValueError`.
+    fn add_observation(&mut self, body: &str) -> Result<serde_json::Value, String>;
+
+    /// Read a record by ID. An error message becomes a guest `KeyError`.
+    fn read_record(&mut self, record_id: &str) -> Result<serde_json::Value, String>;
+}
+
+/// Execute a fixture with caller-supplied operations and explicit host budgets.
+///
+/// Worker selection, bound `args`, and type checking follow [`run_fixture`].
+/// Operation replies use the result byte and depth bounds in [`FixtureLimits::default`].
+/// The supplied result limits apply to the guest's final value.
+pub async fn run_fixture_with_operations(
+    worker: &Path,
+    source: &str,
+    args: &BTreeMap<String, String>,
+    type_check: bool,
+    limits: FixtureLimits,
+    operations: &mut dyn FixtureOperations,
+) -> Result<serde_json::Value, FixtureError> {
+    operations::run_fixture(worker, source, args, type_check, limits, operations).await
 }
 
 /// Execute a fixture with explicit budgets, a deadline, and a caller interrupt.

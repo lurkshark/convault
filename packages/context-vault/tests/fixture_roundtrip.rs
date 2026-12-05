@@ -13,6 +13,9 @@ use context_vault::{
 };
 use serde_json::{Value, json};
 
+#[path = "support/fixture_operations.rs"]
+mod fixture_operations;
+
 const WORKER_VERSION: &str = "monty-runtime 1.7.0";
 
 fn matching_worker() -> PathBuf {

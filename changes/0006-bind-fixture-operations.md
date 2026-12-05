@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261205T215302-7f1942cb56c4d9f5f8236bbc
 ---
 
 ## Motivation
@@ -14,7 +16,7 @@ Use the stable 1.7.0 MontyObject constructors and ObjectRef accessors for conver
 
 ## Added
 
-### new:invocation-operations
+### CV-006
 A Rust caller MUST be able to supply the two fixture operations for one invocation. A checked program receives their plain nested results. Invalid arguments and unregistered operations MUST fail before calling either supplied operation. The probe and default runners continue to use a fresh in-memory fixture.
 
 ## Modified
@@ -22,3 +24,17 @@ A Rust caller MUST be able to supply the two fixture operations for one invocati
 ## Removed
 
 ## Decisions
+
+`run_fixture_with_operations` accepts a mutable `FixtureOperations` service for one invocation. Its methods receive validated string arguments and return `Result<serde_json::Value, String>`, with errors reported to the guest as `ValueError` for add and `KeyError` for read.
+
+The default result byte and depth budgets apply independently to each operation reply. The limits supplied by the caller continue to govern the guest's final value.
+
+## Notes
+
+- `fireweed verify bind-fixture-operations` passed the fail-first gate with Monty 1.7.0. Of 38 evals, 35 passed and three CV-006 evals failed. The checked round trip recorded no calls to the supplied operations. Both oversized-reply evals returned the guest's final `0` instead of a result limit failure.
+- All existing CV-001 through CV-005 evals passed, including the default fixture round trip, fresh-invocation checks, CLI probe, and interruption after the final worker reply.
+- `packages/context-vault/src/internal/operations.rs` is the disposable adapter for the new public entry point. `packages/context-vault/src/internal.rs` is implementation-writable for the shared dispatch, default fixture, input construction, and checkout supervision. `packages/context-vault/src/internal/limits.rs` is implementation-writable for the bounded conversions and their interruption checkpoints.
+## Provenance
+
+- evals 2026-12-05T21:58:31.992223Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=38 failing=3 passing=35
+
