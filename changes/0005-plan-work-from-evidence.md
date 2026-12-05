@@ -1,4 +1,5 @@
 ---
+blocked: 'audit verification failed after 2 attempts: malformed audit submission: - VLT-010: "Linked triage preserves its open episode, including when a task later finishes."'
 module: vault
 phase: audit
 run: 20261205T040619-a862003c6b3ff6f79580b7cb
