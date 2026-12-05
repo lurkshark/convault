@@ -669,7 +669,13 @@ record = ctx.fixture_add_observation(args["body"])
 
 #[cfg(unix)]
 mod interruption {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{
+        future::poll_fn,
+        os::unix::fs::{PermissionsExt, symlink},
+        sync::atomic::{AtomicBool, Ordering},
+        task::Poll,
+        thread,
+    };
 
     use context_vault::FixtureInterruption;
     use tokio::{sync::Notify, time};
@@ -684,6 +690,98 @@ mod interruption {
     #[tokio::test]
     async fn test_cv_005_invocation_deadline_discards_a_stalled_worker() {
         assert_interruption(FixtureInterruption::Deadline).await;
+    }
+
+    #[tokio::test]
+    async fn test_cv_005_zero_deadline_interrupts_before_the_first_turn() {
+        let outcome = run_fixture_interruptible(
+            &matching_worker(),
+            "42",
+            &BTreeMap::new(),
+            false,
+            FixtureLimits::default(),
+            Duration::ZERO,
+            pending(),
+        )
+        .await;
+        assert_confirmed_interruption(outcome, FixtureInterruption::Deadline);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_cv_005_caller_interrupt_remains_effective_after_the_final_reply() {
+        assert_interruption_after_final_reply(FixtureInterruption::Requested).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_cv_005_deadline_remains_effective_after_the_final_reply() {
+        assert_interruption_after_final_reply(FixtureInterruption::Deadline).await;
+    }
+
+    async fn assert_interruption_after_final_reply(reason: FixtureInterruption) {
+        let directory = WorkerDirectory::new();
+        let worker = worker_with_stdout_tap(&directory, r#"python3 "$0.py" "$0""#);
+        fs::write(
+            worker.with_extension("py"),
+            include_str!("support/gate_first_worker_reply.py"),
+        )
+        .unwrap();
+
+        // A small wire reply leaves the host to expand a shared value into JSON.
+        let source = "row = ['cv005_final_' + 'value'] * 150\n[row] * 150";
+        let invocation_timeout = Duration::from_secs(2);
+        let arm_interrupt = AtomicBool::new(false);
+        let mut requested = false;
+        let interrupt = poll_fn(|cx| {
+            if requested {
+                return Poll::Ready(());
+            }
+            if arm_interrupt.load(Ordering::Relaxed) {
+                // Make the request ready for the next poll, as it could become
+                // ready while the host is handling the already delivered reply.
+                requested = true;
+                cx.waker().wake_by_ref();
+            }
+            Poll::Pending
+        });
+        let args = BTreeMap::new();
+        let run = run_fixture_interruptible(
+            &worker,
+            source,
+            &args,
+            false,
+            FixtureLimits::default(),
+            invocation_timeout,
+            interrupt,
+        );
+        tokio::pin!(run);
+        let outcome = time::timeout(Duration::from_secs(10), async {
+            let output = worker.with_extension("output");
+            tokio::select! {
+                () = wait_for_worker_file(&output) => {}
+                _ = &mut run => panic!("invocation ended before the worker returned a value"),
+            }
+            let reply = fs::read(output).unwrap();
+            let marker = b"cv005_final_value";
+            assert!(reply.windows(marker.len()).any(|bytes| bytes == marker));
+
+            // Keep the invocation parked until the entire reply is readable.
+            fs::write(worker.with_extension("release"), "").unwrap();
+            wait_for_worker_file(&worker.with_extension("forwarded")).await;
+            time::sleep(Duration::from_millis(1)).await;
+            if reason == FixtureInterruption::Requested {
+                arm_interrupt.store(true, Ordering::Relaxed);
+            } else {
+                // Model a stalled executor after the reply arrived. The clock
+                // advances while the current-thread runtime cannot service timers.
+                thread::sleep(invocation_timeout);
+            }
+            run.await
+        })
+        .await
+        .expect("interruption and worker cleanup must return within the test bound");
+
+        assert_confirmed_interruption(outcome, reason);
+        assert_worker_exited(&worker);
     }
 
     async fn assert_interruption(reason: FixtureInterruption) {
@@ -731,21 +829,17 @@ while True:
             time::timeout(Duration::from_secs(8), async { tokio::join!(run, observe) })
                 .await
                 .expect("interruption and worker cleanup must return within the test bound");
-        let error = outcome.expect_err("interrupt the active invocation");
-        assert_eq!(
-            error.kind(),
-            FixtureErrorKind::Interrupted {
-                reason,
-                worker_exit_confirmed: true,
-            },
-            "{error:?}"
-        );
+        assert_confirmed_interruption(outcome, reason);
         assert!(!signal_worker("-0", &pid), "worker {pid} must have exited");
 
         assert_fresh_checked_session(&worker).await;
     }
 
     fn observed_worker(directory: &WorkerDirectory) -> PathBuf {
+        worker_with_stdout_tap(directory, r#"/usr/bin/tee "$0.output""#)
+    }
+
+    fn worker_with_stdout_tap(directory: &WorkerDirectory, tap: &str) -> PathBuf {
         let worker = directory.0.join("observed-monty");
         symlink(matching_worker(), worker.with_extension("real")).unwrap();
         assert!(
@@ -757,17 +851,50 @@ while True:
         );
         // Keep Monty as the direct child. The tap copies its stdout while leaving
         // version validation and the Monty protocol unchanged.
-        let wrapper = r#"#!/bin/sh
+        let wrapper = format!(
+            r#"#!/bin/sh
 if [ "$1" = --version ]; then
     exec "$0.real" "$@"
 fi
 printf '%s\n' "$$" > "$0.pid"
-/usr/bin/tee "$0.output" < "$0.pipe" &
+{tap} < "$0.pipe" &
 exec "$0.real" "$@" > "$0.pipe"
-"#;
+"#
+        );
         fs::write(&worker, wrapper).unwrap();
         fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
         worker
+    }
+
+    fn assert_confirmed_interruption(
+        outcome: Result<Value, FixtureError>,
+        reason: FixtureInterruption,
+    ) {
+        let Err(error) = outcome else {
+            panic!("invocation returned a value after {reason:?}");
+        };
+        assert_eq!(
+            error.kind(),
+            FixtureErrorKind::Interrupted {
+                reason,
+                worker_exit_confirmed: true,
+            },
+            "{error:?}"
+        );
+    }
+
+    fn assert_worker_exited(worker: &Path) {
+        let pid = fs::read_to_string(worker.with_extension("pid")).expect("read worker PID");
+        assert!(
+            !signal_worker("-0", pid.trim()),
+            "worker {pid} must have exited"
+        );
+    }
+
+    async fn wait_for_worker_file(path: &Path) {
+        while !path.try_exists().expect("check for worker tap signal") {
+            time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     async fn wait_for_guest_print(worker: &Path) -> String {
