@@ -7,7 +7,9 @@ use serde_json::{Map, Value};
 use super::{feed, records};
 use crate::internal::{requests::Write, storage_error};
 use crate::planner::{self, cursor_prefix, mutate_with_clock};
-use crate::{BatchResult, Mode, VaultError, VaultSession, goal_state, observation, work_service};
+use crate::{
+    BatchResult, Mode, VaultError, VaultSession, evidence, goal_state, observation, work_service,
+};
 
 const MAX_COMMANDS: usize = 100;
 const MAX_ENVELOPE_BYTES: usize = 2 * 1024 * 1024;
@@ -40,6 +42,7 @@ enum Operation {
     EnsureGoal,
     EnsureTask,
     RecordTriage,
+    RecordCheck,
     UpdateItem,
     LinkItems,
     SetTaskState,
@@ -113,6 +116,7 @@ impl Operation {
             Self::EnsureGoal => apply(write, args, planner::apply_ensure_goal),
             Self::EnsureTask => apply(write, args, planner::apply_ensure_task),
             Self::RecordTriage => apply(write, args, planner::apply_record_triage),
+            Self::RecordCheck => apply(write, args, evidence::apply_record_check),
             Self::UpdateItem => apply(write, args, planner::apply_update_item),
             Self::LinkItems => apply(write, args, records::apply_link_items),
             Self::SetTaskState => apply(write, args, work_service::apply_set_task_state),

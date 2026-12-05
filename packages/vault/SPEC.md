@@ -84,6 +84,15 @@ The host MUST be able to observe each successful mutation's operation, request I
 ### VLT-022
 An invocation deadline MUST limit read and write lock waits, including contention for the same handle, to the smaller of the handle's configured wait and the remaining invocation time. An expired invocation cannot start or commit a new mutation. Stop long-running SQLite statements at the deadline. Distinguish a busy lock from an exhausted invocation deadline. Preserve earlier committed receipts, leave failed writes uncommitted, and preserve the original wait budget for ordinary callers.
 
+### VLT-023
+A vault-local full-text query MUST return bounded summary pages matching current record text, with optional kind and goal filters and a query-bound continuation. Include records in existing vaults and reflect later edits. Search and listing leave materialization counters unchanged.
+
+### VLT-024
+The host MUST be able to register and inspect content returned to a caller, including actor, invocation, item, semantic revision, operation, time, bytes and line range when applicable. Count a given item and revision at most once per invocation across operations. Telemetry preserves record history, authored freshness and the semantic feed.
+
+### VLT-025
+An authorized work or policy caller MUST be able to record and recover an attributed check against an exact content revision with outcome, method, scope, supporting Observation IDs and note. Reject unknown revisions, invalid outcomes, missing evidence and read-mode writes. Preserve historical reports across edits. A batch check uses the outer receipt and rolls back with the batch.
+
 ## Decisions
 
 - bind-local-vault: Vault IDs and change-log epochs are distinct Rust types with opaque string views
@@ -135,3 +144,13 @@ revision while preserving its authored content freshness.
 - bind-invocation-writes: `VaultSession::with_invocation` binds a monotonic `Instant` and a synchronous host observer. The observer receives a `CommitReceipt` with `operation`, `request_id`, and `replayed`.
 
 - bind-invocation-writes: The Rust diagnostic for exhausted invocation time is `VaultError::DeadlineExceeded`.
+
+- discover-vault-evidence: `search_text` uses the existing summary page and the list limit of 1 to 200 with a default of 50. It matches authored text such as task actions, and continuations are scoped to the vault, query, kind and goal filters.
+
+- discover-vault-evidence: The host supplies the invocation ID when registering returned content. Inspection returns each delivery and a distinct count of item and semantic revision pairs scoped to the session actor and invocation.
+
+- discover-vault-evidence: `list_check_reports` selects one exact authored content revision. New reports can target existing historical content, and `MissingRevision` uses the supplied content revision for check operations.
+
+- discover-vault-evidence: Search treats the query as a literal token phrase and orders matching summaries by item ID.
+
+- discover-vault-evidence: Check reports require nonblank method, scope and note fields. They use their own history and receipt without creating a record revision or semantic feed entry.
