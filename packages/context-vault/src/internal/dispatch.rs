@@ -1,17 +1,235 @@
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
-use crate::{ExecutionFailure, ExecutionFailureStatus, VaultGrant, store::Store};
+use crate::{
+    ExecutionFailure, ExecutionFailureStatus, ExecutionFault, MutationReceipt, VaultError,
+    VaultErrorKind, VaultGrant,
+    store::{DomainError, Kind, Mutation, MutationResult, Store},
+};
+
+#[path = "execute/arguments.rs"]
+pub(super) mod arguments;
 
 pub(super) fn run(
-    _store: &mut Store,
-    _operation: &str,
-    _arguments: &Value,
-    _actor: &str,
-    _grants: &[VaultGrant],
+    store: &mut Store,
+    operation: &str,
+    arguments: &Value,
+    actor: &str,
+    grants: &[VaultGrant],
 ) -> Result<Value, ExecutionFailure> {
-    Err(ExecutionFailure {
-        status: ExecutionFailureStatus::Failed,
-        code: "UNIMPLEMENTED".into(),
-        message: "direct vault dispatch is not implemented".into(),
-    })
+    validate_actor(actor)?;
+    let Some(operation) = Operation::from_name(operation) else {
+        return Ok(DomainError::validation("unknown vault operation").envelope());
+    };
+    let Some(arguments) = arguments.as_object() else {
+        return Ok(DomainError::validation("expected an object of named arguments").envelope());
+    };
+    if !arguments::bounded_plain(arguments) {
+        return Ok(DomainError::validation("expected bounded plain arguments").envelope());
+    }
+    call(store, operation, arguments.clone(), actor, grants, None).map(|(value, _)| value)
+}
+
+pub(super) fn validate_actor(actor: &str) -> Result<(), ExecutionFailure> {
+    if actor.trim().is_empty() {
+        return Err(failure(
+            ExecutionFailureStatus::Failed,
+            "VALIDATION_ERROR",
+            "actor must not be blank".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn call(
+    store: &mut Store,
+    operation: Operation,
+    arguments: Map<String, Value>,
+    actor: &str,
+    grants: &[VaultGrant],
+    fault: Option<ExecutionFault<'_>>,
+) -> Result<(Value, Option<MutationReceipt>), ExecutionFailure> {
+    let grant = operation.grant(&arguments);
+    if !grants.contains(&grant) {
+        return Ok((denied().envelope(), None));
+    }
+    let call = match arguments::parse(operation, arguments) {
+        Ok(call) => call,
+        Err(error) => return Ok((error.envelope(), None)),
+    };
+
+    let read = match call {
+        Call::Mutate {
+            request_id,
+            mutation,
+        } => {
+            return match store.mutate(actor, &request_id, mutation, grant, fault) {
+                Ok(MutationResult::Success(stored)) => {
+                    Ok((stored.envelope(), Some(stored.receipt)))
+                }
+                Ok(MutationResult::Rejected(error)) => Ok((error.envelope(), None)),
+                Ok(MutationResult::NotCommitted(message)) => Err(failure(
+                    ExecutionFailureStatus::NotCommitted,
+                    "NOT_COMMITTED",
+                    message,
+                )),
+                Ok(MutationResult::Unknown(message)) => {
+                    Err(failure(ExecutionFailureStatus::Unknown, "UNKNOWN", message))
+                }
+                Err(error) => store_error(error),
+            };
+        }
+        Call::GetItem { id, revision } => store.get_item(&id, revision),
+        Call::ListItems {
+            filters,
+            limit,
+            cursor,
+        } => {
+            return queried(store.list_items(&filters, limit, cursor.as_deref()));
+        }
+        Call::ListLinks {
+            id,
+            direction,
+            limit,
+            cursor,
+        } => {
+            return queried(store.list_links(&id, &direction, limit, cursor.as_deref()));
+        }
+        Call::ReadGuidance { revision } => store.read_guidance(revision),
+        Call::GetReceipt { request_id } => match store.get_receipt(actor, &request_id) {
+            Ok(Some(stored)) if !grants.contains(&stored.grant) => {
+                return Ok((denied().envelope(), None));
+            }
+            Ok(stored) => Ok(stored.map(|stored| stored.as_value())),
+            Err(error) => Err(error),
+        },
+        Call::Changes {
+            subscription,
+            limit,
+        } => store.first_changes(&subscription, limit).map(Some),
+    };
+    queried(read.map(|value| value.ok_or_else(DomainError::not_found)))
+}
+
+fn queried(
+    result: Result<Result<Value, DomainError>, VaultError>,
+) -> Result<(Value, Option<MutationReceipt>), ExecutionFailure> {
+    match result {
+        Ok(Ok(value)) => Ok((json!({"ok": true, "value": value, "receipt": null}), None)),
+        Ok(Err(error)) => Ok((error.envelope(), None)),
+        Err(error) => store_error(error),
+    }
+}
+
+fn denied() -> DomainError {
+    DomainError::new(
+        "CAPABILITY_DENIED",
+        "operation requires a grant from the host",
+    )
+}
+
+fn store_error(error: VaultError) -> Result<(Value, Option<MutationReceipt>), ExecutionFailure> {
+    if error.kind() == VaultErrorKind::Busy {
+        Ok((
+            DomainError::new("BUSY", "vault lock exceeded its wait budget").envelope(),
+            None,
+        ))
+    } else {
+        Err(failure(
+            ExecutionFailureStatus::Failed,
+            "STORE_ERROR",
+            error.to_string(),
+        ))
+    }
+}
+
+fn failure(status: ExecutionFailureStatus, code: &str, message: String) -> ExecutionFailure {
+    ExecutionFailure {
+        status,
+        code: code.into(),
+        message: message[..message.floor_char_boundary(4096)].into(),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    CreateItem,
+    SetState,
+    ReviseItem,
+    GetItem,
+    ListItems,
+    ListLinks,
+    ReadGuidance,
+    ReviseGuidance,
+    GetReceipt,
+    Changes,
+}
+
+impl Operation {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "create_item" => Self::CreateItem,
+            "set_state" => Self::SetState,
+            "revise_item" => Self::ReviseItem,
+            "get_item" => Self::GetItem,
+            "list_items" => Self::ListItems,
+            "list_links" => Self::ListLinks,
+            "read_guidance" => Self::ReadGuidance,
+            "revise_guidance" => Self::ReviseGuidance,
+            "get_receipt" => Self::GetReceipt,
+            "changes" => Self::Changes,
+            _ => return None,
+        })
+    }
+
+    fn grant(self, arguments: &Map<String, Value>) -> VaultGrant {
+        let kind = match self {
+            Self::CreateItem => arguments
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(Kind::from_name),
+            // Item IDs have host-assigned prefixes bound to their kind.
+            Self::SetState | Self::ReviseItem => arguments
+                .get("item_id")
+                .and_then(Value::as_str)
+                .and_then(Kind::from_id),
+            Self::ReviseGuidance => return VaultGrant::Policy,
+            _ => return VaultGrant::Read,
+        };
+        match kind {
+            Some(Kind::Source | Kind::Concern) => VaultGrant::Policy,
+            _ => VaultGrant::Work,
+        }
+    }
+}
+
+enum Call {
+    Mutate {
+        request_id: String,
+        mutation: Mutation,
+    },
+    GetItem {
+        id: String,
+        revision: Option<i64>,
+    },
+    ListItems {
+        filters: Map<String, Value>,
+        limit: usize,
+        cursor: Option<String>,
+    },
+    ListLinks {
+        id: String,
+        direction: String,
+        limit: usize,
+        cursor: Option<String>,
+    },
+    ReadGuidance {
+        revision: Option<i64>,
+    },
+    GetReceipt {
+        request_id: String,
+    },
+    Changes {
+        subscription: String,
+        limit: i64,
+    },
 }

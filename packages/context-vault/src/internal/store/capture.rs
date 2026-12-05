@@ -1,9 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
-use super::{Store, read_identity};
-use crate::{ExecutionFault, MutationReceipt, VaultError};
+use super::{Store, read_identity, records::Kind};
+use crate::{ExecutionFault, MutationReceipt, VaultError, VaultGrant};
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
     tx.execute_batch(
@@ -58,6 +57,18 @@ impl DomainError {
         Self::new("VALIDATION_ERROR", message)
     }
 
+    pub(crate) fn not_found() -> Self {
+        Self::new("NOT_FOUND", "requested record was not found")
+    }
+
+    pub(super) fn revision_conflict(details: Value) -> Self {
+        Self {
+            code: "REVISION_CONFLICT",
+            message: "the current revision differs from the expected revision",
+            details,
+        }
+    }
+
     pub(crate) fn envelope(self) -> Value {
         json!({
             "ok": false, "receipt": null,
@@ -70,123 +81,92 @@ impl DomainError {
 }
 
 pub(crate) enum Mutation {
-    CreateObservation(Value),
-    ArchiveObservation { id: String, expected_revision: i64 },
+    CreateItem {
+        kind: Kind,
+        intent: Value,
+    },
+    ReviseItem {
+        id: String,
+        expected_revision: i64,
+        changes: serde_json::Map<String, Value>,
+    },
+    SetState {
+        id: String,
+        expected_revision: i64,
+        state: String,
+        note: Value,
+        replacement_ref: Value,
+    },
+    ReviseGuidance {
+        expected_revision: i64,
+        body: String,
+    },
 }
 
 impl Mutation {
-    pub(crate) fn operation(&self) -> &'static str {
+    fn operation(&self) -> &'static str {
         match self {
-            Self::CreateObservation(_) => "create_item",
-            Self::ArchiveObservation { .. } => "set_state",
+            Self::CreateItem { .. } => "create_item",
+            Self::ReviseItem { .. } => "revise_item",
+            Self::SetState { .. } => "set_state",
+            Self::ReviseGuidance { .. } => "revise_guidance",
         }
     }
 
     fn canonical_arguments(&self) -> String {
         match self {
-            Self::CreateObservation(intent) => intent.to_string(),
-            Self::ArchiveObservation {
+            Self::CreateItem { intent, .. } => intent.to_string(),
+            Self::ReviseItem {
                 id,
                 expected_revision,
+                changes,
+            } => json!({"item_id": id, "expected_revision": expected_revision, "changes": changes})
+                .to_string(),
+            Self::SetState {
+                id,
+                expected_revision,
+                state,
+                note,
+                replacement_ref,
             } => {
-                json!({"item_id": id, "state": "archived", "expected_revision": expected_revision})
-                    .to_string()
+                let mut arguments =
+                    json!({"item_id": id, "expected_revision": expected_revision, "state": state});
+                if note != "" {
+                    arguments["note"] = note.clone();
+                }
+                if !replacement_ref.is_null() {
+                    arguments["replacement_ref"] = replacement_ref.clone();
+                }
+                arguments.to_string()
             }
+            Self::ReviseGuidance {
+                expected_revision,
+                body,
+            } => json!({"expected_revision": expected_revision, "body": body}).to_string(),
         }
     }
 
-    fn stage(
-        self,
-        tx: &Transaction<'_>,
-        actor: &str,
-    ) -> Result<Result<(Value, i64), DomainError>, VaultError> {
-        let (change, mut item) = match self {
-            Self::CreateObservation(intent) => {
-                // Source creation and acquisition associations are outside this slice.
-                if intent["fields"].get("source_ref").is_some() {
-                    return Ok(Err(DomainError::new(
-                        "NOT_FOUND",
-                        "source revision was not found",
-                    )));
-                }
-                let (vault_id, _) = read_identity(tx)?;
-                let id: String =
-                    tx.query_row("SELECT 'obs_' || lower(hex(randomblob(16)))", [], |row| {
-                        row.get(0)
-                    })?;
-                let now = timestamp(tx)?;
-                let mut item = intent;
-                let body = item["body"].as_str().expect("validated observation body");
-                item["fields"]["body_sha256"] = json!(format!("{:x}", Sha256::digest(body)));
-                item["schema_version"] = json!("0.4");
-                item["vault_id"] = json!(vault_id);
-                item["id"] = json!(id);
-                item["revision"] = json!(1);
-                item["created_by"] = json!(actor);
-                item["updated_by"] = json!(actor);
-                item["created_at"] = json!(now);
-                item["updated_at"] = json!(now);
-                ("create", item)
-            }
-            Self::ArchiveObservation {
-                id,
-                expected_revision,
-            } => {
-                let Some(mut item) = read_item(tx, &id, None)? else {
-                    return Ok(Err(DomainError::new("NOT_FOUND", "item was not found")));
-                };
-                if item["revision"] != expected_revision {
-                    return Ok(Err(DomainError {
-                        code: "REVISION_CONFLICT",
-                        message: "the current revision differs from the expected revision",
-                        details: json!({"current_ref": item_ref(&item)}),
-                    }));
-                }
-                if item["state"] != "active" {
-                    return Ok(Err(DomainError::validation(
-                        "only an active Observation can be archived",
-                    )));
-                }
-                let revision = expected_revision.checked_add(1).ok_or_else(|| {
-                    super::vault_error(crate::VaultErrorKind::Other, "item revision overflow")
-                })?;
-                item["revision"] = json!(revision);
-                item["state"] = json!("archived");
-                item["updated_at"] = json!(timestamp(tx)?);
-                item["updated_by"] = json!(actor);
-                ("state_change", item)
-            }
+    fn matches_legacy_arguments(&self, arguments: &str) -> bool {
+        let Self::CreateItem {
+            kind: Kind::Observation,
+            intent,
+        } = self
+        else {
+            return false;
         };
-
-        let id = item["id"].as_str().expect("stored item id");
-        let revision = item["revision"].as_i64().expect("stored item revision");
-        tx.execute(
-            "INSERT INTO item_history VALUES (?1, ?2, ?3)",
-            params![id, revision, item.to_string()],
-        )?;
-        tx.execute(
-            "INSERT INTO current_items VALUES (?1, ?2)
-             ON CONFLICT(id) DO UPDATE SET revision = excluded.revision",
-            params![id, revision],
-        )?;
-        let seq = tx.query_row(
-            "INSERT INTO item_events (kind, id, revision, change)
-             VALUES ('observation', ?1, ?2, ?3) RETURNING seq",
-            params![id, revision, change],
-            |row| row.get(0),
-        )?;
-        let mut value = json!({"ref": item_ref(&item), "item": item.take()});
-        if change == "create" {
-            value["created"] = json!(true);
-            value["matched_by"] = json!("new");
+        // V3 sorted strings by their raw bytes. V4 sorts by their canonical JSON encoding.
+        let mut legacy = intent.clone();
+        if let Some(tags) = legacy["tags"].as_array_mut() {
+            tags.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()));
         }
-        Ok(Ok((value, seq)))
+        serde_json::from_str::<Value>(arguments).is_ok_and(|stored| stored == legacy)
     }
 }
 
 pub(crate) struct StoredReceipt {
     pub value: Value,
     pub receipt: MutationReceipt,
+    pub grant: VaultGrant,
 }
 
 impl StoredReceipt {
@@ -229,7 +209,7 @@ impl Store {
         actor: &str,
         request_id: &str,
     ) -> Result<Option<StoredReceipt>, VaultError> {
-        Ok(find_receipt(&self.0, actor, request_id)?.map(|(stored, _)| stored))
+        Ok(find_receipt(&self.0, actor, request_id)?.map(|(stored, _, _)| stored))
     }
 
     pub(crate) fn first_changes(
@@ -239,17 +219,28 @@ impl Store {
     ) -> Result<Value, VaultError> {
         let tx = self.0.unchecked_transaction()?;
         let (vault_id, epoch) = read_identity(&tx)?;
-        let high_water: i64 =
-            tx.query_row("SELECT coalesce(max(seq), 0) FROM item_events", [], |row| {
-                row.get(0)
-            })?;
-        let items = tx.prepare(
-            "SELECT seq, kind, id, revision, change FROM item_events ORDER BY seq LIMIT ?1"
-        )?.query_map([limit], |row| Ok(json!({
-            "seq": row.get::<_, i64>(0)?, "subject_type": "item", "kind": row.get::<_, String>(1)?,
-            "id": row.get::<_, String>(2)?, "revision": row.get::<_, i64>(3)?,
-            "change": row.get::<_, String>(4)?
-        })))?.collect::<Result<Vec<_>, _>>()?;
+        let high_water: i64 = tx.query_row(
+            "SELECT coalesce(max(seq), 0) FROM vault_events",
+            [],
+            |row| row.get(0),
+        )?;
+        let items = tx
+            .prepare(
+                "SELECT seq, subject_type, kind, id, coalesce(revision, guidance_revision), change
+             FROM vault_events ORDER BY seq LIMIT ?1",
+            )?
+            .query_map([limit], |row| {
+                let mut event = json!({
+                    "seq": row.get::<_, i64>(0)?, "subject_type": row.get::<_, String>(1)?,
+                    "revision": row.get::<_, i64>(4)?, "change": row.get::<_, String>(5)?
+                });
+                if let Some(kind) = row.get::<_, Option<String>>(2)? {
+                    event["kind"] = json!(kind);
+                    event["id"] = json!(row.get::<_, String>(3)?);
+                }
+                Ok(event)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
         tx.commit()?;
 
         let scanned_through = items
@@ -287,6 +278,7 @@ impl Store {
         actor: &str,
         request_id: &str,
         mutation: Mutation,
+        grant: VaultGrant,
         fault: Option<ExecutionFault<'_>>,
     ) -> Result<MutationResult, VaultError> {
         let operation = mutation.operation();
@@ -294,8 +286,11 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some((mut stored, original_args)) = find_receipt(&tx, actor, request_id)? {
-            let result = if stored.receipt.operation == operation && original_args == arguments {
+        if let Some((mut stored, original_args, legacy)) = find_receipt(&tx, actor, request_id)? {
+            let result = if stored.receipt.operation == operation
+                && (original_args == arguments
+                    || (legacy && mutation.matches_legacy_arguments(&original_args)))
+            {
                 stored.receipt.replayed = true;
                 MutationResult::Success(stored)
             } else {
@@ -312,14 +307,16 @@ impl Store {
             Err(error) => return Ok(MutationResult::Rejected(error)),
         };
         tx.execute(
-            "INSERT INTO mutation_receipts VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO mutation_receipts (actor, request_id, operation, arguments, value, commit_seq, grant)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 actor,
                 request_id,
                 operation,
                 arguments,
                 value.to_string(),
-                seq
+                seq,
+                if grant == VaultGrant::Policy { "policy" } else { "work" },
             ],
         )?;
 
@@ -347,18 +344,19 @@ impl Store {
         }
         Ok(MutationResult::Success(StoredReceipt {
             value,
+            grant,
             receipt: MutationReceipt {
                 request_id: request_id.into(),
                 operation: operation.into(),
                 replayed: false,
-                changed: true,
-                commit_seq: Some(seq as u64),
+                changed: seq.is_some(),
+                commit_seq: seq.map(|seq| seq as u64),
             },
         }))
     }
 }
 
-fn timestamp(db: &Connection) -> Result<String, VaultError> {
+pub(super) fn timestamp(db: &Connection) -> Result<String, VaultError> {
     Ok(
         db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |row| {
             row.get(0)
@@ -366,11 +364,11 @@ fn timestamp(db: &Connection) -> Result<String, VaultError> {
     )
 }
 
-fn item_ref(item: &Value) -> Value {
+pub(super) fn item_ref(item: &Value) -> Value {
     json!({"vault_id": item["vault_id"], "id": item["id"], "revision": item["revision"]})
 }
 
-fn read_item(
+pub(super) fn read_item(
     db: &Connection,
     id: &str,
     revision: Option<i64>,
@@ -389,30 +387,37 @@ fn find_receipt(
     db: &Connection,
     actor: &str,
     request_id: &str,
-) -> Result<Option<(StoredReceipt, String)>, VaultError> {
+) -> Result<Option<(StoredReceipt, String, bool)>, VaultError> {
     Ok(db
         .query_row(
-            "SELECT operation, arguments, value, commit_seq FROM mutation_receipts
+            "SELECT operation, arguments, value, commit_seq, grant, legacy FROM mutation_receipts
          WHERE actor = ?1 AND request_id = ?2",
             params![actor, request_id],
             |row| {
+                let seq = row.get::<_, Option<i64>>(3)?.map(|seq| seq as u64);
+                let grant = match row.get_ref(4)?.as_str()? {
+                    "work" => VaultGrant::Work,
+                    "policy" => VaultGrant::Policy,
+                    _ => return Err(rusqlite::Error::InvalidQuery),
+                };
                 let stored = StoredReceipt {
+                    grant,
                     value: json_column(row, 2)?,
                     receipt: MutationReceipt {
                         request_id: request_id.into(),
                         operation: row.get(0)?,
-                        changed: true,
+                        changed: seq.is_some(),
                         replayed: false,
-                        commit_seq: Some(row.get::<_, i64>(3)? as u64),
+                        commit_seq: seq,
                     },
                 };
-                Ok((stored, row.get(1)?))
+                Ok((stored, row.get(1)?, row.get(5)?))
             },
         )
         .optional()?)
 }
 
-fn json_column(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Value> {
+pub(super) fn json_column(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Value> {
     let text = row.get_ref(column)?.as_str()?;
     serde_json::from_str(text).map_err(|err| {
         rusqlite::Error::FromSqlConversionFailure(

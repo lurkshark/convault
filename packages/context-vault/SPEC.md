@@ -38,6 +38,12 @@ A checked guest MUST be able to create an Observation and recover its exact ref,
 ### CV-009
 A rollback before commit MUST leave none of the mutation durable. Lost reply after dispatch MUST report unknown with the unresolved request ID and allow recovery by the same actor, operation, key and arguments. A later guest exception MUST preserve earlier confirmed receipts and committed items. Domain error envelopes, known noncommit, known commits and execution failures are distinguishable.
 
+### CV-010
+All six kinds MUST round-trip with host-owned metadata, valid kind-specific fields and state, exact refs, and one canonical Markdown body. Reject invalid keys, invalid initial states, edits to immutable capture or work identity and unresolved, foreign or wrong-kind relationships. Historical get_item and read_guidance MUST reconstruct the exact requested versions after edits in other processes. Typed discovery and link reads MUST expose validated relationships, including their exact revisions where specified. Each vault has one versioned guidance document.
+
+### CV-011
+Host-bound read, work and policy MUST be independent on the direct service and CLI callbacks. Creating, revising or changing the state of Source and Concern and revising guidance require policy. Other mutations require work and inspection requires read. Concurrent writers with one expected revision permit only one distinct edit. A stale no-op fails, while a valid no-op creates only a successful changed=false receipt without changing the revision, timestamp or event stream.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -75,3 +81,11 @@ A rollback before commit MUST leave none of the mutation durable. Lost reply aft
 - replay-durable-capture: The initial checked dispatch includes the Observation `set_state` transition from `active` to `archived` with work and an expected revision. For event inspection it includes the read-granted first page of `changes` with empty filters, `after_seq=0`, and a bounded `limit`.
 
 - replay-durable-capture: Observation events in `changes` appear in `value.items` with `seq`, `subject_type` (`item`), `kind`, `id`, `revision`, and `change` (`create` or `state_change`). For these single-event mutations, `seq` equals the receipt's `commit_seq`.
+
+- version-vault-records: `VaultStore::dispatch` accepts an operation name as spelled in `ctx` and a JSON object of named arguments, with actor and grants supplied separately by the host. It returns the same domain envelope as `ctx` and uses `ExecutionFailure` for host or commit failures.
+
+- version-vault-records: `list_items` returns current records in `items`. `list_links` accepts `inbound`, `outbound`, or `both` and returns edges in `items` with the canonical field name as `relation`, an exact `source_ref`, and a `target_ref`, plus `target_id` for current-identity edges.
+
+- version-vault-records: Missing local relationship targets return `NOT_FOUND`. Malformed, foreign, or wrong-kind references, cross-Goal dependencies, and dependency cycles return `VALIDATION_ERROR`.
+
+- version-vault-records: The numbered migration for versioned records is schema 4.

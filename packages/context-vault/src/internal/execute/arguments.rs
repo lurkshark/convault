@@ -1,7 +1,16 @@
-use super::{Call, CallArgs, CallBudget, DomainError, Map, Mutation, Operation, Value, json};
+use monty_types::CallArgs;
+use serde_json::{Map, Value, json};
 
-pub(super) async fn parse(operation: Operation, args: &CallArgs) -> Result<Call, DomainError> {
-    let (positional, keywords): (&[_], &[_]) = match operation {
+use crate::{
+    FixtureLimits,
+    limits::CallBudget,
+    store::{DomainError, Kind, Mutation},
+};
+
+use super::{Call, Operation};
+
+fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'static str]) {
+    match operation {
         Operation::CreateItem => (
             &[],
             &[
@@ -28,13 +37,28 @@ pub(super) async fn parse(operation: Operation, args: &CallArgs) -> Result<Call,
                 "reconcile",
             ],
         ),
+        Operation::ReviseItem => (
+            &["item_id"],
+            &["expected_revision", "changes", "request_id"],
+        ),
         Operation::GetItem => (&["item_id"], &["revision"]),
+        Operation::ListItems => (&[], &["filters", "limit", "cursor"]),
+        Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
+        Operation::ReadGuidance => (&[], &["revision"]),
+        Operation::ReviseGuidance => (&[], &["expected_revision", "body", "request_id"]),
         Operation::GetReceipt => (&["request_id"], &[]),
         Operation::Changes => (
             &["subscription"],
             &["filters", "cursor", "after_seq", "limit"],
         ),
-    };
+    }
+}
+
+pub(crate) async fn decode(
+    operation: Operation,
+    args: &CallArgs,
+) -> Result<Map<String, Value>, DomainError> {
+    let (positional, keywords) = signature(operation);
     if args.args().len() > positional.len()
         || args.kwargs().len() > positional.len() + keywords.len()
     {
@@ -62,18 +86,124 @@ pub(super) async fn parse(operation: Operation, args: &CallArgs) -> Result<Call,
             .map_err(|_| invalid("expected bounded plain arguments"))?;
         values.insert(name.into(), value);
     }
+    Ok(values)
+}
 
+pub(super) fn bounded_plain(arguments: &Map<String, Value>) -> bool {
+    // Count named values as the guest decoder does, with depth zero per value.
+    let limits = FixtureLimits::default();
+    let mut remaining = limits.max_result_bytes;
+    for (key, value) in arguments {
+        let Some(rest) = remaining.checked_sub(json_string_size(key)) else {
+            return false;
+        };
+        remaining = rest;
+        if !charge_value(value, 0, limits.max_result_depth, &mut remaining) {
+            return false;
+        }
+    }
+    true
+}
+
+fn charge_value(value: &Value, depth: usize, max_depth: usize, remaining: &mut usize) -> bool {
+    if depth > max_depth {
+        return false;
+    }
+    let bytes = match value {
+        Value::Null => 4,
+        Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(number) if number.is_i64() => number.to_string().len(),
+        Value::Number(_) => return false,
+        Value::String(text) => json_string_size(text),
+        Value::Array(items) => 2 + items.len().saturating_sub(1),
+        Value::Object(fields) => 2 + fields.len().saturating_sub(1),
+    };
+    let Some(rest) = remaining.checked_sub(bytes) else {
+        return false;
+    };
+    *remaining = rest;
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .all(|item| charge_value(item, depth + 1, max_depth, remaining)),
+        Value::Object(fields) => fields.iter().all(|(key, item)| {
+            let Some(rest) = remaining.checked_sub(1 + json_string_size(key)) else {
+                return false;
+            };
+            *remaining = rest;
+            charge_value(item, depth + 1, max_depth, remaining)
+        }),
+        _ => true,
+    }
+}
+
+fn json_string_size(text: &str) -> usize {
+    text.len()
+        + 2
+        + text
+            .bytes()
+            .map(|byte| match byte {
+                b'"' | b'\\' | 8 | b'\t' | b'\n' | 12 | b'\r' => 1,
+                0..=31 => 5,
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+
+pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<Call, DomainError> {
+    let (positional, keywords) = signature(operation);
+    if values
+        .keys()
+        .any(|name| !(positional.contains(&name.as_str()) || keywords.contains(&name.as_str())))
+    {
+        return Err(invalid("unexpected argument"));
+    }
     let mut args = Arguments(values);
     match operation {
         Operation::CreateItem => create(args),
-        Operation::SetState => archive(args),
+        Operation::SetState => set_state(args),
+        Operation::ReviseItem => revise(args),
         Operation::GetItem => Ok(Call::GetItem {
-            id: args.required_string("item_id")?,
-            revision: args
-                .optional_integer("revision")?
-                .map(positive_revision)
-                .transpose()?,
+            id: args.item_id()?,
+            revision: args.revision()?,
         }),
+        Operation::ListItems => Ok(Call::ListItems {
+            filters: filters(args.take("filters"))?,
+            limit: args.page_limit()?,
+            cursor: args.cursor()?,
+        }),
+        Operation::ListLinks => {
+            let direction = args.0.remove("direction").unwrap_or_else(|| json!("both"));
+            let direction = direction
+                .as_str()
+                .filter(|value| matches!(*value, "inbound" | "outbound" | "both"))
+                .ok_or_else(|| invalid("direction must be inbound, outbound, or both"))?;
+            Ok(Call::ListLinks {
+                id: args.item_id()?,
+                direction: direction.into(),
+                limit: args.page_limit()?,
+                cursor: args.cursor()?,
+            })
+        }
+        Operation::ReadGuidance => Ok(Call::ReadGuidance {
+            revision: args.revision()?,
+        }),
+        Operation::ReviseGuidance => {
+            let Value::String(body) = args.take("body") else {
+                return Err(invalid("guidance body must be a string"));
+            };
+            if body.len() > 32 * 1024 {
+                return Err(invalid("guidance body exceeds 32 KiB"));
+            }
+            Ok(Call::Mutate {
+                request_id: args.required_string("request_id")?,
+                mutation: Mutation::ReviseGuidance {
+                    expected_revision: args.expected_revision()?,
+                    body,
+                },
+            })
+        }
         Operation::GetReceipt => Ok(Call::GetReceipt {
             request_id: args.required_string("request_id")?,
         }),
@@ -99,14 +229,23 @@ impl Arguments {
         }
     }
 
-    fn optional_integer(&mut self, key: &str) -> Result<Option<i64>, DomainError> {
-        match self.take(key) {
-            Value::Null => Ok(None),
-            value => value
-                .as_i64()
-                .map(Some)
-                .ok_or_else(|| invalid("expected an integer")),
+    fn item_id(&mut self) -> Result<String, DomainError> {
+        let id = self.required_string("item_id")?;
+        if !is_item_id(&id) {
+            return Err(invalid("invalid item ID"));
         }
+        Ok(id)
+    }
+
+    fn revision(&mut self) -> Result<Option<i64>, DomainError> {
+        match self.take("revision") {
+            Value::Null => Ok(None),
+            value => positive_revision(&value).map(Some),
+        }
+    }
+
+    fn expected_revision(&mut self) -> Result<i64, DomainError> {
+        positive_revision(&self.take("expected_revision"))
     }
 
     fn integer_or_default(&mut self, key: &str, default: i64) -> Result<i64, DomainError> {
@@ -115,80 +254,335 @@ impl Arguments {
             Some(value) => value.as_i64().ok_or_else(|| invalid("expected an integer")),
         }
     }
+
+    fn page_limit(&mut self) -> Result<usize, DomainError> {
+        let limit = self.integer_or_default("limit", 50)?;
+        if !(1..=200).contains(&limit) {
+            return Err(invalid("page limit must be from 1 to 200"));
+        }
+        Ok(limit as usize)
+    }
+
+    fn cursor(&mut self) -> Result<Option<String>, DomainError> {
+        match self.take("cursor") {
+            Value::Null => Ok(None),
+            Value::String(cursor) if !cursor.is_empty() => Ok(Some(cursor)),
+            _ => Err(invalid("invalid list cursor")),
+        }
+    }
 }
 
 fn create(mut args: Arguments) -> Result<Call, DomainError> {
     let request_id = args.required_string("request_id")?;
-    if args.take("kind") != "observation" {
-        return Err(invalid("create_item requires kind observation"));
+    let kind = Kind::from_name(&args.required_string("kind")?)
+        .ok_or_else(|| invalid("unknown item kind"))?;
+    let state = match args.take("state") {
+        Value::Null => kind.initial_state().into(),
+        Value::String(state) if kind.valid_initial_state(&state) => state,
+        _ => return Err(invalid("invalid initial state for item kind")),
+    };
+    let work_key = args.take("work_key");
+    if (kind.is_work() && !bounded_string(&work_key, 1, 512))
+        || (!kind.is_work() && !work_key.is_null())
+    {
+        return Err(invalid("invalid work key for item kind"));
     }
-    let state = args.take("state");
-    if !state.is_null() && state != "active" {
-        return Err(invalid("initial Observation state must be active"));
-    }
-    if !args.take("work_key").is_null() {
-        return Err(invalid("work_key is unavailable for Observations"));
-    }
-    let title = args.required_string("title")?;
-    let body = args.required_string("body")?;
-    if title.chars().count() > 512 || body.len() > 256 * 1024 {
-        return Err(invalid("Observation title or body exceeds its size limit"));
-    }
-    let tags = normalized_set(args.take("tags"), 32, |tag| {
-        !tag.is_empty() && tag.chars().count() <= 64
-    })?;
-    let related_to = normalized_set(args.take("related_to"), 200, is_item_id)?;
-    let fields = observation_fields(args.take("fields"))?;
     let mut intent = json!({
-        "kind": "observation", "state": "active", "title": title, "body": body,
-        "fields": fields, "tags": tags, "related_to": related_to
+        "kind": kind.name(), "state": state,
+        "title": authored_title(args.take("title"))?,
+        "body": authored_body(args.take("body"))?,
+        "fields": authored_fields(kind, args.take("fields"))?,
+        "tags": tags(args.take("tags"))?,
+        "related_to": related_to(args.take("related_to"))?,
     });
-    match args.take("summary") {
-        Value::Null => {}
-        Value::String(summary) if summary.chars().count() <= 2048 => {
-            intent["summary"] = json!(summary)
-        }
-        _ => {
-            return Err(invalid(
-                "summary must be null or a string of at most 2048 characters",
-            ));
-        }
+    let summary = summary(args.take("summary"))?;
+    if !summary.is_null() {
+        intent["summary"] = summary;
+    }
+    if kind.is_work() {
+        intent["work_key"] = work_key;
     }
     Ok(Call::Mutate {
         request_id,
-        mutation: Mutation::CreateObservation(intent),
+        mutation: Mutation::CreateItem { kind, intent },
     })
 }
 
-fn normalized_set(
-    value: Value,
-    max_items: usize,
-    valid: impl Fn(&str) -> bool,
-) -> Result<Vec<String>, DomainError> {
-    let items = match value {
-        Value::Null => return Ok(Vec::new()),
-        Value::Array(items) => items,
-        _ => return Err(invalid("expected a list of strings")),
+fn revise(mut args: Arguments) -> Result<Call, DomainError> {
+    let id = args.item_id()?;
+    let kind = Kind::from_id(&id).ok_or_else(|| invalid("unknown item ID prefix"))?;
+    let Value::Object(mut changes) = args.take("changes") else {
+        return Err(invalid("changes must be an object"));
     };
-    let mut strings = Vec::with_capacity(items.len().min(max_items));
-    for item in items {
-        match item {
-            Value::String(text) if valid(&text) => strings.push(text),
-            _ => return Err(invalid("invalid member of tags or related_to")),
-        }
+    for (key, value) in &mut changes {
+        *value = match key.as_str() {
+            "tags" if value.is_array() => tags(value.take())?,
+            "related_to" if value.is_array() => related_to(value.take())?,
+            "title" if kind != Kind::Observation => authored_title(value.take())?,
+            "body" if kind != Kind::Observation => authored_body(value.take())?,
+            "summary" if kind != Kind::Observation => summary(value.take())?,
+            "fields" if kind != Kind::Observation => authored_fields(kind, value.take())?,
+            _ => return Err(invalid("unexpected or immutable edit field")),
+        };
     }
-    strings.sort_unstable();
-    strings.dedup();
-    if strings.len() > max_items {
-        return Err(invalid("too many distinct members in tags or related_to"));
-    }
-    Ok(strings)
+    Ok(Call::Mutate {
+        request_id: args.required_string("request_id")?,
+        mutation: Mutation::ReviseItem {
+            id,
+            expected_revision: args.expected_revision()?,
+            changes,
+        },
+    })
 }
 
-fn observation_fields(value: Value) -> Result<Map<String, Value>, DomainError> {
-    let Value::Object(mut fields) = value else {
-        return Err(invalid("Observation fields must be an object"));
+fn set_state(mut args: Arguments) -> Result<Call, DomainError> {
+    let id = args.item_id()?;
+    let kind = Kind::from_id(&id).ok_or_else(|| invalid("unknown item ID prefix"))?;
+    let state = args.required_string("state")?;
+    if !kind.valid_state(&state) {
+        return Err(invalid("invalid state for item kind"));
+    }
+    let note = args.0.remove("note").unwrap_or_else(|| json!(""));
+    if !note.is_string()
+        || args.0.remove("revoke_claim").unwrap_or(json!(false)) != false
+        || args.0.remove("reconcile").unwrap_or(json!(false)) != false
+    {
+        return Err(invalid("invalid state change options"));
+    }
+    let replacement_ref = args.take("replacement_ref");
+    if !replacement_ref.is_null() {
+        if kind != Kind::Assessment || state != "superseded" {
+            return Err(invalid(
+                "replacement_ref is only available when superseding an Assessment",
+            ));
+        }
+        exact_ref(&replacement_ref, Some(Kind::Assessment))?;
+    }
+    Ok(Call::Mutate {
+        request_id: args.required_string("request_id")?,
+        mutation: Mutation::SetState {
+            id,
+            expected_revision: args.expected_revision()?,
+            state,
+            note,
+            replacement_ref,
+        },
+    })
+}
+
+fn authored_title(value: Value) -> Result<Value, DomainError> {
+    bounded_string(&value, 1, 512)
+        .then_some(value)
+        .ok_or_else(|| invalid("invalid title"))
+}
+
+fn authored_body(value: Value) -> Result<Value, DomainError> {
+    value
+        .as_str()
+        .is_some_and(|text| !text.is_empty() && text.len() <= 256 * 1024)
+        .then_some(value)
+        .ok_or_else(|| invalid("invalid item body"))
+}
+
+fn summary(value: Value) -> Result<Value, DomainError> {
+    (value.is_null() || bounded_string(&value, 0, 2048))
+        .then_some(value)
+        .ok_or_else(|| invalid("invalid summary"))
+}
+
+fn bounded_string(value: &Value, min: usize, max: usize) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| (min..=max).contains(&text.chars().count()))
+}
+
+fn tags(value: Value) -> Result<Value, DomainError> {
+    optional_set(value, 32, |tag| bounded_string(tag, 1, 64))
+}
+
+fn related_to(value: Value) -> Result<Value, DomainError> {
+    optional_set(value, 200, |id| id.as_str().is_some_and(is_item_id))
+}
+
+fn optional_set(
+    value: Value,
+    limit: usize,
+    valid: impl Fn(&Value) -> bool,
+) -> Result<Value, DomainError> {
+    if value.is_null() {
+        return Ok(json!([]));
+    }
+    canonical_set(value, limit, valid)
+}
+
+fn canonical_set(
+    value: Value,
+    limit: usize,
+    valid: impl Fn(&Value) -> bool,
+) -> Result<Value, DomainError> {
+    let Value::Array(mut items) = value else {
+        return Err(invalid("expected a list"));
     };
+    if !items.iter().all(valid) {
+        return Err(invalid("invalid set member"));
+    }
+    items.sort_by_cached_key(Value::to_string);
+    items.dedup();
+    if items.len() > limit {
+        return Err(invalid("too many distinct set members"));
+    }
+    Ok(Value::Array(items))
+}
+
+fn authored_fields(kind: Kind, value: Value) -> Result<Value, DomainError> {
+    let Value::Object(mut fields) = value else {
+        return Err(invalid("item fields must be an object"));
+    };
+    let (required, optional): (&[&str], &[&str]) = match kind {
+        Kind::Source => (&["scope", "capability_hints"], &[]),
+        Kind::Observation => {
+            observation_fields(&mut fields)?;
+            return Ok(Value::Object(fields));
+        }
+        Kind::Concern => (&["source_ids", "scope"], &[]),
+        Kind::Assessment => (&["basis"], &["as_of"]),
+        Kind::Goal => (&["concern_refs", "basis"], &[]),
+        Kind::Task => (
+            &[
+                "goal_id",
+                "dependencies",
+                "basis",
+                "required_capabilities",
+                "priority",
+            ],
+            &["not_before"],
+        ),
+    };
+    if required.iter().any(|key| !fields.contains_key(*key))
+        || fields
+            .keys()
+            .any(|key| !(required.contains(&key.as_str()) || optional.contains(&key.as_str())))
+    {
+        return Err(invalid("missing or unexpected authored field"));
+    }
+
+    for (key, value) in &mut fields {
+        let valid = match key.as_str() {
+            "scope" => value.is_object(),
+            "goal_id" => id_of_kind(value, Kind::Goal),
+            "priority" => value.as_i64().is_some_and(|n| (-1000..=1000).contains(&n)),
+            "not_before" if value.is_null() => true,
+            "as_of" | "not_before" => value.as_str().is_some_and(is_utc_timestamp),
+            "capability_hints" | "required_capabilities" => {
+                *value = canonical_set(value.take(), 64, |entry| bounded_string(entry, 1, 256))?;
+                true
+            }
+            "source_ids" | "dependencies" => {
+                let target = if key == "source_ids" {
+                    Kind::Source
+                } else {
+                    Kind::Task
+                };
+                *value = canonical_set(value.take(), 200, |entry| id_of_kind(entry, target))?;
+                true
+            }
+            "basis" | "concern_refs" => {
+                let target = (key == "concern_refs").then_some(Kind::Concern);
+                *value =
+                    canonical_set(value.take(), 200, |entry| exact_ref(entry, target).is_ok())?;
+                true
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(invalid("invalid authored field value"));
+        }
+    }
+    // Null and omission both mean there is no scheduling constraint.
+    if fields.get("not_before") == Some(&Value::Null) {
+        fields.remove("not_before");
+    }
+    Ok(Value::Object(fields))
+}
+
+fn id_of_kind(value: &Value, kind: Kind) -> bool {
+    value
+        .as_str()
+        .is_some_and(|id| is_item_id(id) && Kind::from_id(id) == Some(kind))
+}
+
+fn exact_ref(value: &Value, kind: Option<Kind>) -> Result<(), DomainError> {
+    if value.as_object().is_some_and(|reference| {
+        reference.len() == 3
+            && nonempty_string(&value["vault_id"])
+            && value["id"].as_str().is_some_and(|id| {
+                is_item_id(id) && kind.is_none_or(|kind| Kind::from_id(id) == Some(kind))
+            })
+            && positive_revision(&value["revision"]).is_ok()
+    }) {
+        Ok(())
+    } else {
+        Err(invalid("invalid exact item reference"))
+    }
+}
+
+fn positive_revision(value: &Value) -> Result<i64, DomainError> {
+    value
+        .as_i64()
+        .filter(|revision| *revision > 0)
+        .ok_or_else(|| invalid("revision must be a positive integer"))
+}
+
+fn filters(value: Value) -> Result<Map<String, Value>, DomainError> {
+    let mut filters = match value {
+        Value::Null => return Ok(Map::new()),
+        Value::Object(filters) => filters,
+        _ => return Err(invalid("filters must be an object")),
+    };
+    let kind = match filters.get("kind") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .and_then(Kind::from_name)
+                .ok_or_else(|| invalid("invalid kind filter"))?,
+        ),
+    };
+    for (key, value) in &mut filters {
+        let valid = match key.as_str() {
+            "kind" => true,
+            "state" => value.as_str().is_some_and(|state| {
+                kind.map_or_else(
+                    || Kind::ALL.iter().any(|kind| kind.valid_state(state)),
+                    |kind| kind.valid_state(state),
+                )
+            }),
+            "goal_id" => id_of_kind(value, Kind::Goal),
+            "source_id" => id_of_kind(value, Kind::Source),
+            "related_to" => value.as_str().is_some_and(is_item_id),
+            "work_key" => bounded_string(value, 1, 512),
+            "service" | "namespace" | "object_type" | "external_id" | "provider_version"
+            | "selector" => nonempty_string(value),
+            "tags_all" if value.is_array() => {
+                *value = tags(value.take())?;
+                true
+            }
+            _ => false,
+        };
+        if !valid {
+            return Err(invalid("unknown or invalid item filter"));
+        }
+    }
+    if filters
+        .get("tags_all")
+        .is_some_and(|tags| tags.as_array().is_some_and(Vec::is_empty))
+    {
+        filters.remove("tags_all");
+    }
+    Ok(filters)
+}
+
+fn observation_fields(fields: &mut Map<String, Value>) -> Result<(), DomainError> {
     if fields.keys().any(|key| {
         !matches!(
             key.as_str(),
@@ -216,19 +610,8 @@ fn observation_fields(value: Value) -> Result<Map<String, Value>, DomainError> {
         }
         origin.entry("selector").or_insert_with(|| json!("whole"));
     }
-    if let Some(source_ref) = fields.get("source_ref")
-        && !source_ref.as_object().is_some_and(|reference| {
-            reference.len() == 3
-                && reference.get("vault_id").is_some_and(nonempty_string)
-                && source_ref["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("src_") && is_item_id(id))
-                && source_ref["revision"]
-                    .as_i64()
-                    .is_some_and(|revision| revision > 0)
-        })
-    {
-        return Err(invalid("source_ref must be an exact Source reference"));
+    if let Some(source_ref) = fields.get("source_ref") {
+        exact_ref(source_ref, Some(Kind::Source))?;
     }
     if fields
         .get("capture_key")
@@ -242,7 +625,7 @@ fn observation_fields(value: Value) -> Result<Map<String, Value>, DomainError> {
     {
         return Err(invalid("observed_at must be an RFC 3339 UTC timestamp"));
     }
-    Ok(fields)
+    Ok(())
 }
 
 fn nonempty_string(value: &Value) -> bool {
@@ -314,40 +697,6 @@ fn is_utc_timestamp(value: &str) -> bool {
             || (fraction.len() > 1
                 && fraction[0] == b'.'
                 && fraction[1..].iter().all(u8::is_ascii_digit)))
-}
-
-fn positive_revision(revision: i64) -> Result<i64, DomainError> {
-    if revision > 0 {
-        Ok(revision)
-    } else {
-        Err(invalid("revision must be positive"))
-    }
-}
-
-fn archive(mut args: Arguments) -> Result<Call, DomainError> {
-    let id = args.required_string("item_id")?;
-    let request_id = args.required_string("request_id")?;
-    let expected_revision = positive_revision(args.integer_or_default("expected_revision", 0)?)?;
-    let note = args.0.remove("note").unwrap_or_else(|| json!(""));
-    let revoke = args.0.remove("revoke_claim").unwrap_or(Value::Bool(false));
-    let reconcile = args.0.remove("reconcile").unwrap_or(Value::Bool(false));
-    if args.take("state") != "archived"
-        || note != ""
-        || !args.take("replacement_ref").is_null()
-        || revoke != false
-        || reconcile != false
-    {
-        return Err(invalid(
-            "only the Observation archive transition is available",
-        ));
-    }
-    Ok(Call::Mutate {
-        request_id,
-        mutation: Mutation::ArchiveObservation {
-            id,
-            expected_revision,
-        },
-    })
 }
 
 fn changes(mut args: Arguments) -> Result<Call, DomainError> {

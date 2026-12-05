@@ -15,11 +15,17 @@ use crate::{VaultConnectionSettings, VaultError, VaultErrorKind, VaultInfo};
 #[path = "store/capture.rs"]
 mod capture;
 
+#[path = "store/discovery.rs"]
+mod discovery;
+#[path = "store/records.rs"]
+mod records;
+
 pub(super) use capture::{DomainError, Mutation, MutationResult};
+pub(super) use records::Kind;
 
 const DATABASE_FILE: &str = "vault.sqlite3";
 const APPLICATION_ID: i32 = 0x4356_4c54;
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_BUSY_TIMEOUT_MS: u32 = 5_000;
 
@@ -293,6 +299,10 @@ fn migrate(tx: &rusqlite::Transaction<'_>, version: u32) -> Result<(), VaultErro
     if version < 3 {
         capture::migrate(tx)?;
         tx.pragma_update(None, "user_version", 3)?;
+    }
+    if version < 4 {
+        records::migrate(tx)?;
+        tx.pragma_update(None, "user_version", 4)?;
     }
     Ok(())
 }
