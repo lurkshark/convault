@@ -1,6 +1,7 @@
 ---
+audit_rounds: 1
 module: vault
-phase: audit
+phase: evals
 run: 20261205T072528-ac38da34f819fbb1e12df9d1
 ---
 
@@ -35,4 +36,8 @@ A shared-handle change-feed read with a 40 ms deadline returned success after 2.
 ## Provenance
 
 - evals 2026-12-05T07:26:28.468667Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=56 failing=5 passing=51
+- audit 2026-12-05T07:27:06.226832Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
+## Audit
+
+- VLT-022: "Stop long-running SQLite statements at the deadline." — No assertion covers an already acquired read connection whose query budget expires.
