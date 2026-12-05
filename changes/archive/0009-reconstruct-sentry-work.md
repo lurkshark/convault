@@ -4,7 +4,7 @@ already_satisfied:
     - APP-003
     - APP-004
 module: app
-phase: impl
+phase: applied
 run: 20261205T051456-a3363b08a299047c866245d6
 ---
 
@@ -40,6 +40,7 @@ All three process scenarios ran successfully against the CLI built with the comp
 
 - evals 2026-12-05T05:15:19.392508Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=7 failing=0 passing=7
 - audit 2026-12-05T05:15:45.464186Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-05T05:42:09.81305Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=7 failing=0 passing=7
 
 ## Audit
 
