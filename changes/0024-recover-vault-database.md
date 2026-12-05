@@ -1,6 +1,7 @@
 ---
+audit_rounds: 1
 module: vault
-phase: audit
+phase: evals
 run: 20261205T164017-4dd79e638f134c9c269a4a1e
 ---
 
@@ -36,4 +37,8 @@ Opening or initializing an older supported database MUST preserve an independent
 ## Provenance
 
 - evals 2026-12-05T16:46:52.501474Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=88 failing=7 passing=81
+- audit 2026-12-05T16:49:40.70368Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
+## Audit
+
+- VLT-032: "transactional schema changes" — No assertion verifies rollback of earlier schema changes when a later statement fails.
