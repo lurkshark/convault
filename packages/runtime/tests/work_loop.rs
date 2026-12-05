@@ -1,7 +1,6 @@
 mod support;
 
 use std::fs;
-use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 use runtime::{Execution, ExecutionError, Limits, Runtime};
@@ -176,10 +175,8 @@ fn test_run_003_runs_the_unmodified_sentry_planner_in_the_bound_vault() {
             ..goal_definition()
         })
         .expect("seed a conflicting receipt scoped to the competing vault");
-    let script = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../handoff/examples/sentry_planner.py"),
-    )
-    .expect("read the supplied planner");
+    let script = fs::read_to_string("../../handoff/examples/sentry_planner.py")
+        .expect("read the supplied planner from the current checkout");
     let args = json!({
         "concern_id": concern.id, "actor": "policy:checkout", "mode": "policy",
         "vault": root.0.join("competing"),
