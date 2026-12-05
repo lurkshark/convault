@@ -17,6 +17,91 @@ mod limits;
 mod operations;
 #[path = "internal/session.rs"]
 mod session;
+#[path = "internal/store.rs"]
+mod store;
+
+/// An open connection to a local context vault.
+pub struct VaultStore(store::Store);
+
+impl VaultStore {
+    /// Create a local vault, or reopen an existing vault without changing its identity.
+    /// Applies supported schema upgrades before returning.
+    pub fn initialize(vault: &Path) -> Result<Self, VaultError> {
+        store::Store::initialize(vault).map(Self)
+    }
+
+    /// Open an initialized local vault, applying supported schema upgrades.
+    /// This entry point requires an existing vault database.
+    pub fn open(vault: &Path) -> Result<Self, VaultError> {
+        store::Store::open(vault).map(Self)
+    }
+
+    /// Read durable vault metadata and the verified settings of this connection.
+    pub fn info(&self) -> Result<VaultInfo, VaultError> {
+        self.0.info()
+    }
+}
+
+/// The durable identity and effective SQLite configuration of an open vault.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultInfo {
+    pub schema_version: u32,
+    pub vault_id: String,
+    pub instance_epoch: String,
+    pub sqlite_version: String,
+    pub connection: VaultConnectionSettings,
+}
+
+/// Verified settings read from the store's SQLite connection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultConnectionSettings {
+    pub journal_mode: String,
+    pub synchronous: String,
+    pub foreign_keys: bool,
+    pub busy_timeout_ms: u64,
+}
+
+/// A vault failure category suitable for matching without parsing a diagnostic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum VaultErrorKind {
+    /// The vault has not been initialized.
+    NotInitialized,
+    /// The database belongs to another application or has no vault marker.
+    UnrelatedDatabase,
+    /// The marked vault's schema version is unsupported.
+    UnsupportedSchema,
+    /// SQLite could not acquire a lock within the contention budget.
+    Busy,
+    /// Another vault failure.
+    Other,
+}
+
+/// Failure to create, open, or inspect a local vault.
+#[derive(Debug)]
+pub struct VaultError {
+    kind: VaultErrorKind,
+    source: Box<dyn Error + Send + Sync>,
+}
+
+impl VaultError {
+    /// Return the category of this failure.
+    pub fn kind(&self) -> VaultErrorKind {
+        self.kind
+    }
+}
+
+impl fmt::Display for VaultError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.source.fmt(f)
+    }
+}
+
+impl Error for VaultError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
 
 /// Failure to select a compatible worker or execute a fixture program.
 #[derive(Debug)]

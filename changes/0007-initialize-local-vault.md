@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261205T224130-1a4c6e483aa68291e148c200
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Provide cv init --vault DIR and cv info --vault DIR as administrative commands a
 
 ## Added
 
-### new:local-vault
+### CV-007
 Independent processes initializing and reopening a local vault MUST observe the same durable identity, epoch and supported schema version. Another vault receives distinct identities. Initialization and supported schema upgrades are atomic, preserve existing data on reopen and refuse an unknown or newer schema. Every real store connection MUST use and verify WAL, FULL synchronization, enabled foreign keys and a positive bounded busy timeout on linked SQLite containing the documented WAL-reset fix. A lock that outlasts the bound yields a distinguishable busy failure.
 
 ## Modified
@@ -20,3 +22,19 @@ Independent processes initializing and reopening a local vault MUST observe the 
 ## Removed
 
 ## Decisions
+
+`VaultStore::initialize` creates a vault or reopens an existing one. `VaultStore::open` and `cv info` require an initialized vault, and both initialization and open apply pending supported migrations.
+
+`VaultStore::info` returns typed identity, schema version, linked SQLite version, and the effective settings read from its connection. Both CLI commands report the same fields as a JSON object with settings under `connection`, and lock timeouts return `VaultErrorKind::Busy` in Rust or a nonzero exit with `error.code` set to `BUSY` in the CLI's JSON diagnostic on stderr. The per-connection busy timeout is positive and at most 5,000 ms.
+
+The database is `vault.sqlite3`, marked with SQLite application ID `0x43564c54` (`CVLT`), and `user_version` records its schema version. Version 1 stores `vault_id` and `instance_epoch` in `vault_metadata` at singleton key `1`; current version 2 enforces the singleton constraint and preserves those values when upgrading.
+
+## Notes
+
+- `fireweed verify initialize-local-vault` passed the fail-first gate. `cargo nextest run --offline -p context-vault --no-fail-fast -E 'kind(test)'` ran 45 evals with Monty 1.7.0. All 38 CV-001 through CV-006 evals passed, and all seven CV-007 evals failed. The concurrent initialization and successful upgrade cases reached the existing CLI usage error. The other five reached the disposable Rust stub during setup, rejection classification, or recovery.
+- The evals exercise fresh and repeated initialization across processes, Rust and CLI reopen, persisted WAL and data, version 1 upgrade and rollback, unrelated and unsupported databases, and bounded lock contention. A standalone SQLite check confirmed the exclusive WAL fixture blocks a separate schema read until its busy timeout and allows reads again after release. FULL synchronization and foreign-key settings are checked through the public effective-settings report.
+- Replace the store stub in `packages/context-vault/src/internal/store.rs` with connection setup and verification, identity and migration logic, and typed error mapping. Add administrative command dispatch and structured reporting in the implementation-writable `packages/context-vault/src/internal/probe.rs` reached by the retained CLI entry point.
+## Provenance
+
+- evals 2026-12-05T22:48:00.99343Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=45 failing=7 passing=38
+
