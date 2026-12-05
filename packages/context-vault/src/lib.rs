@@ -10,10 +10,10 @@ use std::{
     time::Duration,
 };
 
-#[path = "internal/execute.rs"]
-mod execute;
 #[path = "internal/dispatch.rs"]
 mod dispatch;
+#[path = "internal/execute.rs"]
+mod execute;
 mod internal;
 #[path = "internal/limits.rs"]
 mod limits;

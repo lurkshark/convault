@@ -811,7 +811,7 @@ impl CaptureCase {
     }
 
     async fn administration(&self, command: &str) -> Value {
-        let output = run(&mut Command::new(env!("CARGO_BIN_EXE_cv"))
+        let output = run(Command::new(env!("CARGO_BIN_EXE_cv"))
             .arg(command)
             .arg("--vault")
             .arg(&self.vault))
