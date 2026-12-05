@@ -9,6 +9,13 @@ use serde::{Deserialize, Serialize};
 mod internal;
 #[path = "internal/observation.rs"]
 mod observation;
+#[path = "internal/planner.rs"]
+mod planner;
+mod planning;
+mod records;
+
+pub use planning::*;
+pub use records::*;
 
 /// An opaque identity assigned by the host when a vault is initialized.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,7 +77,8 @@ impl Vault {
 }
 
 /// Capabilities the host grants to a caller.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     Read,
     Work,
@@ -91,7 +99,7 @@ impl VaultSession<'_> {
         observation::add(self.vault, self.actor, self.mode, args)
     }
 
-    /// Reads the current record or the exact requested revision.
+    /// Reads the current Observation or its exact requested revision.
     pub fn read_item(
         &self,
         item_id: &str,
@@ -100,7 +108,7 @@ impl VaultSession<'_> {
         observation::read(self.vault, item_id, revision)
     }
 
-    /// Retrieves a successful mutation receipt in this actor's request namespace.
+    /// Retrieves a successful Observation receipt in this actor's request namespace.
     pub fn get_receipt(&self, request_id: &str) -> Result<Option<Receipt>, VaultError> {
         observation::receipt(self.vault, self.actor, request_id)
     }
@@ -141,6 +149,12 @@ fn full_capture() -> String {
 #[serde(rename_all = "snake_case")]
 pub enum RecordKind {
     Observation,
+    Trigger,
+    Assessment,
+    Concern,
+    Guardrail,
+    Goal,
+    Task,
 }
 
 /// Lifecycle state of an observation.
@@ -224,6 +238,12 @@ pub enum VaultError {
     MissingItem { item_id: String },
     /// The selected vault has the item but lacks this revision.
     MissingRevision { item_id: String, revision: u64 },
+    /// An optimistic write expected a different current revision.
+    RevisionConflict {
+        item_id: String,
+        expected_revision: u64,
+        current_revision: u64,
+    },
     /// An argument did not meet the operation's validation requirements.
     ValidationError { field: &'static str },
     /// The bound mode does not permit the operation.
@@ -246,6 +266,14 @@ impl fmt::Display for VaultError {
             Self::MissingRevision { item_id, revision } => {
                 write!(formatter, "no revision {revision} for item {item_id}")
             }
+            Self::RevisionConflict {
+                item_id,
+                expected_revision,
+                current_revision,
+            } => write!(
+                formatter,
+                "item {item_id} has revision {current_revision}, expected {expected_revision}"
+            ),
             Self::ValidationError { field } => write!(formatter, "invalid argument: {field}"),
             Self::CapabilityDenied { operation } => {
                 write!(formatter, "operation not permitted: {operation}")
