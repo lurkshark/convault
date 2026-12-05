@@ -13,7 +13,7 @@ Expose consistent SQLite backup and restore to a fresh directory. Publish comple
 ## Added
 
 ### new:restore-backup
-Backing up an open WAL vault and restoring the snapshot MUST preserve committed content, history, attempts and vault ID. Restore into a fresh destination with a new change epoch, invalid checkpoints and revoked, blocked claims. The source stays usable with its original ownership. A failed backup or restore leaves no usable partial destination.
+Backing up an open WAL vault and restoring the snapshot MUST preserve committed content, history, attempts and vault ID. Restore into a fresh destination with a new change epoch, invalid checkpoints and revoked, blocked claims. An old import plan is invalid in the restored epoch even when its earlier receipt exists. The source stays usable with its original ownership. A failed backup or restore leaves no usable partial destination.
 
 ### new:migrate-database
 Opening or initializing an older supported database MUST preserve an independently readable pre-migration backup before transactional schema changes. Preserve data and identity, complete the upgrade once, support fresh and current vaults, and reject unknown newer versions without mutation.
