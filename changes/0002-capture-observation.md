@@ -22,7 +22,7 @@ A work or policy caller can add an Observation using add_observation fields. The
 Within a vault the four-part source, version (or body hash if omitted) and selector MUST identify a capture independently of request ID. Identical recaptures return the original record. Distinct selectors, source namespaces or versions can produce different records. A different body under the same explicit version and selector MUST conflict and preserve the original. Validate the complete nonempty source identity before committing.
 
 ### VLT-005
-Atomically save a receipt scoped to vault, actor and nonempty request ID. Replay MUST return the original result from an independent process. Changing arguments or operation under a successful key returns a request conflict. Hash sorted-key validated JSON with effective defaults, preserving array order. get_receipt returns the operation and original result or no receipt in that namespace. Failed mutations do not reserve the key.
+Atomically save a receipt scoped to vault, actor and nonempty request ID. Replay MUST return the original result from an independent process. Changing capture arguments under a successful key returns a request conflict. Hash sorted-key validated capture arguments with effective defaults. get_receipt returns the operation and original result or no receipt in that namespace. Failed mutations do not reserve the key.
 
 ## Modified
 

@@ -28,7 +28,7 @@ ensure_goal MUST uniquely identify work by vault and business key. ensure_task M
 record_triage MUST record the disposition, rationale, exact reviewed evidence and any linked goals after checking the trigger revision. Reject evidence outside the trigger. Linked triage preserves its open episode, including when a task later finishes. Return the updated trigger.
 
 ### new:atomic-planner-history
-Each planner write MUST commit its affected records, semantic revisions and changes together with its actor-scoped request receipt. Replay precedes any current revision checks, conflicts are distinguishable, and another actor has an independent namespace. Reads and repeated ensures with new request IDs preserve content revisions and freshness. list_items returns selected-vault summaries filtered by kind/state/goal with a bounded limit.
+Each planner write MUST commit its affected records, semantic revisions and changes together with its actor-scoped request receipt. Replay precedes current revision checks. Reusing a successful ID for a different operation or with reordered acceptance criteria MUST conflict. Preserve array order in the canonical argument hash. Another actor has an independent namespace. Reads and repeated ensures with new request IDs preserve content revisions and freshness. list_items returns selected-vault summaries filtered by kind/state/goal with a bounded limit.
 
 ## Modified
 
