@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261205T225406-2e65fe5b5e6b18601f696ac5
 ---
 
 ## Motivation
@@ -14,10 +16,10 @@ Upgrade previously initialized vaults through a numbered migration so the captur
 
 ## Added
 
-### new:capture-replay
+### CV-008
 A checked guest MUST be able to create an Observation and recover its exact ref, item and successful receipt across independent CLI processes through get_item, get_receipt or retry. Validate the bound actor, grants, plain arguments and request ID on the host. Atomically commit current state, exact history, semantic events and the actor-scoped receipt. Match requests by operation and canonical validated semantic arguments before stale-state checks. Return the original value and replay flag for a match and IDEMPOTENCY_CONFLICT for a mismatch. Deny unauthorized replay or receipt inspection. Ordinary guest computation holds no database transaction.
 
-### new:execution-recovery
+### CV-009
 A rollback before commit MUST leave none of the mutation durable. Lost reply after dispatch MUST report unknown with the unresolved request ID and allow recovery by the same actor, operation, key and arguments. A later guest exception MUST preserve earlier confirmed receipts and committed items. Domain error envelopes, known noncommit, known commits and execution failures are distinguishable.
 
 ## Modified
@@ -25,3 +27,23 @@ A rollback before commit MUST leave none of the mutation durable. Lost reply aft
 ## Removed
 
 ## Decisions
+
+`cv exec --worker /absolute/path` takes precedence over `MONTY_BINARY`. The initial capture migration is schema version 3.
+
+`VaultStore::execute` runs a checked program with plain JSON args, actor, independent grants and limits. Its host-only fault option targets a request ID and stops execution either after staging all writes before commit or after commit before acknowledgment.
+
+`cv exec` writes the execution report as JSON on stdout. It carries `execution_id`, `prints`, `receipts` and `unresolved_request_ids`; a `completed` report includes `value` and exits successfully, while `failed`, `not_committed` and `unknown` include an `error` and exit nonzero. Invalid actor or grant bindings report `VALIDATION_ERROR` and rejected checked programs report `TYPING_ERROR`.
+
+`get_receipt` requires both read and the grant of the original operation. It returns the stored mutation value and its original receipt in the read envelope's `value` as `{value, receipt}`; absent keys in the caller's scope return `NOT_FOUND`.
+
+An actor that is empty or consists only of whitespace, and an empty mutation request ID, are invalid.
+
+## Notes
+
+- `fireweed verify replay-durable-capture` passed the evals gate. With Monty 1.7.0, `cargo nextest run --offline -p context-vault --no-fail-fast -E 'kind(test)'` ran 56 tests. All 11 new evals failed on the missing CLI dispatch or disposable Rust stub. Four CV-007 evals reached the new version assertion and reported schema 2 instead of 3. The other 41 passed.
+- The evals exercise the checkout and dispatch through the retained CLI entry point and Rust API. The rollback checks compare persisted row counts over all tables without requiring private table names. The exact item and receipt are checked through guest reads, and the event sequence is checked through mutation receipts. Comparing different mutation names and replaying after a revision change require mutation entry points beyond this slice.
+- Implementation can replace `packages/context-vault/src/internal/execute.rs` for the execution report, operation dispatch and fault handling, extend `packages/context-vault/src/internal.rs` and `packages/context-vault/src/internal/limits.rs` for the shared bounded Monty session, and add the numbered migration and transactional storage in `packages/context-vault/src/internal/store.rs`. The CLI can delegate to the Rust API from `packages/context-vault/src/internal/probe.rs`. All of these files are implementation-writable.
+## Provenance
+
+- evals 2026-12-05T23:01:18.01168Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=56 failing=15 passing=41
+

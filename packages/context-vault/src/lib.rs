@@ -10,6 +10,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "internal/execute.rs"]
+mod execute;
 mod internal;
 #[path = "internal/limits.rs"]
 mod limits;
@@ -40,6 +42,87 @@ impl VaultStore {
     pub fn info(&self) -> Result<VaultInfo, VaultError> {
         self.0.info()
     }
+
+    /// Execute a checked guest program with JSON args and host-bound authorization.
+    pub async fn execute(
+        &mut self,
+        worker: &Path,
+        source: &str,
+        args: &serde_json::Value,
+        options: ExecutionOptions<'_>,
+    ) -> ExecutionReport {
+        execute::run(&mut self.0, worker, source, args, options).await
+    }
+}
+
+/// Independent capabilities granted by the host for one execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum VaultGrant {
+    Read,
+    Work,
+    Policy,
+}
+
+/// Host bindings and limits for a checked vault execution.
+#[derive(Clone, Copy, Debug)]
+pub struct ExecutionOptions<'a> {
+    pub actor: &'a str,
+    pub grants: &'a [VaultGrant],
+    pub limits: FixtureLimits,
+    /// Optional fault at a matching mutation, selected by the host.
+    pub fault: Option<ExecutionFault<'a>>,
+}
+
+/// Host-side fault injection for capture recovery evals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ExecutionFault<'a> {
+    /// Roll back after staging all writes and before committing.
+    BeforeCommit { request_id: &'a str },
+    /// Commit the mutation and stop execution before acknowledging it.
+    AfterCommitBeforeReply { request_id: &'a str },
+}
+
+/// The bounded output and known mutation outcomes of a single execution.
+#[derive(Debug)]
+pub struct ExecutionReport {
+    pub execution_id: String,
+    pub prints: String,
+    pub receipts: Vec<MutationReceipt>,
+    pub unresolved_request_ids: Vec<String>,
+    /// A domain error envelope can be the value of a completed execution.
+    pub outcome: Result<serde_json::Value, ExecutionFailure>,
+}
+
+/// Metadata identifying an acknowledged successful mutation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MutationReceipt {
+    pub request_id: String,
+    pub operation: String,
+    pub replayed: bool,
+    pub changed: bool,
+    pub commit_seq: Option<u64>,
+}
+
+/// A checked execution that stopped without producing its final value.
+#[derive(Debug)]
+pub struct ExecutionFailure {
+    pub status: ExecutionFailureStatus,
+    pub code: String,
+    pub message: String,
+}
+
+/// What the host knows at the point where an execution stopped.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ExecutionFailureStatus {
+    /// The guest or execution host failed. Earlier receipts are still valid.
+    Failed,
+    /// The interrupted mutation is known to have made no commit.
+    NotCommitted,
+    /// The interrupted mutation was dispatched and needs recovery.
+    Unknown,
 }
 
 /// The durable identity and effective SQLite configuration of an open vault.

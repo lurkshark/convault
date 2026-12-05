@@ -14,7 +14,7 @@ use tokio::{process::Command, sync::oneshot, time::timeout};
 
 const DATABASE_FILE: &str = "vault.sqlite3";
 const APPLICATION_ID: i32 = 0x4356_4c54;
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const MAX_BUSY_MS: u64 = 5_000;
 const PROCESS_DEADLINE: Duration = Duration::from_secs(10);
 const VAULT_ID: &str = "prior-vault";
