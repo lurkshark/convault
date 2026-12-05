@@ -1,0 +1,604 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:context-vault:record:0.2",
+  "title": "Context Vault record envelope, draft 0.2",
+  "description": "Representative read-record schema. This is not a mutation/import authorization schema. Host services additionally enforce kind payloads, state transitions, references, immutability, revision checks, limits and capabilities.",
+  "type": "object",
+  "required": [
+    "id",
+    "kind",
+    "title",
+    "summary",
+    "body",
+    "tags",
+    "state",
+    "revision",
+    "content_revision",
+    "created_at",
+    "created_by",
+    "updated_at",
+    "updated_by",
+    "content_updated_at",
+    "content_updated_by",
+    "payload",
+    "links"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "enum": [
+        "trigger",
+        "observation",
+        "assessment",
+        "concern",
+        "goal",
+        "task",
+        "guardrail"
+      ]
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "summary": {
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "state": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "readOnly": true
+    },
+    "content_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "readOnly": true
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "readOnly": true
+    },
+    "created_by": {
+      "type": "string",
+      "readOnly": true
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "readOnly": true
+    },
+    "updated_by": {
+      "type": "string",
+      "readOnly": true
+    },
+    "content_updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "readOnly": true
+    },
+    "content_updated_by": {
+      "type": "string",
+      "readOnly": true
+    },
+    "payload": {
+      "type": "object"
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/link"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "trigger"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "enum": [
+              "open",
+              "deferred",
+              "addressed",
+              "dismissed"
+            ]
+          },
+          "payload": {
+            "$ref": "#/$defs/trigger"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "observation"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "enum": [
+              "recorded",
+              "archived"
+            ]
+          },
+          "payload": {
+            "$ref": "#/$defs/observation"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "concern"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "enum": [
+              "active",
+              "paused",
+              "retired"
+            ]
+          },
+          "payload": {
+            "$ref": "#/$defs/policy"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "guardrail"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "enum": [
+              "active",
+              "retired"
+            ]
+          },
+          "payload": {
+            "$ref": "#/$defs/policy"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "goal"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "enum": [
+              "active",
+              "paused",
+              "achieved",
+              "abandoned"
+            ]
+          },
+          "payload": {
+            "$ref": "#/$defs/goal"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "task"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "enum": [
+              "ready",
+              "claimed",
+              "blocked",
+              "done",
+              "cancelled"
+            ]
+          },
+          "payload": {
+            "$ref": "#/$defs/task"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "assessment"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "enum": [
+              "active",
+              "superseded",
+              "retracted"
+            ]
+          },
+          "payload": {
+            "$ref": "#/$defs/assessment"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "links": {
+                  "not": {
+                    "contains": {
+                      "type": "object",
+                      "required": [
+                        "relation"
+                      ],
+                      "properties": {
+                        "relation": {
+                          "const": "based_on"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "payload": {
+                  "properties": {
+                    "basis_note": {
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": [
+        "service",
+        "namespace",
+        "object_type",
+        "object_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "service": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "object_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "object_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": [
+        "relation",
+        "target_id",
+        "target_revision"
+      ],
+      "properties": {
+        "relation": {
+          "enum": [
+            "triggered_by",
+            "motivated_by",
+            "evidenced_by",
+            "part_of",
+            "depends_on",
+            "related_to",
+            "supersedes",
+            "based_on",
+            "informed_by"
+          ]
+        },
+        "target_id": {
+          "type": "string"
+        },
+        "target_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "observation": {
+      "type": "object",
+      "required": [
+        "source",
+        "source_version",
+        "capture_selector",
+        "content_hash",
+        "is_partial"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "source_version": {
+          "type": "string"
+        },
+        "capture_selector": {
+          "type": "string",
+          "minLength": 1
+        },
+        "content_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "readOnly": true
+        },
+        "captured_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "source_occurred_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "source_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "is_partial": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "trigger": {
+      "type": "object",
+      "required": [
+        "source",
+        "episode_key",
+        "observation_ids"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "episode_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "observation_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "triage": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "required": [
+        "instruction",
+        "scope"
+      ],
+      "properties": {
+        "instruction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "goal": {
+      "type": "object",
+      "required": [
+        "dedupe_key",
+        "outcome",
+        "acceptance_criteria",
+        "rationale"
+      ],
+      "properties": {
+        "dedupe_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outcome": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptance_criteria": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "resolution": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "rationale": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "task": {
+      "type": "object",
+      "required": [
+        "goal_id",
+        "dedupe_key",
+        "action",
+        "expected_result",
+        "depends_on",
+        "required_capabilities",
+        "priority"
+      ],
+      "properties": {
+        "goal_id": {
+          "type": "string"
+        },
+        "dedupe_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expected_result": {
+          "type": "string",
+          "minLength": 1
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "not_before": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "claim_summary": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Public attempt ID, owner and expiry only; no live token."
+        },
+        "result": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "assessment": {
+      "type": "object",
+      "required": [
+        "conclusion",
+        "scope",
+        "uncertainty",
+        "basis_note"
+      ],
+      "properties": {
+        "conclusion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string"
+        },
+        "uncertainty": {
+          "type": "string"
+        },
+        "basis_note": {
+          "type": "string"
+        },
+        "resolution": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

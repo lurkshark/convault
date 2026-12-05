@@ -1,0 +1,265 @@
+[
+  {
+    "id": "obs_example",
+    "kind": "observation",
+    "title": "Captured checkout event",
+    "summary": "Original evidence excerpt.",
+    "body": "Synthetic captured Sentry event: checkout retries an empty response.",
+    "tags": [
+      "synthetic",
+      "checkout"
+    ],
+    "state": "recorded",
+    "revision": 1,
+    "content_revision": 1,
+    "created_at": "2026-12-04T18:00:00Z",
+    "created_by": "process:planner",
+    "updated_at": "2026-12-04T18:00:00Z",
+    "content_updated_at": "2026-12-04T18:00:00Z",
+    "payload": {
+      "source": {
+        "service": "sentry",
+        "namespace": "example/payments",
+        "object_type": "issue",
+        "object_id": "123"
+      },
+      "source_version": "event-456",
+      "capture_selector": "event-summary",
+      "content_hash": "e6e51f762f4ed30a9d91a02acce7cbe42a130e7906bea6e1ce02b01efefbaf38",
+      "captured_at": "2026-12-04T18:00:00Z",
+      "is_partial": true
+    },
+    "links": [],
+    "updated_by": "process:planner",
+    "content_updated_by": "process:planner"
+  },
+  {
+    "revision": 1,
+    "content_revision": 1,
+    "created_at": "2026-12-04T18:00:00Z",
+    "created_by": "process:planner",
+    "updated_at": "2026-12-04T18:00:00Z",
+    "content_updated_at": "2026-12-04T18:00:00Z",
+    "updated_by": "process:planner",
+    "content_updated_by": "process:planner",
+    "id": "asm_example",
+    "kind": "assessment",
+    "title": "The empty-response retry path may explain the checkout timeout",
+    "summary": "A working hypothesis grounded in the captured event.",
+    "body": "The captured event reports an empty response followed by retries. Inspecting the retry path and reproducing the failure could distinguish a local retry defect from an upstream response problem.",
+    "tags": [
+      "synthetic",
+      "checkout",
+      "hypothesis"
+    ],
+    "state": "active",
+    "payload": {
+      "conclusion": "The captured event is consistent with a retry-path defect.",
+      "scope": "The checkout path and build represented by the captured event.",
+      "uncertainty": "The event alone does not establish causation; code inspection and reproduction are still needed.",
+      "basis_note": ""
+    },
+    "links": [
+      {
+        "relation": "based_on",
+        "target_id": "obs_example",
+        "target_revision": 1
+      }
+    ]
+  },
+  {
+    "id": "con_example",
+    "kind": "concern",
+    "title": "Investigate Sentry issues",
+    "summary": "Standing user intent.",
+    "body": "Investigate Sentry issues and provide tested fixes as draft PRs when appropriate.",
+    "tags": [
+      "synthetic",
+      "checkout"
+    ],
+    "state": "active",
+    "revision": 1,
+    "content_revision": 1,
+    "created_at": "2026-12-04T18:00:00Z",
+    "created_by": "process:planner",
+    "updated_at": "2026-12-04T18:00:00Z",
+    "content_updated_at": "2026-12-04T18:00:00Z",
+    "payload": {
+      "instruction": "Investigate Sentry issues and provide tested fixes as draft PRs when appropriate.",
+      "scope": {
+        "service": "sentry"
+      }
+    },
+    "links": [],
+    "updated_by": "process:planner",
+    "content_updated_by": "process:planner"
+  },
+  {
+    "id": "grd_example",
+    "kind": "guardrail",
+    "title": "Keep PRs in draft",
+    "summary": "Guidance for external work.",
+    "body": "Open PRs as drafts and do not mark them ready.",
+    "tags": [
+      "synthetic",
+      "checkout"
+    ],
+    "state": "active",
+    "revision": 1,
+    "content_revision": 1,
+    "created_at": "2026-12-04T18:00:00Z",
+    "created_by": "process:planner",
+    "updated_at": "2026-12-04T18:00:00Z",
+    "content_updated_at": "2026-12-04T18:00:00Z",
+    "payload": {
+      "instruction": "Open PRs as drafts and do not mark them ready.",
+      "scope": {}
+    },
+    "links": [],
+    "updated_by": "process:planner",
+    "content_updated_by": "process:planner"
+  },
+  {
+    "id": "trg_example",
+    "kind": "trigger",
+    "title": "Checkout issue reopened",
+    "summary": "An actionable episode linked to a goal.",
+    "body": "Evaluate the reopened checkout issue.",
+    "tags": [
+      "synthetic",
+      "checkout"
+    ],
+    "state": "open",
+    "revision": 1,
+    "content_revision": 1,
+    "created_at": "2026-12-04T18:00:00Z",
+    "created_by": "process:planner",
+    "updated_at": "2026-12-04T18:00:00Z",
+    "content_updated_at": "2026-12-04T18:00:00Z",
+    "payload": {
+      "source": {
+        "service": "sentry",
+        "namespace": "example/payments",
+        "object_type": "issue",
+        "object_id": "123"
+      },
+      "episode_key": "reopen-2",
+      "observation_ids": [
+        "obs_example"
+      ],
+      "triage": {
+        "disposition": "linked",
+        "reviewed_observation_ids": [
+          "obs_example"
+        ],
+        "goal_ids": [
+          "gol_example"
+        ],
+        "rationale": "Investigate under the standing Sentry concern."
+      }
+    },
+    "links": [
+      {
+        "relation": "evidenced_by",
+        "target_id": "obs_example",
+        "target_revision": 1
+      }
+    ],
+    "updated_by": "process:planner",
+    "content_updated_by": "process:planner"
+  },
+  {
+    "id": "gol_example",
+    "kind": "goal",
+    "title": "Diagnose and fix checkout timeout",
+    "summary": "Diagnosis and a tested draft PR.",
+    "body": "Produce a supported diagnosis and a tested fix as a draft PR.",
+    "tags": [
+      "synthetic",
+      "checkout"
+    ],
+    "state": "active",
+    "revision": 1,
+    "content_revision": 1,
+    "created_at": "2026-12-04T18:00:00Z",
+    "created_by": "process:planner",
+    "updated_at": "2026-12-04T18:00:00Z",
+    "content_updated_at": "2026-12-04T18:00:00Z",
+    "payload": {
+      "dedupe_key": "con_example:checkout-issue-123:reopen-2",
+      "outcome": "A supported diagnosis and a tested fix available as a draft PR.",
+      "acceptance_criteria": [
+        "Diagnosis cites source and code evidence.",
+        "Regression coverage demonstrates the intended behavior.",
+        "A draft PR and verification results are recorded."
+      ],
+      "rationale": "Investigate the reopened checkout issue under the standing Sentry concern; the linked Assessment identifies a hypothesis to test."
+    },
+    "links": [
+      {
+        "relation": "triggered_by",
+        "target_id": "trg_example",
+        "target_revision": 1
+      },
+      {
+        "relation": "motivated_by",
+        "target_id": "con_example",
+        "target_revision": 1
+      },
+      {
+        "relation": "evidenced_by",
+        "target_id": "obs_example",
+        "target_revision": 1
+      },
+      {
+        "relation": "informed_by",
+        "target_id": "asm_example",
+        "target_revision": 1
+      }
+    ],
+    "updated_by": "process:planner",
+    "content_updated_by": "process:planner"
+  },
+  {
+    "id": "tsk_example",
+    "kind": "task",
+    "title": "Investigate reported timeout",
+    "summary": "First action toward the goal.",
+    "body": "Inspect the event and repository, then record evidence and a diagnosis.",
+    "tags": [
+      "synthetic",
+      "checkout"
+    ],
+    "state": "ready",
+    "revision": 1,
+    "content_revision": 1,
+    "created_at": "2026-12-04T18:00:00Z",
+    "created_by": "process:planner",
+    "updated_at": "2026-12-04T18:00:00Z",
+    "content_updated_at": "2026-12-04T18:00:00Z",
+    "payload": {
+      "goal_id": "gol_example",
+      "dedupe_key": "investigate",
+      "action": "Inspect the event and repository, then record evidence and a diagnosis.",
+      "expected_result": "Supported diagnosis or a precise explanation of missing information.",
+      "depends_on": [],
+      "required_capabilities": [
+        "repository-read",
+        "sentry-read"
+      ],
+      "priority": 0,
+      "not_before": null,
+      "claim_summary": null,
+      "result": null
+    },
+    "links": [
+      {
+        "relation": "part_of",
+        "target_id": "gol_example",
+        "target_revision": 1
+      }
+    ],
+    "updated_by": "process:planner",
+    "content_updated_by": "process:planner"
+  }
+]

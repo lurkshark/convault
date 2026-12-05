@@ -1,0 +1,4 @@
+# Optional real-Monty experiments; the SQLite semantics test needs only stdlib.
+pydantic-monty==1.7.0
+pydantic-monty-client==1.7.0
+pydantic-monty-runtime==1.7.0

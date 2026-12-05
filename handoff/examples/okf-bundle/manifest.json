@@ -1,0 +1,24 @@
+{
+  "profile_version": "0.2",
+  "origin_vault_id": "vlt_synthetic_v02",
+  "exported_at": "2026-12-04T18:00:00Z",
+  "base_revisions": {
+    "obs_example": 1,
+    "asm_example": 1,
+    "con_example": 1,
+    "grd_example": 1,
+    "trg_example": 1,
+    "gol_example": 1,
+    "tsk_example": 1
+  },
+  "files": {
+    "assessments/asm_example.md": "210598c853b174f34ce08e3cf63ac26521f754f63963b4492e81b9d2bfa35614",
+    "concerns/con_example.md": "aff4b658a2b91d9e4a2a143e2fe896a9b37a2b715d57fdc817bc8aae64cefb49",
+    "goals/gol_example.md": "a7883a627e2a2c2ad966241cfde63313f234079510fca5f78a9e502fefbaf0a4",
+    "guardrails/grd_example.md": "96df162830ed489cc07ff40772d62e030b3a41d481ed7eee3297163c4ea1f48a",
+    "index.md": "ea65fff7ca05ef21ddd0e69712b53202f04d5b951285a6e535a3168a2ef1944a",
+    "observations/obs_example.md": "198abfc40e011df7190b3c9317817ac02ebc1be11b1a5ff098e02f58db806a07",
+    "tasks/tsk_example.md": "def73f583f559e158750487ce55764659179fa203c54ce44e04fd1122b1e1694",
+    "triggers/trg_example.md": "59c4abfdfdaf31a787c945338c6c906b27c130257d14cc97eedd265180213e5c"
+  }
+}
