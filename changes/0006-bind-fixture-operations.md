@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: audit
+phase: impl
 run: 20261205T215302-7f1942cb56c4d9f5f8236bbc
 ---
 
@@ -37,4 +37,8 @@ The default result byte and depth budgets apply independently to each operation 
 ## Provenance
 
 - evals 2026-12-05T21:58:31.992223Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=38 failing=3 passing=35
+- audit 2026-12-05T21:58:50.807169Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
+## Audit
+
+No findings; checked CV-001, CV-002, CV-003, CV-004, CV-005, CV-006
