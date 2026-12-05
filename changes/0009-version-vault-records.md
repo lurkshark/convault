@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: audit
+phase: impl
 run: 20261205T231541-91ffdb4a1b519f6707d74bed
 ---
 
@@ -39,7 +39,11 @@ Host-bound read, work and policy MUST be independent on the direct service and C
 - `fireweed verify changes/0009-version-vault-records.md` passed the evals gate with all 57 existing evals passing and all 10 new evals failing on the current implementation. CV-010 reached the schema assertion after verifying legacy history, events, and receipt replay and found schema 3 instead of 4. CV-011 saw `VALIDATION_ERROR` where a work-only Source creation required `CAPABILITY_DENIED`, reached the direct dispatch stub, and encountered a missing `revise_item` callback in the two-process test.
 - The v3 fixture includes a syntactically valid but unresolved `related_to` ID, which v3 accepted. The migration eval checks exact history and replays that legacy intent before replacing the unresolved link with a valid edit. Existing v1/v2 upgrade evals retain their original coverage while allowing a later schema, and the new migration eval checks that upgraded and fresh vaults both use schema 4.
 - Implementation can replace the direct dispatch stub in `src/internal/dispatch.rs`, extend shared dispatch, guest signatures and argument handling in `src/internal/execute.rs` and `src/internal/execute/arguments.rs`, and add migration, historical storage, and creation intent in `src/internal/store.rs` and `src/internal/store/capture.rs` or new private store modules. These files are in the disposable zone.
+## Audit
+
+No findings; checked CV-010, CV-011
 ## Provenance
 
 - evals 2026-12-05T23:25:26.621846Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=67 failing=10 passing=57
+- audit 2026-12-05T23:25:49.042983Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
