@@ -1,11 +1,29 @@
 # kaj
 
-This repository contains the Rust scaffold for Context Vault. Start with the
-[implementation roadmap and milestone prompts](ROADMAP.md). The
-[project overview](SYSTEM.md) and [implementation handoff](handoff/README.md)
-describe the product and its contracts.
+Context Vault is a local Rust CLI for recording evidence and coordinating work
+in SQLite. Each `exec` runs a fresh Monty guest bound to a vault, actor and
+mode. [Milestone results](STATUS.md) · [Implementation roadmap](ROADMAP.md) ·
+[Project overview](SYSTEM.md) · [Handoff and contracts](handoff/README.md)
 
-Install Fireweed 0.3.1, Rust 1.96.1, cargo-nextest 0.9.150, and Python 3.9 or
+## Run the CLI
+
+Install the matching Monty worker and make its `monty` executable available on
+`PATH`. The runtime also accepts an absolute path in `MONTY_BINARY`.
+
+```sh
+uv tool install pydantic-monty-runtime==1.7.0
+cargo build --locked --bin context-vault
+target/debug/context-vault init ./busywork
+target/debug/context-vault --vault ./busywork --actor reviewer --mode read exec -c 'import context; context.list_items(kind="goal")'
+```
+
+`init` succeeds quietly. The last command returns a JSON envelope with the
+empty goal list for a new vault. Use `exec --file program.py --args-file args.json`
+to run a guest with JSON arguments.
+
+## Development
+
+Install Fireweed 0.3.1, Rust 1.98.0, cargo-nextest 0.9.150, and Python 3.9 or
 later. Fireweed uses Codex GPT-6.2 Sol for work and GPT-6.2 Astra for audits,
 both with high reasoning effort. The optional OpenCode workers use
 `scripts/opencode` and require `opencode` on `PATH`.

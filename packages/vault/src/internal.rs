@@ -1,19 +1,44 @@
 use std::error::Error;
+use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, absolute};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use super::{ChangeLogEpoch, VaultError, VaultId};
 
+pub(super) mod record_store;
+pub(super) mod requests;
+pub(super) mod time;
+pub(super) mod work_store;
+
 const DATABASE_FILENAME: &str = "vault.sqlite3";
 
-#[derive(Debug)]
 pub(super) struct Vault {
     pub(super) id: VaultId,
     pub(super) change_log_epoch: ChangeLogEpoch,
+    database: Mutex<Connection>,
+}
+
+impl fmt::Debug for Vault {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Vault")
+            .field("id", &self.id)
+            .field("change_log_epoch", &self.change_log_epoch)
+            .finish()
+    }
+}
+
+impl Vault {
+    pub(super) fn database(&self) -> Result<MutexGuard<'_, Connection>, VaultError> {
+        self.database
+            .lock()
+            .map_err(|_| storage_error(io::Error::other("vault connection lock poisoned")))
+    }
 }
 
 pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
@@ -23,9 +48,14 @@ pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
         directory.join(DATABASE_FILENAME),
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
-    database
-        .pragma_update(None, "journal_mode", "WAL")
+    let journal_mode: String = database
+        .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
         .map_err(storage_error)?;
+    if journal_mode != "wal" {
+        return Err(storage_error(io::Error::other(
+            "could not enable vault WAL",
+        )));
+    }
 
     let transaction = database
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -42,9 +72,15 @@ pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
             ON CONFLICT (singleton) DO NOTHING;",
         )
         .map_err(storage_error)?;
-    let vault = read_identity(&transaction)?;
+    let (id, change_log_epoch) = read_identity(&transaction)?;
+    create_record_schema(&transaction)?;
+    work_store::create_schema(&transaction)?;
     transaction.commit().map_err(storage_error)?;
-    Ok(vault)
+    Ok(Vault {
+        id,
+        change_log_epoch,
+        database: Mutex::new(database),
+    })
 }
 
 pub(super) fn open(directory: &Path) -> Result<Vault, VaultError> {
@@ -59,40 +95,112 @@ pub(super) fn open(directory: &Path) -> Result<Vault, VaultError> {
         Err(error) => return Err(storage_error(error)),
     }
 
-    let database = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut database = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     if !database
         .table_exists(Some("main"), "vault_meta")
         .map_err(storage_error)?
     {
         return Err(VaultError::MissingVault);
     }
-    read_identity(&database)
+    let (id, change_log_epoch) = read_identity(&database)?;
+
+    let has_records = database
+        .table_exists(Some("main"), "record_heads")
+        .map_err(storage_error)?;
+    let has_work = database
+        .table_exists(Some("main"), "task_attempts")
+        .map_err(storage_error)?;
+    if !has_records || !has_work {
+        let transaction = database
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        if !has_records {
+            create_record_schema(&transaction)?;
+        }
+        work_store::create_schema(&transaction)?;
+        transaction.commit().map_err(storage_error)?;
+    }
+
+    Ok(Vault {
+        id,
+        change_log_epoch,
+        database: Mutex::new(database),
+    })
 }
 
 fn connect(path: impl AsRef<Path>, flags: OpenFlags) -> Result<Connection, VaultError> {
     let database = Connection::open_with_flags(path, flags).map_err(storage_error)?;
-    database.busy_timeout(Duration::from_secs(3)).map_err(storage_error)?;
-    database.pragma_update(None, "foreign_keys", true).map_err(storage_error)?;
+    database
+        .busy_timeout(Duration::from_secs(3))
+        .map_err(storage_error)?;
+    database
+        .pragma_update(None, "foreign_keys", true)
+        .map_err(storage_error)?;
     Ok(database)
 }
 
-fn read_identity(database: &Connection) -> Result<Vault, VaultError> {
+fn read_identity(database: &Connection) -> Result<(VaultId, ChangeLogEpoch), VaultError> {
     database
         .query_row(
             "SELECT vault_id, change_log_epoch FROM main.vault_meta WHERE singleton = 1",
             [],
-            |row| {
-                Ok(Vault {
-                    id: VaultId(row.get(0)?),
-                    change_log_epoch: ChangeLogEpoch(row.get(1)?),
-                })
-            },
+            |row| Ok((VaultId(row.get(0)?), ChangeLogEpoch(row.get(1)?))),
         )
         .optional()
         .map_err(storage_error)?
         .ok_or(VaultError::MissingVault)
 }
 
-fn storage_error(error: impl Into<Box<dyn Error + Send + Sync>>) -> VaultError {
+fn create_record_schema(database: &Connection) -> Result<(), VaultError> {
+    database
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS observations (
+                id TEXT PRIMARY KEY NOT NULL,
+                service TEXT NOT NULL,
+                namespace TEXT NOT NULL,
+                object_type TEXT NOT NULL,
+                object_id TEXT NOT NULL,
+                source_version TEXT NOT NULL,
+                capture_selector TEXT NOT NULL,
+                record_json TEXT NOT NULL,
+                UNIQUE (service, namespace, object_type, object_id, source_version, capture_selector)
+            );
+            CREATE TABLE IF NOT EXISTS request_receipts (
+                actor TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                payload_hash TEXT NOT NULL,
+                committed_at TEXT NOT NULL,
+                result_json TEXT NOT NULL,
+                PRIMARY KEY (actor, request_id)
+            );
+            CREATE TABLE IF NOT EXISTS record_versions (
+                sequence INTEGER PRIMARY KEY,
+                item_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                record_json TEXT NOT NULL,
+                UNIQUE (item_id, revision)
+            );
+            CREATE TABLE IF NOT EXISTS record_heads (
+                item_id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL,
+                business_key TEXT,
+                revision INTEGER NOT NULL,
+                UNIQUE (kind, business_key),
+                FOREIGN KEY (item_id, revision) REFERENCES record_versions (item_id, revision)
+            );
+            INSERT INTO record_versions (item_id, kind, revision, record_json)
+            SELECT id, 'observation', 1, record_json FROM observations
+            WHERE NOT EXISTS (SELECT 1 FROM record_heads WHERE item_id = observations.id)
+            ORDER BY rowid;
+            INSERT INTO record_heads (item_id, kind, revision)
+            SELECT id, 'observation', 1 FROM observations
+            WHERE NOT EXISTS (SELECT 1 FROM record_heads WHERE item_id = observations.id);",
+        )
+        .map_err(storage_error)
+}
+
+pub(super) fn storage_error(error: impl Into<Box<dyn Error + Send + Sync>>) -> VaultError {
     VaultError::Storage(error.into())
 }

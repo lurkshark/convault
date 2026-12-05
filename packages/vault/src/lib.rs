@@ -4,7 +4,24 @@ use std::error::Error;
 use std::fmt;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
+#[path = "internal/goal_state.rs"]
+mod goal_state;
 mod internal;
+#[path = "internal/observation.rs"]
+mod observation;
+#[path = "internal/planner.rs"]
+mod planner;
+mod planning;
+mod records;
+mod work;
+#[path = "internal/work.rs"]
+mod work_service;
+
+pub use planning::*;
+pub use records::*;
+pub use work::*;
 
 /// An opaque identity assigned by the host when a vault is initialized.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,14 +71,199 @@ impl Vault {
     pub fn change_log_epoch(&self) -> &ChangeLogEpoch {
         &self.inner.change_log_epoch
     }
+
+    /// Binds an invocation's actor and capabilities to this vault.
+    pub fn session<'vault>(&'vault self, actor: &'vault str, mode: Mode) -> VaultSession<'vault> {
+        VaultSession {
+            vault: &self.inner,
+            actor,
+            mode,
+        }
+    }
 }
 
-/// A failure to initialize or open a vault.
+/// Capabilities the host grants to a caller.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Read,
+    Work,
+    Policy,
+}
+
+/// Operations bound to one vault and one caller.
+#[derive(Debug)]
+pub struct VaultSession<'vault> {
+    vault: &'vault internal::Vault,
+    actor: &'vault str,
+    mode: Mode,
+}
+
+impl VaultSession<'_> {
+    /// Saves a capture or recovers its original result on request replay.
+    pub fn add_observation(&self, args: AddObservation) -> Result<ObservationResult, VaultError> {
+        observation::add(self.vault, self.actor, self.mode, args)
+    }
+
+    /// Reads the current Observation or its exact requested revision.
+    pub fn read_item(
+        &self,
+        item_id: &str,
+        revision: Option<u64>,
+    ) -> Result<Observation, VaultError> {
+        observation::read(self.vault, item_id, revision)
+    }
+
+    /// Retrieves a successful Observation receipt in this actor's request namespace.
+    pub fn get_receipt(&self, request_id: &str) -> Result<Option<Receipt>, VaultError> {
+        observation::receipt(self.vault, self.actor, request_id)
+    }
+}
+
+/// The four-part provider identity of a capture.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SourceRef {
+    pub service: String,
+    pub namespace: String,
+    pub object_type: String,
+    pub object_id: String,
+}
+
+/// Caller-supplied observation arguments.
+#[derive(Clone, Debug, Deserialize)]
+pub struct AddObservation {
+    pub title: String,
+    pub body: String,
+    pub source: SourceRef,
+    pub source_version: Option<String>,
+    #[serde(default = "full_capture")]
+    pub capture_selector: String,
+    pub captured_at: Option<String>,
+    pub source_occurred_at: Option<String>,
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub is_partial: bool,
+    pub request_id: String,
+}
+
+fn full_capture() -> String {
+    String::from("full")
+}
+
+/// The type of the stored record.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordKind {
+    Observation,
+    Trigger,
+    Assessment,
+    Concern,
+    Guardrail,
+    Goal,
+    Task,
+}
+
+/// Lifecycle state of an observation.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationState {
+    Recorded,
+}
+
+/// Recorded provider metadata and the hash of the immutable body.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ObservationPayload {
+    pub source: SourceRef,
+    pub source_version: String,
+    pub capture_selector: String,
+    pub content_hash: String,
+    pub captured_at: Option<String>,
+    pub source_occurred_at: Option<String>,
+    pub source_url: Option<String>,
+    pub is_partial: bool,
+}
+
+/// A relationship pinned to a specific target revision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RecordLink {
+    pub relation: String,
+    pub target_id: String,
+    pub target_revision: u64,
+}
+
+/// An immutable observation in the v0.2 record envelope.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Observation {
+    pub id: String,
+    pub kind: RecordKind,
+    pub title: String,
+    pub summary: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub state: ObservationState,
+    pub revision: u64,
+    pub content_revision: u64,
+    pub created_at: String,
+    pub created_by: String,
+    pub updated_at: String,
+    pub updated_by: String,
+    pub content_updated_at: String,
+    pub content_updated_by: String,
+    pub payload: ObservationPayload,
+    pub links: Vec<RecordLink>,
+}
+
+/// The original result of a successful observation mutation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ObservationResult {
+    pub item: Observation,
+    pub created: bool,
+}
+
+/// A durable receipt for a successful request.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Receipt {
+    pub request_id: String,
+    pub actor: String,
+    pub operation: String,
+    /// SHA-256 of the validated arguments with defaults in compact UTF-8 JSON.
+    /// Object keys are sorted recursively and arrays retain their order.
+    /// The operation and request ID are stored separately.
+    pub payload_hash: String,
+    pub committed_at: String,
+    pub result: ObservationResult,
+}
+
+/// A failure to select or operate on a vault.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum VaultError {
     /// The supplied directory has no initialized vault.
     MissingVault,
+    /// The selected vault has no item with this ID.
+    MissingItem { item_id: String },
+    /// The selected vault has the item but lacks this revision.
+    MissingRevision { item_id: String, revision: u64 },
+    /// An optimistic write expected a different current revision.
+    RevisionConflict {
+        item_id: String,
+        expected_revision: u64,
+        current_revision: u64,
+    },
+    /// The matching claim passed its host deadline.
+    LeaseExpired { task_id: String },
+    /// The caller does not hold the current claim with the supplied token.
+    ClaimReplaced { task_id: String },
+    /// The goal still owns at least one nonterminal task.
+    GoalHasOpenTasks { goal_id: String },
+    /// An argument did not meet the operation's validation requirements.
+    ValidationError { field: &'static str },
+    /// The bound mode does not permit the operation.
+    CapabilityDenied { operation: &'static str },
+    /// The capture key is already associated with different content.
+    SourceVersionConflict { item_id: String },
+    /// A successful request with this key had a different operation or arguments.
+    IdempotencyConflict { request_id: String },
     /// The vault operation failed in the storage layer.
     Storage(Box<dyn Error + Send + Sync>),
 }
@@ -72,6 +274,35 @@ impl fmt::Display for VaultError {
             Self::MissingVault => {
                 formatter.write_str("no initialized vault at the supplied directory")
             }
+            Self::MissingItem { item_id } => write!(formatter, "no item with ID {item_id}"),
+            Self::MissingRevision { item_id, revision } => {
+                write!(formatter, "no revision {revision} for item {item_id}")
+            }
+            Self::RevisionConflict {
+                item_id,
+                expected_revision,
+                current_revision,
+            } => write!(
+                formatter,
+                "item {item_id} has revision {current_revision}, expected {expected_revision}"
+            ),
+            Self::LeaseExpired { task_id } => write!(formatter, "claim for task {task_id} expired"),
+            Self::ClaimReplaced { task_id } => {
+                write!(formatter, "claim for task {task_id} does not match")
+            }
+            Self::GoalHasOpenTasks { goal_id } => {
+                write!(formatter, "goal {goal_id} has open tasks")
+            }
+            Self::ValidationError { field } => write!(formatter, "invalid argument: {field}"),
+            Self::CapabilityDenied { operation } => {
+                write!(formatter, "operation not permitted: {operation}")
+            }
+            Self::SourceVersionConflict { item_id } => {
+                write!(formatter, "capture body conflicts with item {item_id}")
+            }
+            Self::IdempotencyConflict { request_id } => {
+                write!(formatter, "request key already used: {request_id}")
+            }
             Self::Storage(error) => write!(formatter, "vault storage error: {error}"),
         }
     }
@@ -80,8 +311,8 @@ impl fmt::Display for VaultError {
 impl Error for VaultError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::MissingVault => None,
             Self::Storage(error) => Some(error.as_ref()),
+            _ => None,
         }
     }
 }
