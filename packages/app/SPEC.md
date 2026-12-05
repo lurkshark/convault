@@ -26,6 +26,12 @@ Two eligible CLI workers racing for one task MUST observe exactly one live claim
 ### APP-004
 Across CLI invocations a supported Assessment created before any goal MUST be reusable by multiple work records. Resolve its exact basis after editing a supporting record, and verify intervening reads preserve the edit revision and freshness. Demonstrate a clearly labeled unsupported hypothesis, rejection of unexplained empty basis and distinct active competing interpretations. Show the isolated second vault and enforcement of policy permissions.
 
+### APP-005
+Every exec envelope MUST include commit_status (none, committed, partial) and compact receipts containing operation, request_id and committed status. When a second ordinary call fails or result serialization or timeout fails after a write, report the earlier commit and permit receipt recovery by a fresh process.
+
+### APP-006
+Across CLI processes a discarded completion reply MUST replay its original result and changed arguments conflict. Run the supplied completion batch with a stale token, observe unchanged evidence, feed, owner and missing receipt, then complete it successfully. Page filtered changes through identical commit timestamps and an empty matching page while new events arrive. An interrupted planner resumes from its explicitly acknowledged cursor while reads leave the feed quiet. Preserve the explicit evaluation with the external episode still open.
+
 ## Decisions
 
 - execute-local-program: An execution against an uninitialized directory reports `VAULT_NOT_INITIALIZED` in its JSON envelope, with a generated invocation ID and `vault_id` set to null.
@@ -35,3 +41,5 @@ Across CLI invocations a supported Assessment created before any goal MUST be re
 - execute-local-program: Exit status 2 identifies invalid CLI arguments or unreadable or malformed execution inputs. A guest timeout uses status 124 and `timed_out` in the envelope, while other failures use status 1.
 
 - execute-local-program: The guest receives an empty `args` object by default. An args file must contain a JSON object and is bounded by the runtime's default memory budget. Python source is capped at 256 KiB.
+
+- recover-cli-execution: Report replay identity on each receipt using the boolean replayed field. The caller can inspect that field after losing an earlier response while the historical result stays identical.

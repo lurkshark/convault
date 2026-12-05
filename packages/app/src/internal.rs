@@ -6,7 +6,7 @@ use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use runtime::{Execution, ExecutionError, Limits, Runtime};
+use runtime::{CommitStatus, ExecutionError, ExecutionReport, Limits, Runtime};
 use serde_json::{Map, Value, json};
 use vault::{Mode, Vault, VaultError};
 
@@ -124,7 +124,7 @@ impl Exec {
         })
     }
 
-    fn execute(self, vault: &Vault) -> Result<Execution, ExecutionError> {
+    fn execute(self, vault: &Vault) -> Result<ExecutionReport, ExecutionError> {
         let limits = Limits::default();
         let source = self.source.read()?;
         let args = match self.args_file {
@@ -140,7 +140,7 @@ impl Exec {
             None => Map::new(),
         };
         let session = vault.session(&self.actor, self.mode);
-        Runtime::new()?.execute(&session, &source, args, limits)
+        Ok(Runtime::new()?.execute_with_receipts(&session, &source, args, limits))
     }
 }
 
@@ -237,9 +237,31 @@ fn invocation_id() -> String {
 fn report(
     invocation_id: &str,
     vault_id: Option<&str>,
-    execution: Result<Execution, ExecutionError>,
+    execution: Result<ExecutionReport, ExecutionError>,
 ) -> ExitCode {
-    let (status, exit, result, stdout, error) = match execution {
+    let report = execution.unwrap_or_else(|error| ExecutionReport {
+        result: Err(error),
+        receipts: Vec::new(),
+        commit_status: CommitStatus::None,
+    });
+    let commit_status = match report.commit_status {
+        CommitStatus::None => "none",
+        CommitStatus::Committed => "committed",
+        CommitStatus::Partial => "partial",
+    };
+    let receipts: Vec<_> = report
+        .receipts
+        .into_iter()
+        .map(|receipt| {
+            json!({
+                "request_id": receipt.request_id,
+                "operation": receipt.operation,
+                "committed": true,
+                "replayed": receipt.replayed,
+            })
+        })
+        .collect();
+    let (status, exit, result, stdout, error) = match report.result {
         Ok(execution) => (
             "succeeded",
             0,
@@ -270,6 +292,8 @@ fn report(
         "vault_id": vault_id,
         "invocation_id": invocation_id,
         "execution_status": status,
+        "commit_status": commit_status,
+        "receipts": receipts,
         "result": result,
         "stdout": stdout,
         "error": error,
