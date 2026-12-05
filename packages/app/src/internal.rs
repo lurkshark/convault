@@ -6,14 +6,21 @@ use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use runtime::{CommitStatus, ExecutionError, ExecutionReport, Limits, Runtime};
+use runtime::{
+    CommitStatus, ExecutionError, ExecutionReport, InvocationMetadata, InvocationReport, Limits,
+    Runtime,
+};
 use serde_json::{Map, Value, json};
 use vault::{Mode, Vault, VaultError};
 
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const USAGE: &str = "Usage: context-vault init DIRECTORY\n\
     context-vault --vault DIRECTORY --actor LABEL --mode read|work|policy exec \
-    (--file FILE | -c SOURCE) [--args-file FILE]";
+    (--file FILE | -c SOURCE) [--args-file FILE]\n\
+    context-vault --vault DIRECTORY --actor LABEL --mode read|work|policy run ALIAS \
+    [--args-file FILE] [--expected-revision REVISION]\n\
+    context-vault --vault DIRECTORY describe [TOPIC]\n\
+    context-vault --vault DIRECTORY procedures list";
 
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut args = args.peekable();
@@ -21,10 +28,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         return initialize(args);
     }
 
-    let invocation_id = invocation_id();
-    let command = match Exec::parse(args) {
+    let command = match Command::parse(args) {
         Ok(command) => command,
-        Err(error) => return report(&invocation_id, None, Err(error)),
+        Err(error) => return report(None, Err(error)),
     };
     let vault = match Vault::open(&command.vault) {
         Ok(vault) => vault,
@@ -33,14 +39,10 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
                 VaultError::MissingVault => "VAULT_NOT_INITIALIZED",
                 _ => "VAULT_OPEN_FAILED",
             };
-            return report(&invocation_id, None, Err(failure(code, error.to_string())));
+            return report(None, Err(failure(code, error.to_string())));
         }
     };
-    report(
-        &invocation_id,
-        Some(vault.id().as_str()),
-        command.execute(&vault),
-    )
+    report(Some(vault.id().as_str()), command.execute(&vault))
 }
 
 fn initialize(mut args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -61,12 +63,25 @@ fn initialize(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
-struct Exec {
+struct Command {
     vault: PathBuf,
     actor: String,
     mode: Mode,
-    source: Source,
-    args_file: Option<PathBuf>,
+    action: Action,
+}
+
+enum Action {
+    Exec {
+        source: Source,
+        args_file: Option<PathBuf>,
+    },
+    Run {
+        alias: String,
+        args_file: Option<PathBuf>,
+        expected_revision: Option<u64>,
+    },
+    Describe(Option<String>),
+    ListProcedures,
 }
 
 enum Source {
@@ -74,33 +89,102 @@ enum Source {
     File(PathBuf),
 }
 
-impl Exec {
-    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self, ExecutionError> {
+impl Command {
+    fn parse(args: impl Iterator<Item = OsString>) -> Result<Self, ExecutionError> {
+        let mut args = args.peekable();
         let (mut vault, mut actor, mut mode) = (None, None, None);
-        loop {
-            match args.next().as_deref().and_then(OsStr::to_str) {
-                Some("--vault") => read_option(&mut vault, "--vault", &mut args)?,
-                Some("--actor") => read_option(&mut actor, "--actor", &mut args)?,
-                Some("--mode") => read_option(&mut mode, "--mode", &mut args)?,
-                Some("exec") => break,
-                _ => return Err(invalid_arguments("expected vault options followed by exec")),
-            }
+        while let Some(flag) = args.peek().and_then(|arg| arg.to_str()) {
+            let (slot, name) = match flag {
+                "--vault" => (&mut vault, "--vault"),
+                "--actor" => (&mut actor, "--actor"),
+                "--mode" => (&mut mode, "--mode"),
+                _ => break,
+            };
+            args.next();
+            read_option(slot, name, &mut args)?;
         }
         let vault = vault
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
             .ok_or_else(|| invalid_arguments("--vault requires a directory"))?;
-        let actor = actor
-            .and_then(|label| label.into_string().ok())
-            .filter(|label| !label.trim().is_empty())
-            .ok_or_else(|| invalid_arguments("--actor requires a nonempty UTF-8 label"))?;
-        let mode = match mode.as_deref().and_then(OsStr::to_str) {
-            Some("read") => Mode::Read,
-            Some("work") => Mode::Work,
-            Some("policy") => Mode::Policy,
-            _ => return Err(invalid_arguments("--mode must be read, work, or policy")),
+        let action = match args.next().as_deref().and_then(OsStr::to_str) {
+            Some("exec") => Action::parse_exec(args)?,
+            Some("run") => Action::parse_run(args)?,
+            Some("describe") => {
+                let topic = args
+                    .next()
+                    .map(|value| positional_text(value, "TOPIC"))
+                    .transpose()?;
+                if args.next().is_some() {
+                    return Err(invalid_arguments("describe accepts at most one topic"));
+                }
+                Action::Describe(topic)
+            }
+            Some("procedures") => {
+                if !args.next().is_some_and(|arg| arg == "list") || args.next().is_some() {
+                    return Err(invalid_arguments("expected procedures list"));
+                }
+                Action::ListProcedures
+            }
+            _ => {
+                return Err(invalid_arguments(
+                    "expected exec, run, describe, or procedures list",
+                ));
+            }
         };
+        let (actor, mode) = match action {
+            Action::Exec { .. } | Action::Run { .. } => explicit_authority(actor, mode)?,
+            Action::Describe(_) | Action::ListProcedures => {
+                let (actor, _) = explicit_authority(
+                    actor.or_else(|| Some("cli".into())),
+                    mode.or_else(|| Some("read".into())),
+                )?;
+                (actor, Mode::Read)
+            }
+        };
+        Ok(Self {
+            vault,
+            actor,
+            mode,
+            action,
+        })
+    }
 
+    fn execute(self, vault: &Vault) -> Result<InvocationReport, ExecutionError> {
+        let limits = Limits::default();
+        let session = vault.session(&self.actor, self.mode);
+        Ok(match self.action {
+            Action::Exec { source, args_file } => {
+                let source = source.read()?;
+                let args = read_args(args_file, limits)?;
+                Runtime::new()?.execute_with_metadata(&session, &source, args, limits)
+            }
+            Action::Run {
+                alias,
+                args_file,
+                expected_revision,
+            } => {
+                let args = read_args(args_file, limits)?;
+                Runtime::new()?.run(&session, &alias, args, expected_revision, limits)
+            }
+            Action::Describe(topic) => Runtime::new()?.execute_with_metadata(
+                &session,
+                "import context\ncontext.describe(args['topic'])",
+                Map::from_iter([("topic".into(), json!(topic))]),
+                limits,
+            ),
+            Action::ListProcedures => Runtime::new()?.execute_with_metadata(
+                &session,
+                "import context\ncontext.list_procedures()",
+                Map::new(),
+                limits,
+            ),
+        })
+    }
+}
+
+impl Action {
+    fn parse_exec(mut args: impl Iterator<Item = OsString>) -> Result<Self, ExecutionError> {
         let (mut file, mut inline, mut args_file) = (None, None, None);
         while let Some(flag) = args.next() {
             match flag.to_str() {
@@ -115,33 +199,81 @@ impl Exec {
             (None, Some(inline)) => Source::Inline(inline),
             _ => return Err(invalid_arguments("specify exactly one of --file and -c")),
         };
-        Ok(Self {
-            vault,
-            actor,
-            mode,
+        Ok(Self::Exec {
             source,
             args_file: args_file.map(PathBuf::from),
         })
     }
 
-    fn execute(self, vault: &Vault) -> Result<ExecutionReport, ExecutionError> {
-        let limits = Limits::default();
-        let source = self.source.read()?;
-        let args = match self.args_file {
-            Some(path) => {
-                let bytes = read_input(open_input(&path)?, "args file", limits.max_memory_bytes)?;
-                serde_json::from_slice(&bytes).map_err(|error| {
-                    failure(
-                        "INPUT_ERROR",
-                        format!("expected a JSON object in --args-file: {error}"),
-                    )
-                })?
+    fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Self, ExecutionError> {
+        let alias = args
+            .next()
+            .ok_or_else(|| invalid_arguments("run requires an alias"))?;
+        let alias = positional_text(alias, "ALIAS")?;
+        let (mut args_file, mut revision) = (None, None);
+        while let Some(flag) = args.next() {
+            match flag.to_str() {
+                Some("--args-file") => read_option(&mut args_file, "--args-file", &mut args)?,
+                Some("--expected-revision") => {
+                    read_option(&mut revision, "--expected-revision", &mut args)?
+                }
+                _ => return Err(invalid_arguments(format!("unexpected option {flag:?}"))),
             }
-            None => Map::new(),
-        };
-        let session = vault.session(&self.actor, self.mode);
-        Ok(Runtime::new()?.execute_with_receipts(&session, &source, args, limits))
+        }
+        let expected_revision = revision
+            .map(|value| {
+                value
+                    .to_str()
+                    .and_then(|text| text.parse().ok())
+                    .ok_or_else(|| {
+                        invalid_arguments("--expected-revision requires a nonnegative integer")
+                    })
+            })
+            .transpose()?;
+        Ok(Self::Run {
+            alias,
+            args_file: args_file.map(PathBuf::from),
+            expected_revision,
+        })
     }
+}
+
+fn explicit_authority(
+    actor: Option<OsString>,
+    mode: Option<OsString>,
+) -> Result<(String, Mode), ExecutionError> {
+    let actor = actor
+        .and_then(|label| label.into_string().ok())
+        .filter(|label| !label.trim().is_empty())
+        .ok_or_else(|| invalid_arguments("--actor requires a nonempty UTF-8 label"))?;
+    let mode = match mode.as_deref().and_then(OsStr::to_str) {
+        Some("read") => Mode::Read,
+        Some("work") => Mode::Work,
+        Some("policy") => Mode::Policy,
+        _ => return Err(invalid_arguments("--mode must be read, work, or policy")),
+    };
+    Ok((actor, mode))
+}
+
+fn positional_text(value: OsString, name: &str) -> Result<String, ExecutionError> {
+    value
+        .into_string()
+        .ok()
+        .filter(|text| !text.trim().is_empty() && !text.starts_with('-'))
+        .ok_or_else(|| invalid_arguments(format!("expected a nonempty UTF-8 {name}")))
+}
+
+fn read_args(path: Option<PathBuf>, limits: Limits) -> Result<Map<String, Value>, ExecutionError> {
+    let Some(path) = path else {
+        return Ok(Map::new());
+    };
+    let bytes = read_input(open_input(&path)?, "args file", limits.max_memory_bytes)?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        failure(
+            "INPUT_ERROR",
+            format!("expected a JSON object in --args-file: {error}"),
+        )
+    })
 }
 
 impl Source {
@@ -235,21 +367,32 @@ fn invocation_id() -> String {
 }
 
 fn report(
-    invocation_id: &str,
     vault_id: Option<&str>,
-    execution: Result<ExecutionReport, ExecutionError>,
+    invocation: Result<InvocationReport, ExecutionError>,
 ) -> ExitCode {
-    let report = execution.unwrap_or_else(|error| ExecutionReport {
-        result: Err(error),
-        receipts: Vec::new(),
-        commit_status: CommitStatus::None,
+    let InvocationReport {
+        execution,
+        metadata,
+    } = invocation.unwrap_or_else(|error| InvocationReport {
+        execution: ExecutionReport {
+            result: Err(error),
+            receipts: Vec::new(),
+            commit_status: CommitStatus::None,
+        },
+        metadata: InvocationMetadata {
+            invocation_id: invocation_id(),
+            procedures: Vec::new(),
+            host_calls: 0,
+            returned_bytes: 0,
+            result_bytes: 0,
+        },
     });
-    let commit_status = match report.commit_status {
+    let commit_status = match execution.commit_status {
         CommitStatus::None => "none",
         CommitStatus::Committed => "committed",
         CommitStatus::Partial => "partial",
     };
-    let receipts: Vec<_> = report
+    let receipts: Vec<_> = execution
         .receipts
         .into_iter()
         .map(|receipt| {
@@ -261,7 +404,18 @@ fn report(
             })
         })
         .collect();
-    let (status, exit, result, stdout, error) = match report.result {
+    let procedures: Vec<_> = metadata
+        .procedures
+        .into_iter()
+        .map(|procedure| {
+            json!({
+                "alias": procedure.alias,
+                "revision": procedure.revision,
+                "source_hash": procedure.source_hash,
+            })
+        })
+        .collect();
+    let (status, exit, result, stdout, error) = match execution.result {
         Ok(execution) => (
             "succeeded",
             0,
@@ -290,8 +444,14 @@ fn report(
     let envelope = json!({
         "api_version": "context-vault/0.2",
         "vault_id": vault_id,
-        "invocation_id": invocation_id,
+        "invocation_id": metadata.invocation_id,
         "execution_status": status,
+        "metadata": {
+            "procedures": procedures,
+            "host_calls": metadata.host_calls,
+            "returned_bytes": metadata.returned_bytes,
+            "result_bytes": metadata.result_bytes,
+        },
         "commit_status": commit_status,
         "receipts": receipts,
         "result": result,
