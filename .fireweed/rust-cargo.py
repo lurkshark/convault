@@ -85,7 +85,7 @@ def check_boundaries():
             raise ValueError(f"no Cargo workspace package in {module['dir']}")
         by_package_id[package["id"]] = directory
         for dependency in package["dependencies"]:
-            if dependency["path"] is None:
+            if dependency.get("path") is None:
                 continue
             target = modules.get(Path(dependency["path"]).resolve())
             if target and target["name"] not in module["depends_on"]:
@@ -105,11 +105,11 @@ def check_boundaries():
         module = modules[directory]
         eval_dir = directory / "tests"
         for source in test_sources(Path(artifact["executable"])):
-            if source.is_relative_to(eval_dir):
+            if eval_dir in source.parents:
                 continue
-            if source.is_relative_to(ROOT):
+            if ROOT in source.parents:
                 owner = next((other for path, other in modules.items()
-                              if source.is_relative_to(path)), None)
+                              if path in source.parents), None)
                 if owner and owner != module and owner["name"] not in module["depends_on"]:
                     violations.add(
                         f"{module['name']}: undeclared dependency on {owner['name']} "

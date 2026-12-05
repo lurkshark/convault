@@ -1,24 +1,19 @@
 # Project status
 
-Milestone 1 is ready to start. The `app` and `vault` Cargo packages contain
-Fireweed scaffolds. The first queued change, `bind-local-vault`, specifies
-durable identity and explicit selection. Its implementation and evals are pending.
+Milestone 1 is in progress. The applied `bind-local-vault` change gives each explicitly selected directory durable identity and its own change-log epoch. The remaining Fireweed queue follows the Observation path through Monty and the CLI, then adds planning, claims, evidence, briefs and goal evaluation.
 
-The repository selects a Rust host and Monty Python guests. Keep SQLite and
-semantic mutations together in `vault`, and wire the CLI in `app`. The
-[roadmap](ROADMAP.md#module-boundaries) assigns the remaining modules as their
-first consumers land.
+## Executed verification
 
-## Verification
-
-| Scope | Evidence | Status |
+| Scope | Spec IDs and eval | Result |
 | --- | --- | --- |
-| Rust scaffold | Bootstrap ran `fireweed doctor --no-agent` and `fireweed ci HEAD..HEAD --no-doctor`. | Passed on the bootstrap workspace |
-| First change | `fireweed check` and `fireweed show vault --projected` | Queue validated and both proposed behaviors appear in the projection |
-| Handoff experiments | [Original validation](handoff/reviews/VALIDATION.md) and [v0.2 addendum](handoff/reviews/ASSESSMENT_ADDENDUM.md) | Previously executed against the handoff prototypes and fixtures |
-| Production acceptance | [Checks 1–24 by milestone](ROADMAP.md#acceptance-coverage) | All planned. Record spec IDs, evals and command results here as milestones land. |
+| Durable binding | VLT-001, VLT-002 in `packages/vault/tests/bind_local_vault.rs` | Three fail-first cases, then three passes in `fireweed verify bind-local-vault` and `fireweed done bind-local-vault`. Includes a child-process reopen, competing directories and missing vaults. |
+| SQLite selection | `SELECT sqlite_version()` through the locked bundled rusqlite library | 3.54.1 on macOS arm64. Vault initialization selects WAL. Connections enable foreign keys and a three-second busy timeout. |
+| Runtime selection | Standalone Rust checkout/import/callback probe against `monty-runtime 1.7.0` | monty-pool 1.7.0 imported context, suspended at read_item and returned a dictionary whose revision the guest read. The worker needed a resolved path. The Rust client requires Rust 1.98, now pinned in the workspace. |
 
-## Next step
+The foundation passed `fireweed ci origin/main..HEAD`, including the doctor canaries. The boundary hook handles the macOS system Python used in scratch.
 
-Use the [milestone 1 prompt](ROADMAP.md#1-one-reliable-work-loop) to apply the
-vault change and drive the Sentry workflow through the CLI in separate processes.
+## Acceptance
+
+Production checks 1, 4–7, 21 and 23 await the process-level work-loop evals. The [prototype validation](handoff/reviews/VALIDATION.md) and [Assessment addendum](handoff/reviews/ASSESSMENT_ADDENDUM.md) describe separate handoff experiments.
+
+Next queued change: `capture-observation`. The Fireweed boundary hook now accepts Cargo registry dependencies whose metadata omits the path field. The restored vault implementation passed the corrected hook.
