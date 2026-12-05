@@ -1,0 +1,239 @@
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::Serialize;
+
+use crate::{Change, ItemSummary, ListItems, Record, RecordKind, VaultError};
+
+use super::{requests::Write, storage_error};
+
+pub(crate) fn insert(
+    database: &Transaction<'_>,
+    item_id: &str,
+    kind: RecordKind,
+    business_key: Option<&str>,
+    item: &impl Serialize,
+) -> Result<(), VaultError> {
+    append(database, item_id, kind, 1, item)?;
+    database
+        .execute(
+            "INSERT INTO record_heads (item_id, kind, business_key, revision)
+             VALUES (?1, ?2, ?3, 1)",
+            params![item_id, kind_name(kind), business_key],
+        )
+        .map_err(storage_error)?;
+    Ok(())
+}
+
+pub(crate) fn update(
+    database: &Transaction<'_>,
+    item_id: &str,
+    kind: RecordKind,
+    revision: u64,
+    item: &impl Serialize,
+) -> Result<(), VaultError> {
+    let revision = i64::try_from(revision).map_err(storage_error)?;
+    append(database, item_id, kind, revision, item)?;
+    database
+        .execute(
+            "UPDATE record_heads SET revision = ?2 WHERE item_id = ?1",
+            params![item_id, revision],
+        )
+        .map_err(storage_error)?;
+    Ok(())
+}
+
+fn append(
+    database: &Transaction<'_>,
+    item_id: &str,
+    kind: RecordKind,
+    revision: i64,
+    item: &impl Serialize,
+) -> Result<(), VaultError> {
+    let record_json = serde_json::to_string(item).map_err(storage_error)?;
+    database
+        .execute(
+            "INSERT INTO record_versions (item_id, kind, revision, record_json)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![item_id, kind_name(kind), revision, record_json],
+        )
+        .map_err(storage_error)?;
+    Ok(())
+}
+
+pub(crate) fn read(
+    database: &Connection,
+    item_id: &str,
+    revision: Option<u64>,
+) -> Result<Record, VaultError> {
+    // SQLite uses signed integers. Any larger requested revision is necessarily absent.
+    let selected = revision.map(|value| i64::try_from(value).unwrap_or(-1));
+    let record_json: Option<String> = database
+        .query_row(
+            "SELECT v.record_json FROM record_heads h
+             LEFT JOIN record_versions v
+               ON v.item_id = h.item_id AND v.revision = coalesce(?2, h.revision)
+             WHERE h.item_id = ?1",
+            params![item_id, selected],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?
+        .ok_or_else(|| VaultError::MissingItem {
+            item_id: item_id.into(),
+        })?;
+    match (record_json, revision) {
+        (Some(json), _) => serde_json::from_str(&json).map_err(storage_error),
+        (None, Some(revision)) => Err(VaultError::MissingRevision {
+            item_id: item_id.into(),
+            revision,
+        }),
+        (None, None) => Err(storage_error(std::io::Error::other(
+            "missing current record",
+        ))),
+    }
+}
+
+pub(crate) fn by_key(
+    database: &Connection,
+    kind: RecordKind,
+    business_key: &str,
+) -> Result<Option<Record>, VaultError> {
+    let record_json: Option<String> = database
+        .query_row(
+            "SELECT v.record_json FROM record_heads h JOIN record_versions v
+               ON v.item_id = h.item_id AND v.revision = h.revision
+             WHERE h.kind = ?1 AND h.business_key = ?2",
+            params![kind_name(kind), business_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    record_json
+        .map(|json| serde_json::from_str(&json).map_err(storage_error))
+        .transpose()
+}
+
+pub(crate) fn summaries(
+    database: &Connection,
+    args: &ListItems,
+    after: &str,
+) -> Result<Vec<ItemSummary>, VaultError> {
+    let state = serde_json::to_string(&args.state).map_err(storage_error)?;
+    let tags =
+        serde_json::to_string(args.tags.as_deref().unwrap_or_default()).map_err(storage_error)?;
+    let mut statement = database
+        .prepare(
+            "SELECT v.record_json
+             FROM record_heads h JOIN record_versions v
+               ON v.item_id = h.item_id AND v.revision = h.revision
+             WHERE h.item_id > ?1 AND (?2 IS NULL OR h.kind = ?2)
+               AND (json_type(?3) = 'null' OR json_extract(v.record_json, '$.state') = json_extract(?3, '$'))
+               AND (?4 IS NULL OR json_extract(v.record_json, '$.payload.goal_id') = ?4)
+               AND NOT EXISTS (
+                   SELECT 1 FROM json_each(?5) requested
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM json_each(v.record_json, '$.tags') stored
+                       WHERE stored.value = requested.value
+                   )
+               )
+             ORDER BY h.item_id LIMIT ?6",
+        )
+        .map_err(storage_error)?;
+    let mut rows = statement
+        .query(params![
+            after,
+            args.kind.map(kind_name),
+            state,
+            args.goal_id,
+            tags,
+            (args.limit + 1) as i64,
+        ])
+        .map_err(storage_error)?;
+    let mut summaries = Vec::new();
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let json: String = row.get(0).map_err(storage_error)?;
+        summaries.push(serde_json::from_str(&json).map_err(storage_error)?);
+    }
+    Ok(summaries)
+}
+
+pub(crate) fn latest_sequence(database: &Connection) -> Result<i64, VaultError> {
+    database
+        .query_row(
+            "SELECT coalesce(max(sequence), 0) FROM record_versions",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)
+}
+
+pub(crate) fn scan_changes(
+    database: &Connection,
+    after: i64,
+    through: i64,
+    limit: usize,
+) -> Result<Vec<(i64, Change)>, VaultError> {
+    let mut statement = database
+        .prepare(
+            "SELECT sequence, item_id, kind, revision FROM record_versions
+             WHERE sequence > ?1 AND sequence <= ?2 ORDER BY sequence LIMIT ?3",
+        )
+        .map_err(storage_error)?;
+    let mut rows = statement
+        .query(params![after, through, limit as i64])
+        .map_err(storage_error)?;
+    let mut changes = Vec::new();
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let kind: String = row.get(2).map_err(storage_error)?;
+        changes.push((
+            row.get(0).map_err(storage_error)?,
+            Change {
+                item_id: row.get(1).map_err(storage_error)?,
+                kind: serde_json::from_value(serde_json::Value::String(kind))
+                    .map_err(storage_error)?,
+                revision: u64::try_from(row.get::<_, i64>(3).map_err(storage_error)?)
+                    .map_err(storage_error)?,
+            },
+        ));
+    }
+    Ok(changes)
+}
+
+pub(crate) fn new_id(database: &Connection, prefix: &str) -> Result<String, VaultError> {
+    database
+        .query_row(
+            "SELECT ?1 || '_' || lower(hex(randomblob(16)))",
+            [prefix],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)
+}
+
+pub(crate) fn revision_timestamp(
+    write: &Write<'_, '_>,
+    previous: &str,
+) -> Result<String, VaultError> {
+    if write.timestamp > previous {
+        return Ok(write.timestamp.into());
+    }
+    // Independent writes can share the same clock tick.
+    write
+        .database
+        .query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1, '+0.001 seconds')",
+            [previous],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)
+}
+
+fn kind_name(kind: RecordKind) -> &'static str {
+    match kind {
+        RecordKind::Observation => "observation",
+        RecordKind::Trigger => "trigger",
+        RecordKind::Assessment => "assessment",
+        RecordKind::Concern => "concern",
+        RecordKind::Guardrail => "guardrail",
+        RecordKind::Goal => "goal",
+        RecordKind::Task => "task",
+    }
+}

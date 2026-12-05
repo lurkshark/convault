@@ -10,6 +10,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use super::{ChangeLogEpoch, VaultError, VaultId};
 
+pub(super) mod record_store;
+pub(super) mod requests;
+
 const DATABASE_FILENAME: &str = "vault.sqlite3";
 
 pub(super) struct Vault {
@@ -98,9 +101,9 @@ pub(super) fn open(directory: &Path) -> Result<Vault, VaultError> {
     }
     let (id, change_log_epoch) = read_identity(&database)?;
 
-    // Both record tables are introduced together in one transaction.
+    // The head table and the migration of existing captures are committed together.
     if !database
-        .table_exists(Some("main"), "request_receipts")
+        .table_exists(Some("main"), "record_heads")
         .map_err(storage_error)?
     {
         let transaction = database
@@ -162,7 +165,30 @@ fn create_record_schema(database: &Connection) -> Result<(), VaultError> {
                 committed_at TEXT NOT NULL,
                 result_json TEXT NOT NULL,
                 PRIMARY KEY (actor, request_id)
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS record_versions (
+                sequence INTEGER PRIMARY KEY,
+                item_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                record_json TEXT NOT NULL,
+                UNIQUE (item_id, revision)
+            );
+            CREATE TABLE IF NOT EXISTS record_heads (
+                item_id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL,
+                business_key TEXT,
+                revision INTEGER NOT NULL,
+                UNIQUE (kind, business_key),
+                FOREIGN KEY (item_id, revision) REFERENCES record_versions (item_id, revision)
+            );
+            INSERT INTO record_versions (item_id, kind, revision, record_json)
+            SELECT id, 'observation', 1, record_json FROM observations
+            WHERE NOT EXISTS (SELECT 1 FROM record_heads WHERE item_id = observations.id)
+            ORDER BY rowid;
+            INSERT INTO record_heads (item_id, kind, revision)
+            SELECT id, 'observation', 1 FROM observations
+            WHERE NOT EXISTS (SELECT 1 FROM record_heads WHERE item_id = observations.id);",
         )
         .map_err(storage_error)
 }

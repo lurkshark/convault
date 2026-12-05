@@ -1,11 +1,11 @@
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
-use crate::internal::{Vault, storage_error};
+use crate::internal::requests::Write;
+use crate::internal::{Vault, record_store, requests, storage_error};
 use crate::{
     AddObservation, Mode, Observation, ObservationPayload, ObservationResult, ObservationState,
-    Receipt, RecordKind, VaultError,
+    Receipt, RecordKind, VaultError, VaultSession,
 };
 
 const OPERATION: &str = "add_observation";
@@ -22,48 +22,22 @@ pub(super) fn add(
         });
     }
     validate(&args)?;
-    let payload_hash = hash_arguments(&args)?;
-    let content_hash = sha256(args.body.as_bytes());
-
-    let mut database = vault.database()?;
-    // Reserve the writer before checking either key so independent handles arbitrate together.
-    let transaction = database
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(storage_error)?;
-    if let Some(stored) = find_receipt(&transaction, actor, &args.request_id)? {
-        if stored.operation != OPERATION || stored.payload_hash != payload_hash {
-            return Err(VaultError::IdempotencyConflict {
-                request_id: args.request_id,
-            });
-        }
-        return serde_json::from_str(&stored.result_json).map_err(storage_error);
-    }
-
-    let timestamp: String = transaction
-        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |row| {
-            row.get(0)
-        })
-        .map_err(storage_error)?;
+    let arguments = json!({
+        "title": args.title,
+        "body": args.body,
+        "source": args.source,
+        "source_version": args.source_version,
+        "capture_selector": args.capture_selector,
+        "captured_at": args.captured_at,
+        "source_occurred_at": args.source_occurred_at,
+        "source_url": args.source_url,
+        "is_partial": args.is_partial,
+    });
+    let session = VaultSession { vault, actor, mode };
     let request_id = args.request_id.clone();
-    let result = capture(&transaction, actor, args, content_hash, &timestamp)?;
-    let result_json = serde_json::to_string(&result).map_err(storage_error)?;
-    transaction
-        .execute(
-            "INSERT INTO request_receipts
-                (actor, request_id, operation, payload_hash, committed_at, result_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                actor,
-                request_id,
-                OPERATION,
-                payload_hash,
-                timestamp,
-                result_json
-            ],
-        )
-        .map_err(storage_error)?;
-    transaction.commit().map_err(storage_error)?;
-    Ok(result)
+    requests::commit(&session, OPERATION, &request_id, arguments, |write| {
+        capture(write, args)
+    })
 }
 
 pub(super) fn read(
@@ -100,20 +74,23 @@ pub(super) fn receipt(
     actor: &str,
     request_id: &str,
 ) -> Result<Option<Receipt>, VaultError> {
-    let Some(stored) = find_receipt(&*vault.database()?, actor, request_id)? else {
+    let Some(stored) = requests::find(&*vault.database()?, actor, request_id)?
+        .filter(|stored| stored.operation == OPERATION)
+    else {
         return Ok(None);
     };
+    let result = stored.decode()?;
     Ok(Some(Receipt {
         actor: actor.into(),
         request_id: request_id.into(),
         operation: stored.operation,
         payload_hash: stored.payload_hash,
         committed_at: stored.committed_at,
-        result: serde_json::from_str(&stored.result_json).map_err(storage_error)?,
+        result,
     }))
 }
 
-fn validate(args: &AddObservation) -> Result<(), VaultError> {
+pub(super) fn validate(args: &AddObservation) -> Result<(), VaultError> {
     for (field, value) in [
         ("request_id", &args.request_id),
         ("source.service", &args.source.service),
@@ -130,64 +107,14 @@ fn validate(args: &AddObservation) -> Result<(), VaultError> {
     Ok(())
 }
 
-fn hash_arguments(args: &AddObservation) -> Result<String, VaultError> {
-    let mut arguments = json!({
-        "title": args.title,
-        "body": args.body,
-        "source": args.source,
-        "source_version": args.source_version,
-        "capture_selector": args.capture_selector,
-        "captured_at": args.captured_at,
-        "source_occurred_at": args.source_occurred_at,
-        "source_url": args.source_url,
-        "is_partial": args.is_partial,
-    });
-    arguments.sort_all_objects();
-    let encoded = serde_json::to_vec(&arguments).map_err(storage_error)?;
-    Ok(sha256(&encoded))
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-struct StoredReceipt {
-    operation: String,
-    payload_hash: String,
-    committed_at: String,
-    result_json: String,
-}
-
-fn find_receipt(
-    database: &Connection,
-    actor: &str,
-    request_id: &str,
-) -> Result<Option<StoredReceipt>, VaultError> {
-    database
-        .query_row(
-            "SELECT operation, payload_hash, committed_at, result_json
-             FROM request_receipts WHERE actor = ?1 AND request_id = ?2",
-            params![actor, request_id],
-            |row| {
-                Ok(StoredReceipt {
-                    operation: row.get(0)?,
-                    payload_hash: row.get(1)?,
-                    committed_at: row.get(2)?,
-                    result_json: row.get(3)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(storage_error)
-}
-
-fn capture(
-    transaction: &Transaction<'_>,
-    actor: &str,
+pub(super) fn capture(
+    write: &Write<'_, '_>,
     args: AddObservation,
-    content_hash: String,
-    timestamp: &str,
 ) -> Result<ObservationResult, VaultError> {
+    let transaction = write.database;
+    let actor = write.actor;
+    let timestamp = write.timestamp;
+    let content_hash = requests::sha256(args.body.as_bytes());
     let source = args.source;
     let source_version = args.source_version.unwrap_or_else(|| content_hash.clone());
     let existing: Option<String> = transaction
@@ -218,11 +145,7 @@ fn capture(
         });
     }
 
-    let id = transaction
-        .query_row("SELECT 'obs_' || lower(hex(randomblob(16)))", [], |row| {
-            row.get(0)
-        })
-        .map_err(storage_error)?;
+    let id = record_store::new_id(transaction, "obs")?;
     let item = Observation {
         id,
         kind: RecordKind::Observation,
@@ -270,6 +193,7 @@ fn capture(
             ],
         )
         .map_err(storage_error)?;
+    record_store::insert(transaction, &item.id, item.kind, None, &item)?;
     Ok(ObservationResult {
         item,
         created: true,
