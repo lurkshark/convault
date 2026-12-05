@@ -1,4 +1,5 @@
 ---
+blocked: 'audit verification failed after 2 attempts: malformed audit submission: - VLT-012: "A claim MUST select a ready task with an active owning goal"'
 module: vault
 phase: audit
 run: 20261205T043037-3adb58ece8990231593290c9
