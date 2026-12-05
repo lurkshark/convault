@@ -78,6 +78,12 @@ apply_batch MUST validate the v0.2 bounded command envelope, 1–100 commands, a
 ### VLT-020
 Contending independent connections MUST return distinguishable busy/deadline failure within a host-selected lock wait budget. A failed write leaves no partial mutation or receipt. Reject oversized captured bodies and bound request IDs for reliable receipt reporting.
 
+### VLT-021
+The host MUST be able to observe each successful mutation's operation, request ID and original-commit or replay outcome from the transaction that resolved it. Concurrent identical requests from the same actor report exactly one original commit. Batch children, failed writes and reads produce no entries. Historical results stay identical. Publish the outcome after durable commit or confirmed replay, before any guest-side conversion.
+
+### VLT-022
+An invocation deadline MUST limit write lock waits to the smaller of the handle's configured wait and the remaining invocation time. An expired invocation cannot start or commit a new mutation. Distinguish a busy lock from an exhausted invocation deadline. Preserve earlier committed receipts, leave failed writes uncommitted, and preserve the original wait budget for ordinary callers.
+
 ## Decisions
 
 - bind-local-vault: Vault IDs and change-log epochs are distinct Rust types with opaque string views
@@ -125,3 +131,7 @@ revision while preserving its authored content freshness.
 - continue-vault-work: Revision listings return newest revisions first. Deferred-trigger cursors carry the supplied due time so every page uses the same cutoff.
 
 - continue-vault-work: A successor's `supersedes` link pins the retired Assessment revision that contains the transition reason.
+
+- bind-invocation-writes: `VaultSession::with_invocation` binds a monotonic `Instant` and a synchronous host observer. The observer receives a `CommitReceipt` with `operation`, `request_id`, and `replayed`.
+
+- bind-invocation-writes: The Rust diagnostic for exhausted invocation time is `VaultError::DeadlineExceeded`.

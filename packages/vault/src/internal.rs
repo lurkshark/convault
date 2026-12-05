@@ -3,8 +3,9 @@ use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, absolute};
-use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior};
 
@@ -16,12 +17,14 @@ pub(super) mod time;
 pub(super) mod work_store;
 
 const DEFAULT_LOCK_WAIT: Duration = Duration::from_secs(3);
+const MAX_LOCK_WAIT: Duration = Duration::from_millis(i32::MAX as u64);
 const DATABASE_FILENAME: &str = "vault.sqlite3";
 
 pub(super) struct Vault {
     pub(super) id: VaultId,
     pub(super) change_log_epoch: ChangeLogEpoch,
     database: Mutex<Connection>,
+    lock_wait: Duration,
 }
 
 impl fmt::Debug for Vault {
@@ -36,10 +39,92 @@ impl fmt::Debug for Vault {
 
 impl Vault {
     pub(super) fn database(&self) -> Result<MutexGuard<'_, Connection>, VaultError> {
-        self.database
-            .lock()
-            .map_err(|_| storage_error(io::Error::other("vault connection lock poisoned")))
+        self.database.lock().map_err(|_| poisoned_connection())
     }
+
+    pub(super) fn with_write_database<T>(
+        &self,
+        deadline: Option<Instant>,
+        write: impl FnOnce(&mut Connection) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
+        let Some(deadline) = deadline else {
+            return write(&mut *self.database()?);
+        };
+        let lock_wait = self.lock_wait.min(MAX_LOCK_WAIT);
+        let started = Instant::now();
+        let mut database = loop {
+            check_deadline(Some(deadline))?;
+            match self.database.try_lock() {
+                Ok(database) => break database,
+                Err(TryLockError::Poisoned(_)) => return Err(poisoned_connection()),
+                Err(TryLockError::WouldBlock) => {
+                    if !wait_for_lock(started, lock_wait, deadline) {
+                        check_deadline(Some(deadline))?;
+                        return Err(VaultError::Busy);
+                    }
+                }
+            }
+        };
+        let scoped = RestoreBusyTimeout {
+            database: &mut database,
+            lock_wait,
+        };
+        // SQLite's default timeout counts milliseconds slept. Use the absolute
+        // deadline at each retry so time already spent in the write counts too.
+        let mut lock_started = started;
+        scoped
+            .database
+            .busy_handler(Some(move |attempt| {
+                if attempt == 0 {
+                    lock_started = Instant::now();
+                }
+                wait_for_lock(lock_started, lock_wait, deadline)
+            }))
+            .map_err(storage_error)?;
+        check_deadline(Some(deadline))?;
+        match write(scoped.database) {
+            Err(VaultError::Busy) => {
+                check_deadline(Some(deadline))?;
+                Err(VaultError::Busy)
+            }
+            result => result,
+        }
+    }
+}
+
+struct RestoreBusyTimeout<'a> {
+    database: &'a mut Connection,
+    lock_wait: Duration,
+}
+
+impl Drop for RestoreBusyTimeout<'_> {
+    fn drop(&mut self) {
+        // Restoring a valid SQLite timeout unregisters the invocation handler.
+        let _ = self.database.busy_timeout(self.lock_wait);
+    }
+}
+
+pub(super) fn check_deadline(deadline: Option<Instant>) -> Result<(), VaultError> {
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(VaultError::DeadlineExceeded);
+    }
+    Ok(())
+}
+
+fn wait_for_lock(started: Instant, lock_wait: Duration, deadline: Instant) -> bool {
+    let now = Instant::now();
+    let wait = lock_wait
+        .saturating_sub(now.duration_since(started))
+        .min(deadline.saturating_duration_since(now));
+    if wait.is_zero() {
+        return false;
+    }
+    thread::sleep(wait.min(Duration::from_millis(5)));
+    Instant::now() < deadline
+}
+
+fn poisoned_connection() -> VaultError {
+    storage_error(io::Error::other("vault connection lock poisoned"))
 }
 
 pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
@@ -83,6 +168,7 @@ pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
         id,
         change_log_epoch,
         database: Mutex::new(database),
+        lock_wait: DEFAULT_LOCK_WAIT,
     })
 }
 
@@ -139,6 +225,7 @@ pub(super) fn open_with_lock_wait(
         id,
         change_log_epoch,
         database: Mutex::new(database),
+        lock_wait,
     })
 }
 
@@ -149,7 +236,7 @@ fn connect(
 ) -> Result<Connection, VaultError> {
     let database = Connection::open_with_flags(path, flags).map_err(storage_error)?;
     database
-        .busy_timeout(lock_wait.min(Duration::from_millis(i32::MAX as u64)))
+        .busy_timeout(lock_wait.min(MAX_LOCK_WAIT))
         .map_err(storage_error)?;
     database
         .pragma_update(None, "foreign_keys", true)

@@ -1,6 +1,6 @@
 ---
 module: vault
-phase: impl
+phase: applied
 run: 20261205T064824-d81b751602b6b333cede0dd1
 ---
 
@@ -41,4 +41,5 @@ No findings; checked VLT-021, VLT-022
 
 - evals 2026-12-05T06:53:18.16706Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=55 failing=4 passing=51
 - audit 2026-12-05T06:53:40.603712Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-05T06:57:15.957427Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=81 failing=0 passing=81
 
