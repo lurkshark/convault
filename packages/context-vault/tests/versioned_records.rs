@@ -22,6 +22,8 @@ mod capture_identity;
 mod identity_race;
 #[path = "support/prior_identities.rs"]
 mod prior_identities;
+#[path = "support/receipt_fingerprints.rs"]
+mod receipt_fingerprints;
 #[path = "support/version_three.rs"]
 mod version_three;
 #[path = "support/versioned_items.rs"]

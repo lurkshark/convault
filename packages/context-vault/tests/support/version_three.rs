@@ -133,6 +133,10 @@ async fn test_cv_010_upgrades_v3_history_events_and_validated_requests() {
 }
 
 fn seed_v3(vault: &Path) -> [Value; 3] {
+    seed_v3_with_tags(vault, &["alpha", "zeta"])
+}
+
+pub(super) fn seed_v3_with_tags(vault: &Path, tags: &[&str]) -> [Value; 3] {
     // A golden pre-upgrade fixture. The current public API can only create the newest schema.
     fs::create_dir(vault).unwrap();
     let mut db = Connection::open(vault.join("vault.sqlite3")).unwrap();
@@ -151,7 +155,7 @@ fn seed_v3(vault: &Path) -> [Value; 3] {
     let intent = json!({
         "kind": "observation", "state": "active", "title": "Legacy title", "body": BODY,
         "fields": {"origin": external, "observed_at": "2026-11-29T00:00:00Z"},
-        "tags": ["alpha", "zeta"], "related_to": ["obs_v3_missing"], "summary": "Legacy preview"
+        "tags": tags, "related_to": ["obs_v3_missing"], "summary": "Legacy preview"
     });
     let mut item = intent.clone();
     item.as_object_mut().unwrap().extend(json!({

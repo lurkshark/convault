@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261205T235037-80ef594c1ab26cf92c638deb
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Store a SHA-256 fingerprint of the canonical operation name and semantic argumen
 
 ## Added
 
-### new:receipt-fingerprint
+### CV-014
 Each successful mutation MUST persist its operation name and a fixed-size SHA-256 digest of the canonical operation and arguments as its replay identity. Upgrading existing receipts preserves their original results and actor namespaces. Matching retries after an edit return the original result. A changed semantic argument or operation under the same key returns IDEMPOTENCY_CONFLICT.
 
 ## Modified
@@ -20,3 +22,31 @@ Each successful mutation MUST persist its operation name and a fixed-size SHA-25
 ## Removed
 
 ## Decisions
+
+- Hash the compact UTF-8 JSON array `[operation, arguments]` with the canonical
+  operation name first, the normalized semantic arguments object second,
+  lexicographic UTF-8 object key order, and `serde_json` string escaping.
+  Persist the 32 raw SHA-256 bytes as a SQLite BLOB.
+- Represent omitted create `summary`, unused `work_key`, absent Task
+  `not_before`, and absent state-change `replacement_ref` as JSON null in
+  the digest input. Include the default empty note and false state-change flags,
+  and include only supplied fields within revision patches.
+
+## Notes
+
+- The Fireweed Cargo eval hook ran 84 tests against schema 5 with Monty 1.7.0.
+  All 80 existing tests passed. Three CV-014 evals reached their storage
+  assertions and found serialized arguments in fresh, v3, and v5 receipt
+  rows. The transaction eval reopened the v5 fixture with malformed receipt
+  arguments and got a successful read because there was no pending migration.
+  The Cargo boundary check passed.
+- `src/internal/store/capture.rs` is implementation-writable for digest
+  construction, receipt comparison, storage, and legacy conversion.
+  `src/internal/store.rs` is implementation-writable for the numbered
+  transaction. `src/internal/execute/arguments.rs` contains the shared validated
+  input normalization. Original work intent remains in the separate records
+  storage maintained by `src/internal/store/records.rs`.
+## Provenance
+
+- evals 2026-12-05T23:55:39.245809Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=84 failing=4 passing=80
+
