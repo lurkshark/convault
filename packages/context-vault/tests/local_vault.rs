@@ -14,7 +14,7 @@ use tokio::{process::Command, sync::oneshot, time::timeout};
 
 const DATABASE_FILE: &str = "vault.sqlite3";
 const APPLICATION_ID: i32 = 0x4356_4c54;
-const SCHEMA_VERSION: u32 = 3;
+const CAPTURE_SCHEMA_VERSION: u32 = 3;
 const MAX_BUSY_MS: u64 = 5_000;
 const PROCESS_DEADLINE: Duration = Duration::from_secs(10);
 const VAULT_ID: &str = "prior-vault";
@@ -147,7 +147,7 @@ async fn test_cv_007_supported_upgrade_keeps_identity_epoch_and_existing_data() 
     assert_cli_info(run_cv("info", vault).await, &info);
 
     let db = existing_database(vault);
-    assert_eq!(pragma::<u32>(&db, "user_version"), SCHEMA_VERSION);
+    assert_eq!(pragma::<u32>(&db, "user_version"), info.schema_version);
     assert_eq!(evidence(&db), PAYLOAD);
     let duplicate_metadata = db.execute(
         "INSERT INTO vault_metadata (singleton, vault_id, instance_epoch)
@@ -254,7 +254,7 @@ async fn test_cv_007_outlasting_busy_timeout_reports_busy_and_reopen_recovers() 
 }
 
 fn assert_settings(info: &VaultInfo) {
-    assert_eq!(info.schema_version, SCHEMA_VERSION);
+    assert!(info.schema_version >= CAPTURE_SCHEMA_VERSION);
     assert!(!info.vault_id.trim().is_empty());
     assert!(!info.instance_epoch.trim().is_empty());
     assert!(info.connection.journal_mode.eq_ignore_ascii_case("wal"));

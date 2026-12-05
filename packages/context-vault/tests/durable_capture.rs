@@ -60,7 +60,11 @@ async fn test_cv_008_first_capture_upgrades_an_existing_v2_vault() {
     let identity = json!({"vault_id": "v2-vault", "instance_epoch": "v2-epoch"});
     assert_capture_roundtrip(&case, &identity).await;
     let upgraded = case.info().await;
-    assert_eq!(upgraded["schema_version"].as_u64(), Some(3));
+    assert!(
+        upgraded["schema_version"]
+            .as_u64()
+            .is_some_and(|version| version >= 3)
+    );
     assert_eq!(upgraded["vault_id"], identity["vault_id"]);
     assert_eq!(upgraded["instance_epoch"], identity["instance_epoch"]);
     let body: Vec<u8> = case

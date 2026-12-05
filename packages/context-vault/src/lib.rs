@@ -12,6 +12,8 @@ use std::{
 
 #[path = "internal/execute.rs"]
 mod execute;
+#[path = "internal/dispatch.rs"]
+mod dispatch;
 mod internal;
 #[path = "internal/limits.rs"]
 mod limits;
@@ -41,6 +43,20 @@ impl VaultStore {
     /// Read durable vault metadata and the verified settings of this connection.
     pub fn info(&self) -> Result<VaultInfo, VaultError> {
         self.0.info()
+    }
+
+    /// Dispatch one named vault operation directly, with named plain JSON arguments.
+    ///
+    /// The actor and grants are host bindings. Domain outcomes use the same envelope
+    /// as checked ctx calls. An execution failure reports a host or commit failure.
+    pub fn dispatch(
+        &mut self,
+        operation: &str,
+        arguments: &serde_json::Value,
+        actor: &str,
+        grants: &[VaultGrant],
+    ) -> Result<serde_json::Value, ExecutionFailure> {
+        dispatch::run(&mut self.0, operation, arguments, actor, grants)
     }
 
     /// Execute a checked guest program with JSON args and host-bound authorization.
