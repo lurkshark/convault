@@ -1,11 +1,32 @@
 agent:
     commands:
-        worker:
-            - codex
-            - exec
+        codex-gpt-6-2-sol-high: >-
+            codex exec --ephemeral --ignore-user-config -m gpt-6.2-sol
+            -c 'model_reasoning_effort="high"' -s workspace-write - < {prompt_file}
+        codex-gpt-6-2-astra-high: >-
+            codex exec --ephemeral --ignore-user-config -m gpt-6.2-astra
+            -c 'model_reasoning_effort="high"' -s workspace-write - < {prompt_file}
+        opencode-deepseek-v4-1-flash-high:
+            - ./scripts/opencode
+            - --standalone
+            - run
+            - --archived
+            - --model
+            - 'opencode/deepseek-v4.1-flash#high'
+            - '--'
             - '{prompt}'
-    default: worker
+        opencode-inkling-2-small-high:
+            - ./scripts/opencode
+            - --standalone
+            - run
+            - --archived
+            - --model
+            - 'opencode/inkling-2-small-free#high'
+            - '--'
+            - '{prompt}'
+    default: codex-gpt-6-2-sol-high
 audit:
+    agent: codex-gpt-6-2-astra-high
     enabled: true
 base: main
 fireweed: '>=0.3, <0.4'
