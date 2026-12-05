@@ -1,0 +1,385 @@
+[
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "src_sentry",
+    "kind": "source",
+    "revision": 1,
+    "state": "active",
+    "title": "Production Sentry issues",
+    "body": "## Scope\nUnresolved issues for the example production project.\n\n## Retrieval\nUse available Sentry read tools. Retrieve issue details and relevant events. Report missing tools and incomplete coverage.\n\n## Capture\nKeep provider identity/version and selector. Routine polling and investigation use separate progress scopes.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "scope": {
+        "service": "sentry",
+        "organization": "example",
+        "project": "web",
+        "environment": "production"
+      },
+      "capability_hints": [
+        "sentry.read"
+      ]
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "src_support",
+    "kind": "source",
+    "revision": 1,
+    "state": "active",
+    "title": "Support requests",
+    "body": "## Scope\nThe example support Slack channel.\n\n## Retrieval\nUse available Slack search/history/thread tools; preserve requests and relevant replies. Report incomplete coverage.\n\n## Capture\nKeep workspace, message identity/edit version and representation selector.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "scope": {
+        "service": "slack",
+        "workspace": "example",
+        "channels": [
+          "support"
+        ]
+      },
+      "capability_hints": [
+        "slack.read"
+      ]
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "con_errors",
+    "kind": "concern",
+    "revision": 1,
+    "state": "active",
+    "title": "Investigate production errors",
+    "body": "## Standing intent\nInvestigate actionable production errors and prepare a draft PR when appropriate.\n\n## Selecting work\nCombine reports of the same incident; reuse work for the same outcome. Explain no-action and deferral decisions.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "source_ids": [
+        "src_sentry"
+      ],
+      "scope": {
+        "environment": "production"
+      }
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "con_support",
+    "kind": "concern",
+    "revision": 1,
+    "state": "active",
+    "title": "Prepare support responses",
+    "body": "## Standing intent\nInvestigate support requests and prepare proposed responses.\n\n## Selecting work\nCombine relevant thread messages and existing work. An acknowledgement alone may need no Goal.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "source_ids": [
+        "src_support"
+      ],
+      "scope": {
+        "channels": [
+          "support"
+        ]
+      }
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "obs_error",
+    "kind": "observation",
+    "revision": 1,
+    "state": "active",
+    "title": "Synthetic Sentry WEB-42",
+    "body": "Synthetic capture:\nWEB-42 reports a TypeError during checkout.\nFirst seen: 2026-12-05T17:40:00Z.\nRecent count: 12.\nNo real customer data is included.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "origin": {
+        "service": "sentry",
+        "namespace": "example/web",
+        "object_type": "issue",
+        "external_id": "WEB-42",
+        "provider_version": "version-7",
+        "selector": "issue-details-v1"
+      },
+      "source_ref": {
+        "vault_id": "vault_example",
+        "id": "src_sentry",
+        "revision": 1
+      },
+      "observed_at": "2026-12-05T17:40:00Z",
+      "body_sha256": "24d7bb8dd92929feee5be2bc2a1a090eceb6b5133d5e0136b80a8709a8d57818"
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "obs_code",
+    "kind": "observation",
+    "revision": 1,
+    "state": "active",
+    "title": "Synthetic checkout excerpt",
+    "body": "Synthetic repository excerpt:\nThe handler reads cart.customer.email before checking whether customer exists.\nOnly this handler was inspected; callers remain unverified.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "origin": {
+        "service": "git",
+        "namespace": "example/shop",
+        "object_type": "file",
+        "external_id": "src/checkout.rs",
+        "provider_version": "fixture-commit-1",
+        "selector": "checkout-handler"
+      },
+      "observed_at": "2026-12-05T17:55:00Z",
+      "body_sha256": "de8029abf6b9010ce354e52fa927e8b4dee0f0411c30be93b83393e78eb51fdd"
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "obs_request",
+    "kind": "observation",
+    "revision": 1,
+    "state": "active",
+    "title": "Synthetic support request",
+    "body": "Synthetic Slack message:\nCheckout fails for guest users. Is there a workaround?\nThis request does not establish root cause or authorize posting.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "origin": {
+        "service": "slack",
+        "namespace": "example",
+        "object_type": "message",
+        "external_id": "support:fixture-ts-1",
+        "selector": "message-thread-v1"
+      },
+      "source_ref": {
+        "vault_id": "vault_example",
+        "id": "src_support",
+        "revision": 1
+      },
+      "body_sha256": "c5ae39129c8c886a3e0d5f3b3e273d2160a1b33dfa74174129192750a11826c0"
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "asm_diagnosis",
+    "kind": "assessment",
+    "revision": 1,
+    "state": "active",
+    "title": "Guest path may explain the error",
+    "body": "## Interpretation\nA missing-customer path may explain the checkout error.\n\n## Uncertainty\nThis is a hypothesis; no reproduction or runtime trace confirms it.\n\n## Next evidence\nReproduce guest checkout and inspect the failing frame.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "basis": [
+        {
+          "vault_id": "vault_example",
+          "id": "obs_error",
+          "revision": 1
+        },
+        {
+          "vault_id": "vault_example",
+          "id": "obs_code",
+          "revision": 1
+        }
+      ]
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "gol_error",
+    "kind": "goal",
+    "revision": 1,
+    "state": "active",
+    "title": "Prepare a fix for WEB-42",
+    "body": "## Outcome\nProduce a draft PR addressing the confirmed cause.\n\n## Acceptance\nDocument reproduction or why unavailable; explain the cause; include validation and draft PR URL.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "concern_refs": [
+        {
+          "vault_id": "vault_example",
+          "id": "con_errors",
+          "revision": 1
+        }
+      ],
+      "basis": [
+        {
+          "vault_id": "vault_example",
+          "id": "obs_error",
+          "revision": 1
+        },
+        {
+          "vault_id": "vault_example",
+          "id": "asm_diagnosis",
+          "revision": 1
+        }
+      ]
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author",
+    "work_key": "sentry:example/web:WEB-42:fix:occurrence-1"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "gol_reply",
+    "kind": "goal",
+    "revision": 1,
+    "state": "active",
+    "title": "Prepare a support response",
+    "body": "## Outcome\nProduce a proposed response with verified facts and remaining uncertainty.\n\n## Acceptance\nStore the draft response and evidence. Do not post it as part of this fixture.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "concern_refs": [
+        {
+          "vault_id": "vault_example",
+          "id": "con_support",
+          "revision": 1
+        }
+      ],
+      "basis": [
+        {
+          "vault_id": "vault_example",
+          "id": "obs_request",
+          "revision": 1
+        },
+        {
+          "vault_id": "vault_example",
+          "id": "asm_diagnosis",
+          "revision": 1
+        }
+      ]
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author",
+    "work_key": "slack:example:support:fixture-ts-1:proposed-response"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "tsk_investigate",
+    "kind": "task",
+    "revision": 2,
+    "state": "claimed",
+    "title": "Reproduce the failure",
+    "body": "## Action\nReproduce guest checkout in an isolated working tree and inspect the failing path.\n\n## Expected result\nStore reproduction evidence or a specific inability-to-reproduce result; propose follow-up work.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "goal_id": "gol_error",
+      "dependencies": [],
+      "basis": [
+        {
+          "vault_id": "vault_example",
+          "id": "obs_error",
+          "revision": 1
+        },
+        {
+          "vault_id": "vault_example",
+          "id": "obs_code",
+          "revision": 1
+        },
+        {
+          "vault_id": "vault_example",
+          "id": "asm_diagnosis",
+          "revision": 1
+        }
+      ],
+      "required_capabilities": [
+        "repo.read",
+        "tests.run"
+      ],
+      "priority": 20
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author",
+    "work_key": "investigate:guest-checkout"
+  },
+  {
+    "schema_version": "0.4",
+    "vault_id": "vault_example",
+    "id": "tsk_reply",
+    "kind": "task",
+    "revision": 1,
+    "state": "ready",
+    "title": "Draft the support response",
+    "body": "## Action\nPrepare a response from request and investigation context.\n\n## Expected result\nSave the proposed response as an Observation and identify unresolved claims.",
+    "tags": [],
+    "related_to": [],
+    "fields": {
+      "goal_id": "gol_reply",
+      "dependencies": [],
+      "basis": [
+        {
+          "vault_id": "vault_example",
+          "id": "obs_request",
+          "revision": 1
+        },
+        {
+          "vault_id": "vault_example",
+          "id": "asm_diagnosis",
+          "revision": 1
+        }
+      ],
+      "required_capabilities": [
+        "repo.read"
+      ],
+      "priority": 10
+    },
+    "created_at": "2026-12-05T18:00:00Z",
+    "updated_at": "2026-12-05T18:00:00Z",
+    "created_by": "fixture-author",
+    "updated_by": "fixture-author",
+    "work_key": "draft:initial-response"
+  }
+]

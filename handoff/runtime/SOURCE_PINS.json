@@ -1,0 +1,28 @@
+{
+  "checked_at": "2026-12-05",
+  "status": "source_reviewed_uncompiled",
+  "upstream": {
+    "repository": "https://github.com/pydantic/monty",
+    "release": "v1.7.0",
+    "release_published_at": "2026-11-24T14:37:41Z",
+    "commit": "46a2daa8a6273216bd3969d23576bfcfa998b460",
+    "edition": "2024",
+    "declared_rust_version": "1.98"
+  },
+  "dependencies": {
+    "monty-pool": "=1.7.0",
+    "monty-types": "=1.7.0",
+    "tokio": "1"
+  },
+  "verification": {
+    "source_api_review": true,
+    "rustc_on_path": false,
+    "cargo_on_path": false,
+    "rust_dependencies_resolved": false,
+    "rust_compiled": false,
+    "rust_executed": false,
+    "existing_worker_version_command_exit_code": 0,
+    "existing_worker_version_output": "monty-runtime 1.7.0"
+  },
+  "scope": "Fixture-only Rust/Monty host seam; not the context-vault implementation"
+}

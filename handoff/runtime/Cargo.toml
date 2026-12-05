@@ -1,0 +1,13 @@
+[package]
+name = "context-vault-monty-boundary-spike"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+# Exact Monty pins deliberately follow the upstream 1.7.0 workspace.
+# Generate and commit Cargo.lock only after a real dependency resolution/build.
+[dependencies]
+monty-pool = "=1.7.0"
+monty-types = "=1.7.0"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

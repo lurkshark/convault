@@ -1,0 +1,6 @@
+{
+  "body": "# Example vault guidance\n\nDo not post to Slack. Open PRs only as drafts and do not mark them ready. Do not communicate on the user’s behalf without explicit approval.\n\nThese are illustrative fixture instructions, not configuration applied to any real vault.",
+  "revision": 1,
+  "updated_at": "2026-12-05T18:00:00Z",
+  "updated_by": "fixture-author"
+}

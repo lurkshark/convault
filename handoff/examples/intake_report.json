@@ -1,0 +1,28 @@
+{
+  "source_ref": {
+    "vault_id": "vault_example",
+    "id": "src_sentry",
+    "revision": 1
+  },
+  "stream": "production-unresolved",
+  "purpose": "routine",
+  "parameters": {
+    "environment": "production"
+  },
+  "outcome": "complete",
+  "coverage": "Synthetic fixture covers one completed page through example-cursor-8.",
+  "observation_refs": [
+    {
+      "vault_id": "vault_example",
+      "id": "obs_error",
+      "revision": 1
+    }
+  ],
+  "diagnostic": null,
+  "progress": {
+    "expected_progress_revision": 0,
+    "cursor_after": "example-cursor-8",
+    "progress_mode": "boundary",
+    "progress_note": "Begin at this explicit fixture boundary; no earlier history is claimed."
+  }
+}

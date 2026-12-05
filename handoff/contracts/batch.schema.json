@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:context-vault:batch:0.4",
+  "title": "Context Vault atomic batch input",
+  "description": "Envelope validation only; each args object undergoes the named operation's full Rust validation. No child request IDs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "operations"
+  ],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "enum": [
+              "create_item",
+              "revise_item",
+              "set_state",
+              "complete_task",
+              "finish_goal",
+              "report_attempt_evidence",
+              "record_scan",
+              "record_review",
+              "put_checkpoint"
+            ]
+          },
+          "as": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "args": {
+            "type": "object",
+            "not": {
+              "required": [
+                "request_id"
+              ]
+            }
+          }
+        },
+        "required": [
+          "op",
+          "args"
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "ResultMarker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "$result": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "path": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          }
+        }
+      },
+      "required": [
+        "$result",
+        "path"
+      ]
+    }
+  }
+}

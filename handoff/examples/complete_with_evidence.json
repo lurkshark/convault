@@ -1,0 +1,38 @@
+{
+  "request_id": "fixture:attempt-1:complete-v1",
+  "operations": [
+    {
+      "op": "create_item",
+      "as": "result",
+      "args": {
+        "kind": "observation",
+        "title": "Synthetic reproduction result",
+        "body": "Synthetic test run reproduced the guest-checkout failure. This is sample evidence only.",
+        "fields": {
+          "capture_key": "fixture:attempt-1:reproduction-v1"
+        },
+        "tags": [
+          "fixture"
+        ]
+      }
+    },
+    {
+      "op": "complete_task",
+      "args": {
+        "task_id": "tsk_investigate",
+        "attempt_id": "attempt_example_1",
+        "token": "fixture-token-not-live",
+        "expected_revision": 2,
+        "result_note": "Reproduction evidence is stored. The planner can decide implementation follow-up.",
+        "result_refs": [
+          {
+            "$result": "result",
+            "path": [
+              "ref"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

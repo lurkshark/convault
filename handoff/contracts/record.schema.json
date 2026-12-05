@@ -1,0 +1,731 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:context-vault:record:0.4",
+  "title": "Context Vault returned item (proposal 0.4)",
+  "description": "Host-returned records, not creation payloads. Cross-record/state/UTF-8-byte constraints require Rust domain validation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "vault_id",
+    "id",
+    "kind",
+    "revision",
+    "state",
+    "title",
+    "body",
+    "tags",
+    "related_to",
+    "fields",
+    "created_at",
+    "updated_at",
+    "created_by",
+    "updated_by"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.4"
+    },
+    "vault_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z]{3}_[A-Za-z0-9_-]+$"
+    },
+    "kind": {
+      "enum": [
+        "source",
+        "observation",
+        "concern",
+        "assessment",
+        "goal",
+        "task"
+      ]
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "state": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "body": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 262144
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "tags": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    },
+    "related_to": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z]{3}_[A-Za-z0-9_-]+$"
+      },
+      "uniqueItems": true
+    },
+    "fields": {
+      "type": "object"
+    },
+    "work_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "created_by": {
+      "type": "string",
+      "minLength": 1
+    },
+    "updated_by": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshot_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "previous_state": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "snapshot_id",
+        "previous_state",
+        "reason"
+      ]
+    }
+  },
+  "$defs": {
+    "ItemRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vault_id",
+        "id",
+        "revision"
+      ],
+      "properties": {
+        "vault_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z]{3}_[A-Za-z0-9_-]+$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "ExternalObjectRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "service": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "object_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "external_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provider_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "selector": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "service",
+        "namespace",
+        "object_type",
+        "external_id",
+        "selector"
+      ]
+    },
+    "SourceFields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "object"
+        },
+        "capability_hints": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "scope",
+        "capability_hints"
+      ]
+    },
+    "ObservationFields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/ExternalObjectRef"
+        },
+        "source_ref": {
+          "$ref": "#/$defs/ItemRef"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "capture_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "body_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "body_sha256"
+      ],
+      "not": {
+        "required": [
+          "origin",
+          "capture_key"
+        ]
+      }
+    },
+    "ConcernFields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_ids": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z]{3}_[A-Za-z0-9_-]+$"
+          },
+          "uniqueItems": true
+        },
+        "scope": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "source_ids",
+        "scope"
+      ]
+    },
+    "AssessmentFields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "basis": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ItemRef"
+          },
+          "uniqueItems": true
+        },
+        "as_of": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "superseded_by": {
+          "$ref": "#/$defs/ItemRef"
+        }
+      },
+      "required": [
+        "basis"
+      ]
+    },
+    "GoalFields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "concern_refs": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ItemRef"
+          },
+          "uniqueItems": true
+        },
+        "basis": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ItemRef"
+          },
+          "uniqueItems": true
+        },
+        "result_refs": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ItemRef"
+          },
+          "uniqueItems": true
+        },
+        "evaluated_ref": {
+          "$ref": "#/$defs/ItemRef"
+        },
+        "guidance_revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "concern_refs",
+        "basis"
+      ]
+    },
+    "TaskFields": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goal_id": {
+          "type": "string",
+          "pattern": "^gol_[A-Za-z0-9_-]+$"
+        },
+        "dependencies": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z]{3}_[A-Za-z0-9_-]+$"
+          },
+          "uniqueItems": true
+        },
+        "basis": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ItemRef"
+          },
+          "uniqueItems": true
+        },
+        "required_capabilities": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "uniqueItems": true
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": -1000,
+          "maximum": 1000
+        },
+        "not_before": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "result_refs": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/ItemRef"
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "goal_id",
+        "dependencies",
+        "basis",
+        "required_capabilities",
+        "priority"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "source"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "$ref": "#/$defs/SourceFields"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "paused",
+              "archived"
+            ]
+          },
+          "id": {
+            "pattern": "^src_[A-Za-z0-9_-]+$"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "work_key"
+              ]
+            },
+            {
+              "required": [
+                "recovery"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "observation"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "$ref": "#/$defs/ObservationFields"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "archived"
+            ]
+          },
+          "id": {
+            "pattern": "^obs_[A-Za-z0-9_-]+$"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "work_key"
+              ]
+            },
+            {
+              "required": [
+                "recovery"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "concern"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "$ref": "#/$defs/ConcernFields"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "paused",
+              "archived"
+            ]
+          },
+          "id": {
+            "pattern": "^con_[A-Za-z0-9_-]+$"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "work_key"
+              ]
+            },
+            {
+              "required": [
+                "recovery"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "assessment"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "$ref": "#/$defs/AssessmentFields"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "superseded",
+              "retracted"
+            ]
+          },
+          "id": {
+            "pattern": "^asm_[A-Za-z0-9_-]+$"
+          }
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "work_key"
+              ]
+            },
+            {
+              "required": [
+                "recovery"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "goal"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "$ref": "#/$defs/GoalFields"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "paused",
+              "done",
+              "cancelled"
+            ]
+          },
+          "id": {
+            "pattern": "^gol_[A-Za-z0-9_-]+$"
+          }
+        },
+        "required": [
+          "work_key"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "task"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "$ref": "#/$defs/TaskFields"
+          },
+          "state": {
+            "enum": [
+              "ready",
+              "claimed",
+              "blocked",
+              "done",
+              "cancelled"
+            ]
+          },
+          "id": {
+            "pattern": "^tsk_[A-Za-z0-9_-]+$"
+          }
+        },
+        "required": [
+          "work_key"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "assessment"
+          },
+          "state": {
+            "const": "superseded"
+          }
+        },
+        "required": [
+          "kind",
+          "state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "required": [
+              "superseded_by"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "fields": {
+            "not": {
+              "required": [
+                "superseded_by"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "goal"
+          },
+          "state": {
+            "const": "done"
+          }
+        },
+        "required": [
+          "kind",
+          "state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "required": [
+              "result_refs",
+              "evaluated_ref",
+              "guidance_revision"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "task"
+          },
+          "state": {
+            "const": "done"
+          }
+        },
+        "required": [
+          "kind",
+          "state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "required": [
+              "result_refs"
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
