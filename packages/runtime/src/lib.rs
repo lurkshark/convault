@@ -4,8 +4,10 @@ use std::fmt;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
-use vault::VaultSession;
+use vault::{CommitReceipt, VaultSession};
 
+#[path = "internal/execution_report.rs"]
+mod execution_report;
 mod internal;
 
 /// Subprocess pool for executing fresh Python sessions.
@@ -33,6 +35,34 @@ impl Runtime {
     ) -> Result<Execution, ExecutionError> {
         self.inner.execute(session, source, args, limits)
     }
+
+    /// Executes with the same inputs and budgets as `execute` and returns
+    /// commit references even when guest execution fails.
+    pub fn execute_with_receipts(
+        &mut self,
+        session: &VaultSession<'_>,
+        source: &str,
+        args: Map<String, Value>,
+        limits: Limits,
+    ) -> ExecutionReport {
+        execution_report::execute(self, session, source, args, limits)
+    }
+}
+
+/// Whether the invocation recovered or committed any mutations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommitStatus {
+    None,
+    Committed,
+    Partial,
+}
+
+/// The guest outcome and ordered references to successful mutations.
+#[derive(Debug)]
+pub struct ExecutionReport {
+    pub result: Result<Execution, ExecutionError>,
+    pub commit_status: CommitStatus,
+    pub receipts: Vec<CommitReceipt>,
 }
 
 /// Host-selected budgets for one invocation.
