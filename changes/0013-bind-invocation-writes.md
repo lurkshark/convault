@@ -1,5 +1,7 @@
 ---
 module: vault
+phase: audit
+run: 20261205T072528-ac38da34f819fbb1e12df9d1
 ---
 
 ## Motivation
@@ -12,10 +14,10 @@ Extend the selected session with an invocation-scoped way to receive compact com
 
 ## Added
 
-### new:observe-commits
+### VLT-021
 The host MUST be able to observe each successful mutation's operation, request ID and original-commit or replay outcome from the transaction that resolved it. Concurrent identical requests from the same actor report exactly one original commit. Batch children, failed writes and reads produce no entries. Historical results stay identical. Publish the outcome after durable commit or confirmed replay, before any guest-side conversion.
 
-### new:deadline-waits
+### VLT-022
 An invocation deadline MUST limit read and write lock waits, including contention for the same handle, to the smaller of the handle's configured wait and the remaining invocation time. An expired invocation cannot start or commit a new mutation. Stop long-running SQLite statements at the deadline. Distinguish a busy lock from an exhausted invocation deadline. Preserve earlier committed receipts, leave failed writes uncommitted, and preserve the original wait budget for ordinary callers.
 
 ## Modified
@@ -23,3 +25,14 @@ An invocation deadline MUST limit read and write lock waits, including contentio
 ## Removed
 
 ## Decisions
+
+- `VaultSession::with_invocation` binds a monotonic `Instant` and a synchronous host observer. The observer receives a `CommitReceipt` with `operation`, `request_id`, and `replayed`.
+- The Rust diagnostic for exhausted invocation time is `VaultError::DeadlineExceeded`.
+
+## Notes
+
+A shared-handle change-feed read with a 40 ms deadline returned success after 2.008 seconds while another caller held the connection. The four original invocation evals also exercise concurrent replay identity, deadline rollback and independent writer contention.
+## Provenance
+
+- evals 2026-12-05T07:26:28.468667Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=56 failing=5 passing=51
+

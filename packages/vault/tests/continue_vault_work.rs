@@ -10,6 +10,8 @@ mod support;
 mod batch;
 #[path = "continuation/feed.rs"]
 mod feed;
+#[path = "continuation/invocation.rs"]
+mod invocation;
 #[path = "continuation/limits.rs"]
 mod limits;
 #[path = "continuation/records.rs"]
