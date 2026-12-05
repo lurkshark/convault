@@ -1,9 +1,10 @@
 # Project status
 
 The Fireweed Rust workspace is the current milestone. It uses the `rust-cargo`
-recipe with the default `app` module and Codex as the worker and auditor. The
-Rust host takes the place of the handoff’s recommended Python host. Python
-remains the guest language for Monty.
+recipe with the default `app` module. Codex GPT-6.2 Sol is the default worker and
+GPT-6.2 Astra is the auditor. Both use high reasoning effort. The Rust host takes
+the place of the handoff’s recommended Python host. Python remains the guest
+language for Monty.
 
 ## Checks
 
