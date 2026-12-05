@@ -3,12 +3,17 @@
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+#[path = "internal/continuation.rs"]
+mod continuation;
 #[path = "internal/goal_state.rs"]
 mod goal_state;
 mod internal;
+#[path = "internal/invocation.rs"]
+mod invocation;
 #[path = "internal/observation.rs"]
 mod observation;
 #[path = "internal/planner.rs"]
@@ -19,6 +24,7 @@ mod work;
 #[path = "internal/work.rs"]
 mod work_service;
 
+pub use invocation::VaultSession;
 pub use planning::*;
 pub use records::*;
 pub use work::*;
@@ -62,6 +68,14 @@ impl Vault {
         internal::open(directory).map(|inner| Self { inner })
     }
 
+    /// Opens a selected vault with a host-supplied SQLite writer lock wait budget.
+    pub fn open_with_lock_wait(
+        directory: &Path,
+        lock_wait: std::time::Duration,
+    ) -> Result<Self, VaultError> {
+        continuation::open_with_lock_wait(directory, lock_wait)
+    }
+
     /// Returns the selected vault's ID.
     pub fn id(&self) -> &VaultId {
         &self.inner.id
@@ -74,11 +88,7 @@ impl Vault {
 
     /// Binds an invocation's actor and capabilities to this vault.
     pub fn session<'vault>(&'vault self, actor: &'vault str, mode: Mode) -> VaultSession<'vault> {
-        VaultSession {
-            vault: &self.inner,
-            actor,
-            mode,
-        }
+        invocation::session(&self.inner, actor, mode)
     }
 }
 
@@ -91,18 +101,32 @@ pub enum Mode {
     Policy,
 }
 
-/// Operations bound to one vault and one caller.
-#[derive(Debug)]
-pub struct VaultSession<'vault> {
-    vault: &'vault internal::Vault,
-    actor: &'vault str,
-    mode: Mode,
+/// The compact outcome of an invocation's successful mutation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommitReceipt {
+    pub operation: &'static str,
+    pub request_id: String,
+    /// Whether the request recovered an existing committed result.
+    pub replayed: bool,
 }
 
 impl VaultSession<'_> {
+    /// Binds an absolute monotonic deadline and a receipt observer to this invocation.
+    ///
+    /// The returned session uses the same vault, actor and mode. The observer runs
+    /// synchronously after durable commit or confirmed replay and before returning
+    /// the operation result. A batch reports its outer request once.
+    pub fn with_invocation<'invocation>(
+        &'invocation self,
+        deadline: Instant,
+        on_commit: &'invocation (dyn Fn(CommitReceipt) + Sync),
+    ) -> VaultSession<'invocation> {
+        invocation::bind(self, deadline, on_commit)
+    }
+
     /// Saves a capture or recovers its original result on request replay.
     pub fn add_observation(&self, args: AddObservation) -> Result<ObservationResult, VaultError> {
-        observation::add(self.vault, self.actor, self.mode, args)
+        invocation::add_observation(self, args)
     }
 
     /// Reads the current Observation or its exact requested revision.
@@ -111,12 +135,12 @@ impl VaultSession<'_> {
         item_id: &str,
         revision: Option<u64>,
     ) -> Result<Observation, VaultError> {
-        observation::read(self.vault, item_id, revision)
+        invocation::read_item(self, item_id, revision)
     }
 
     /// Retrieves a successful Observation receipt in this actor's request namespace.
     pub fn get_receipt(&self, request_id: &str) -> Result<Option<Receipt>, VaultError> {
-        observation::receipt(self.vault, self.actor, request_id)
+        invocation::get_receipt(self, request_id)
     }
 }
 
@@ -168,6 +192,7 @@ pub enum RecordKind {
 #[serde(rename_all = "snake_case")]
 pub enum ObservationState {
     Recorded,
+    Archived,
 }
 
 /// Recorded provider metadata and the hash of the immutable body.
@@ -252,7 +277,7 @@ pub enum VaultError {
     },
     /// The matching claim passed its host deadline.
     LeaseExpired { task_id: String },
-    /// The caller does not hold the current claim with the supplied token.
+    /// The presented claim or attempt does not authorize this caller.
     ClaimReplaced { task_id: String },
     /// The goal still owns at least one nonterminal task.
     GoalHasOpenTasks { goal_id: String },
@@ -264,6 +289,16 @@ pub enum VaultError {
     SourceVersionConflict { item_id: String },
     /// A successful request with this key had a different operation or arguments.
     IdempotencyConflict { request_id: String },
+    /// The writer could not obtain the storage lock within the host's wait budget.
+    Busy,
+    /// The invocation ran out of time to start or commit a new mutation.
+    DeadlineExceeded,
+    /// The consumer position did not match the expected cursor.
+    CheckpointConflict {
+        consumer_id: String,
+        expected_cursor: Option<String>,
+        current_cursor: Option<String>,
+    },
     /// The vault operation failed in the storage layer.
     Storage(Box<dyn Error + Send + Sync>),
 }
@@ -302,6 +337,11 @@ impl fmt::Display for VaultError {
             }
             Self::IdempotencyConflict { request_id } => {
                 write!(formatter, "request key already used: {request_id}")
+            }
+            Self::Busy => formatter.write_str("vault writer lock wait expired"),
+            Self::DeadlineExceeded => formatter.write_str("vault invocation deadline exceeded"),
+            Self::CheckpointConflict { consumer_id, .. } => {
+                write!(formatter, "checkpoint changed for consumer {consumer_id}")
             }
             Self::Storage(error) => write!(formatter, "vault storage error: {error}"),
         }

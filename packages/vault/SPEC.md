@@ -60,6 +60,30 @@ Only the current worker presenting its live token MUST be able to complete the c
 ### VLT-014
 finish_goal MUST require a matching revision, explicit achieved or abandoned decision, nonempty evaluation against the criteria and valid local evidence references. Reject terminal evaluation while tasks remain open. Preserve observation and exact informed_by links, keep the recorded evaluation available to fresh readers, and leave the Trigger disposition alone. All worker and goal writes follow vault actor-scoped replay and mode checks.
 
+### VLT-015
+A worker MUST be able to renew or release its own live claim with a token. Renewal extends from host time and leaves item revisions, freshness and feed unchanged. At the deadline an independent handle can replace the expired attempt. The old actor can attach a labeled late Observation to its own attempt atomically, without changing current ownership. Reject stale tokens and other actors reporting on that attempt. Expose current live ownership separately from pinned execution and original replay results. A lost completion reply replays the original success before checking the lease and changed arguments conflict.
+
+### VLT-016
+Revision-checked planner transitions MUST block, unblock or cancel open tasks with a reason, require explicit revocation on claimed tasks and close revoked attempts. Release retains attempt history and a retry time or blocked reason. A cancelled predecessor never satisfies its successor. Reject cross-goal and cyclic dependencies, edits to claimed task definitions and new tasks under terminal goals. Pausing prevents new claims and permits an owned completion with paused guidance. Require explicit goal evaluation after open tasks close. Query blocked work by goal and deferred triggers due at a supplied host time in bounded pages.
+
+### VLT-017
+Bounded revision listings and exact reads MUST preserve authored history. Support optimistic basis replacement on active Assessments and revision-checked archive/restore of Observations. A work-authorized retraction requires a reason and no replacement. Supersession checks both revisions and distinct active local Assessments atomically, retires the original, records its reason and adds a supersedes link to the successor. Reject terminal edits, generic supersession and unauthorized policy edits. Support validated versioned based_on and informed_by links. Failures preserve both records, events and receipts.
+
+### VLT-018
+Changes MUST page by sequence through a fixed vault and epoch high-water cursor, advancing on empty filtered pages while newer writes wait for the next window. Reads never acknowledge. An explicit checkpoint compares the expected previous cursor (initially null), validates vault, epoch and sequence and rejects regressions and mismatches. Fresh processes can read the durable consumer position. Checkpoints and reads leave the feed quiet.
+
+### VLT-019
+apply_batch MUST validate the v0.2 bounded command envelope, 1–100 commands, at most 2 MiB, unique aliases, backward-only local result references and no child request IDs. Run supported M2 schema operations with direct-call validation and authority in one transaction. Return ordered results and one actor-scoped outer receipt. On any failure roll back staged records, history, events, checkpoint and receipt. Demonstrate the handoff completion batch and planner effects coupled to checkpoint CAS. Reject unsupported operations and nested batches.
+
+### VLT-020
+Contending independent connections MUST return distinguishable busy/deadline failure within a host-selected lock wait budget. A failed write leaves no partial mutation or receipt. Reject oversized captured bodies and bound request IDs for reliable receipt reporting.
+
+### VLT-021
+The host MUST be able to observe each successful mutation's operation, request ID and original-commit or replay outcome from the transaction that resolved it. Concurrent identical requests from the same actor report exactly one original commit. Batch children, failed writes and reads produce no entries. Historical results stay identical. Publish the outcome after durable commit or confirmed replay, before any guest-side conversion.
+
+### VLT-022
+An invocation deadline MUST limit read and write lock waits, including contention for the same handle, to the smaller of the handle's configured wait and the remaining invocation time. An expired invocation cannot start or commit a new mutation. Stop long-running SQLite statements at the deadline. Distinguish a busy lock from an exhausted invocation deadline. Preserve earlier committed receipts, leave failed writes uncommitted, and preserve the original wait budget for ordinary callers.
+
 ## Decisions
 
 - bind-local-vault: Vault IDs and change-log epochs are distinct Rust types with opaque string views
@@ -97,3 +121,17 @@ revision while preserving its authored content freshness.
 - claim-and-evaluate-work: Use the host-supplied clock for eligibility, not_before, token expiry and completion. Read it after acquiring the writer lock when mutating work. The normal entry points use SystemTime::now. The expiry eval advances the same clock to the exact lease boundary across reopened vaults.
 
 - claim-and-evaluate-work: The typed Rust reads read_task_execution and read_goal_resolution expose lifecycle data alongside the planner definition at the same item revision. The guest adapter can assemble the v0.2 task payload (claim_summary and result) and goal payload (resolution) from these reads using the revision of the returned record, including when replaying a receipt.
+
+- continue-vault-work: The Rust API exposes live ownership through `read_live_claim` and revision-specific lifecycle reasons through `read_state_reason`. Late reports pin their Observation on the attempt with a `late_evidence` link and publish the capture without revising the task.
+
+- continue-vault-work: The Rust batch entry point takes a JSON value for the v0.2 envelope and measures the compact UTF-8 JSON. Revision and deferred-trigger queries return the existing bounded item summary page type.
+
+- continue-vault-work: `Vault::open_with_lock_wait` selects a writer-lock wait budget for an independent handle. Exhausting that budget returns `VaultError::Busy`. A stale checkpoint expectation returns `CheckpointConflict` with the consumer and both positions.
+
+- continue-vault-work: Revision listings return newest revisions first. Deferred-trigger cursors carry the supplied due time so every page uses the same cutoff.
+
+- continue-vault-work: A successor's `supersedes` link pins the retired Assessment revision that contains the transition reason.
+
+- bind-invocation-writes: `VaultSession::with_invocation` binds a monotonic `Instant` and a synchronous host observer. The observer receives a `CommitReceipt` with `operation`, `request_id`, and `replayed`.
+
+- bind-invocation-writes: The Rust diagnostic for exhausted invocation time is `VaultError::DeadlineExceeded`.

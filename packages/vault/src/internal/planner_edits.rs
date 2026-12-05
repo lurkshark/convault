@@ -8,23 +8,30 @@ pub(crate) fn update_item(
     args: UpdateItem,
 ) -> Result<EditResult<Record>, VaultError> {
     mutate(session, "update_item", &args.request_id, &args, |write| {
-        let mut item = current_for_edit(write.database, &args.item_id, args.expected_revision)?;
-        let mut patch = Patch::new(args.patch.clone())?;
-        match &mut item {
-            Record::Assessment(item) => edit_assessment(write, item, &mut patch)?,
-            Record::Goal(item) => edit_goal(write, item, &mut patch)?,
-            Record::Task(item) => edit_task(write, item, &mut patch)?,
-            Record::Trigger(item) => {
-                patch.edit_record(item)?;
-                patch.finish()?;
-                revise(write, item, true)?;
-            }
-            Record::Observation(_) | Record::Policy(_) => {
-                return Err(VaultError::ValidationError { field: "item_id" });
-            }
-        }
-        Ok(EditResult { item })
+        apply_update_item(write, &args)
     })
+}
+
+pub(crate) fn apply_update_item(
+    write: &Write<'_, '_>,
+    args: &UpdateItem,
+) -> Result<EditResult<Record>, VaultError> {
+    let mut item = current_for_edit(write.database, &args.item_id, args.expected_revision)?;
+    let mut patch = Patch::new(args.patch.clone())?;
+    match &mut item {
+        Record::Assessment(item) => edit_assessment(write, item, &mut patch)?,
+        Record::Goal(item) => edit_goal(write, item, &mut patch)?,
+        Record::Task(item) => edit_task(write, item, &mut patch)?,
+        Record::Trigger(item) => {
+            patch.edit_record(item)?;
+            patch.finish()?;
+            revise(write, item, true)?;
+        }
+        Record::Observation(_) | Record::Policy(_) => {
+            return Err(VaultError::ValidationError { field: "item_id" });
+        }
+    }
+    Ok(EditResult { item })
 }
 
 pub(crate) fn update_policy_item(
@@ -86,6 +93,9 @@ fn edit_assessment(
 }
 
 fn edit_goal(write: &Write<'_, '_>, item: &mut Goal, patch: &mut Patch) -> Result<(), VaultError> {
+    if matches!(item.state, GoalState::Achieved | GoalState::Abandoned) {
+        return Err(VaultError::ValidationError { field: "item_id" });
+    }
     patch.edit_record(item)?;
     patch.required_text("outcome", &mut item.payload.outcome)?;
     patch.replace("acceptance_criteria", &mut item.payload.acceptance_criteria)?;
@@ -96,7 +106,7 @@ fn edit_goal(write: &Write<'_, '_>, item: &mut Goal, patch: &mut Patch) -> Resul
 }
 
 fn edit_task(write: &Write<'_, '_>, item: &mut Task, patch: &mut Patch) -> Result<(), VaultError> {
-    if item.state == TaskState::Claimed {
+    if !matches!(item.state, TaskState::Ready | TaskState::Blocked) {
         return Err(VaultError::ValidationError { field: "item_id" });
     }
     patch.edit_record(item)?;

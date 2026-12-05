@@ -12,7 +12,7 @@ use crate::*;
 #[path = "planner_edits.rs"]
 mod edits;
 
-pub(super) use edits::{update_item, update_policy_item};
+pub(super) use edits::{apply_update_item, update_item, update_policy_item};
 
 pub(super) fn ingest_trigger(
     session: &VaultSession<'_>,
@@ -37,12 +37,8 @@ pub(super) fn ingest_trigger(
                 is_partial: args.is_partial,
                 request_id: args.request_id.clone(),
             };
-            observation::validate(&capture)?;
-            validate_date("captured_at", args.captured_at.as_deref())?;
-            validate_date("source_occurred_at", args.source_occurred_at.as_deref())?;
-
             let key = compound_key(&(&args.source, &args.episode_key))?;
-            let capture = observation::capture(write, capture)?;
+            let capture = observation::apply_capture(write, capture)?;
             let observation = capture.item;
             let evidence = link("evidenced_by", &observation.id, observation.revision);
             let (trigger, created) = match store::by_key(write.database, RecordKind::Trigger, &key)?
@@ -91,40 +87,45 @@ pub(super) fn create_assessment(
     session: &VaultSession<'_>,
     mut args: CreateAssessment,
 ) -> Result<CreateResult<Assessment>, VaultError> {
-    let tags = args.tags.get_or_insert_with(Vec::new).clone();
+    args.tags.get_or_insert_with(Vec::new);
     mutate(
         session,
         "create_assessment",
         &args.request_id,
         &args,
-        |write| {
-            required("title", &args.title)?;
-            required("conclusion", &args.conclusion)?;
-            required("body", &args.body)?;
-            let links = assessment_basis(write.database, &args.basis, &args.basis_note)?;
-            let mut item = new_record(
-                write,
-                RecordKind::Assessment,
-                "asm",
-                args.title.clone(),
-                AssessmentState::Active,
-                AssessmentPayload {
-                    conclusion: args.conclusion.clone(),
-                    scope: args.scope.clone(),
-                    uncertainty: args.uncertainty.clone(),
-                    basis_note: args.basis_note.clone(),
-                },
-            )?;
-            item.body.clone_from(&args.body);
-            item.tags = normalized_strings("tags", tags)?;
-            item.links = links;
-            insert(write, None, &item)?;
-            Ok(CreateResult {
-                item,
-                created: true,
-            })
-        },
+        |write| apply_create_assessment(write, &args),
     )
+}
+
+pub(crate) fn apply_create_assessment(
+    write: &Write<'_, '_>,
+    args: &CreateAssessment,
+) -> Result<CreateResult<Assessment>, VaultError> {
+    required("title", &args.title)?;
+    required("conclusion", &args.conclusion)?;
+    required("body", &args.body)?;
+    let links = assessment_basis(write.database, &args.basis, &args.basis_note)?;
+    let mut item = new_record(
+        write,
+        RecordKind::Assessment,
+        "asm",
+        args.title.clone(),
+        AssessmentState::Active,
+        AssessmentPayload {
+            conclusion: args.conclusion.clone(),
+            scope: args.scope.clone(),
+            uncertainty: args.uncertainty.clone(),
+            basis_note: args.basis_note.clone(),
+        },
+    )?;
+    item.body.clone_from(&args.body);
+    item.tags = normalized_strings("tags", args.tags.clone().unwrap_or_default())?;
+    item.links = links;
+    insert(write, None, &item)?;
+    Ok(CreateResult {
+        item,
+        created: true,
+    })
 }
 
 pub(super) fn create_policy_item(
@@ -174,83 +175,90 @@ pub(super) fn ensure_goal(
     args.assessment_refs.get_or_insert_with(Vec::new);
 
     mutate(session, "ensure_goal", &args.request_id, &args, |write| {
-        required("title", &args.title)?;
-        required("dedupe_key", &args.dedupe_key)?;
-        required("outcome", &args.outcome)?;
-        validate_criteria(&args.acceptance_criteria)?;
-
-        let mut links = Vec::new();
-        for (field, relation, kind, ids) in [
-            (
-                "trigger_ids",
-                "triggered_by",
-                RecordKind::Trigger,
-                args.trigger_ids.as_deref(),
-            ),
-            (
-                "concern_ids",
-                "motivated_by",
-                RecordKind::Concern,
-                args.concern_ids.as_deref(),
-            ),
-            (
-                "observation_ids",
-                "evidenced_by",
-                RecordKind::Observation,
-                args.observation_ids.as_deref(),
-            ),
-        ] {
-            for id in normalized_strings(field, ids.unwrap_or_default().to_vec())? {
-                let (_, _, revision) = metadata(&require_kind(write.database, &id, kind, field)?);
-                links.push(link(relation, &id, revision));
-            }
-        }
-        links.extend(pinned_links(
-            write.database,
-            args.assessment_refs.as_deref().unwrap_or_default(),
-            "informed_by",
-            Some(RecordKind::Assessment),
-            "assessment_refs",
-        )?);
-        let payload = GoalPayload {
-            dedupe_key: args.dedupe_key.clone(),
-            outcome: args.outcome.clone(),
-            acceptance_criteria: args.acceptance_criteria.clone(),
-            rationale: args.rationale.clone(),
-        };
-        match store::by_key(write.database, RecordKind::Goal, &args.dedupe_key)? {
-            Some(Record::Goal(item)) => {
-                // ID-only inputs compare by ID even after their targets acquire later revisions.
-                // An Assessment input explicitly includes its revision.
-                let definition_matches = item.title == args.title
-                    && item.payload == payload
-                    && goal_inputs(&item.links) == goal_inputs(&links);
-                Ok(EnsureResult {
-                    item,
-                    created: false,
-                    definition_matches,
-                })
-            }
-            Some(_) => Err(invalid_stored_kind()),
-            None => {
-                let mut item = new_record(
-                    write,
-                    RecordKind::Goal,
-                    "gol",
-                    args.title.clone(),
-                    GoalState::Active,
-                    payload,
-                )?;
-                item.links = links;
-                insert(write, Some(&args.dedupe_key), &item)?;
-                Ok(EnsureResult {
-                    item,
-                    created: true,
-                    definition_matches: true,
-                })
-            }
-        }
+        apply_ensure_goal(write, &args)
     })
+}
+
+pub(crate) fn apply_ensure_goal(
+    write: &Write<'_, '_>,
+    args: &EnsureGoal,
+) -> Result<EnsureResult<Goal>, VaultError> {
+    required("title", &args.title)?;
+    required("dedupe_key", &args.dedupe_key)?;
+    required("outcome", &args.outcome)?;
+    validate_criteria(&args.acceptance_criteria)?;
+
+    let mut links = Vec::new();
+    for (field, relation, kind, ids) in [
+        (
+            "trigger_ids",
+            "triggered_by",
+            RecordKind::Trigger,
+            args.trigger_ids.as_deref(),
+        ),
+        (
+            "concern_ids",
+            "motivated_by",
+            RecordKind::Concern,
+            args.concern_ids.as_deref(),
+        ),
+        (
+            "observation_ids",
+            "evidenced_by",
+            RecordKind::Observation,
+            args.observation_ids.as_deref(),
+        ),
+    ] {
+        for id in normalized_strings(field, ids.unwrap_or_default().to_vec())? {
+            let (_, _, revision) = metadata(&require_kind(write.database, &id, kind, field)?);
+            links.push(link(relation, &id, revision));
+        }
+    }
+    links.extend(pinned_links(
+        write.database,
+        args.assessment_refs.as_deref().unwrap_or_default(),
+        "informed_by",
+        Some(RecordKind::Assessment),
+        "assessment_refs",
+    )?);
+    let payload = GoalPayload {
+        dedupe_key: args.dedupe_key.clone(),
+        outcome: args.outcome.clone(),
+        acceptance_criteria: args.acceptance_criteria.clone(),
+        rationale: args.rationale.clone(),
+    };
+    match store::by_key(write.database, RecordKind::Goal, &args.dedupe_key)? {
+        Some(Record::Goal(item)) => {
+            // ID-only inputs compare by ID even after their targets acquire later revisions.
+            // An Assessment input explicitly includes its revision.
+            let definition_matches = item.title == args.title
+                && item.payload == payload
+                && goal_inputs(&item.links) == goal_inputs(&links);
+            Ok(EnsureResult {
+                item,
+                created: false,
+                definition_matches,
+            })
+        }
+        Some(_) => Err(invalid_stored_kind()),
+        None => {
+            let mut item = new_record(
+                write,
+                RecordKind::Goal,
+                "gol",
+                args.title.clone(),
+                GoalState::Active,
+                payload,
+            )?;
+            item.links = links;
+            insert(write, Some(&args.dedupe_key), &item)?;
+            Ok(EnsureResult {
+                item,
+                created: true,
+                definition_matches: true,
+            })
+        }
+    }
 }
 
 pub(super) fn ensure_task(
@@ -260,127 +268,135 @@ pub(super) fn ensure_task(
     args.depends_on.get_or_insert_with(Vec::new);
     args.required_capabilities.get_or_insert_with(Vec::new);
     mutate(session, "ensure_task", &args.request_id, &args, |write| {
-        required("title", &args.title)?;
-        required("dedupe_key", &args.dedupe_key)?;
-        required("action", &args.action)?;
-        required("expected_result", &args.expected_result)?;
-        validate_date("not_before", args.not_before.as_deref())?;
-        let Record::Goal(goal) =
-            require_kind(write.database, &args.goal_id, RecordKind::Goal, "goal_id")?
-        else {
-            return Err(invalid_stored_kind());
-        };
-        let key = compound_key(&(&args.goal_id, &args.dedupe_key))?;
-        let existing = store::by_key(write.database, RecordKind::Task, &key)?;
-        let payload = TaskPayload {
-            goal_id: args.goal_id.clone(),
-            dedupe_key: args.dedupe_key.clone(),
-            action: args.action.clone(),
-            expected_result: args.expected_result.clone(),
-            depends_on: normalized_strings(
-                "depends_on",
-                args.depends_on.clone().unwrap_or_default(),
-            )?,
-            required_capabilities: normalized_strings(
-                "required_capabilities",
-                args.required_capabilities.clone().unwrap_or_default(),
-            )?,
-            priority: args.priority,
-            not_before: args.not_before.clone(),
-        };
-        let mut links = vec![link("part_of", &goal.id, goal.revision)];
-        links.extend(dependency_links(
-            write.database,
-            &goal.id,
-            &payload.depends_on,
-        )?);
-        match existing {
-            Some(Record::Task(item)) => {
-                if payload.depends_on.contains(&item.id) {
-                    return Err(VaultError::ValidationError {
-                        field: "depends_on",
-                    });
-                }
-                let definition_matches = item.title == args.title && item.payload == payload;
-                Ok(EnsureResult {
-                    item,
-                    created: false,
-                    definition_matches,
-                })
-            }
-            Some(_) => Err(invalid_stored_kind()),
-            None => {
-                if matches!(goal.state, GoalState::Achieved | GoalState::Abandoned) {
-                    return Err(VaultError::ValidationError { field: "goal_id" });
-                }
-                let mut item = new_record(
-                    write,
-                    RecordKind::Task,
-                    "tsk",
-                    args.title.clone(),
-                    TaskState::Ready,
-                    payload,
-                )?;
-                item.links = links;
-                insert(write, Some(&key), &item)?;
-                Ok(EnsureResult {
-                    item,
-                    created: true,
-                    definition_matches: true,
-                })
-            }
-        }
+        apply_ensure_task(write, &args)
     })
+}
+
+pub(crate) fn apply_ensure_task(
+    write: &Write<'_, '_>,
+    args: &EnsureTask,
+) -> Result<EnsureResult<Task>, VaultError> {
+    required("title", &args.title)?;
+    required("dedupe_key", &args.dedupe_key)?;
+    required("action", &args.action)?;
+    required("expected_result", &args.expected_result)?;
+    validate_date("not_before", args.not_before.as_deref())?;
+    let Record::Goal(goal) =
+        require_kind(write.database, &args.goal_id, RecordKind::Goal, "goal_id")?
+    else {
+        return Err(invalid_stored_kind());
+    };
+    let key = compound_key(&(&args.goal_id, &args.dedupe_key))?;
+    let existing = store::by_key(write.database, RecordKind::Task, &key)?;
+    let payload = TaskPayload {
+        goal_id: args.goal_id.clone(),
+        dedupe_key: args.dedupe_key.clone(),
+        action: args.action.clone(),
+        expected_result: args.expected_result.clone(),
+        depends_on: normalized_strings("depends_on", args.depends_on.clone().unwrap_or_default())?,
+        required_capabilities: normalized_strings(
+            "required_capabilities",
+            args.required_capabilities.clone().unwrap_or_default(),
+        )?,
+        priority: args.priority,
+        not_before: args.not_before.clone(),
+    };
+    let mut links = vec![link("part_of", &goal.id, goal.revision)];
+    links.extend(dependency_links(
+        write.database,
+        &goal.id,
+        &payload.depends_on,
+    )?);
+    match existing {
+        Some(Record::Task(item)) => {
+            validate_dependency_edit(write.database, &item, &payload.depends_on)?;
+            let definition_matches = item.title == args.title && item.payload == payload;
+            Ok(EnsureResult {
+                item,
+                created: false,
+                definition_matches,
+            })
+        }
+        Some(_) => Err(invalid_stored_kind()),
+        None => {
+            if matches!(goal.state, GoalState::Achieved | GoalState::Abandoned) {
+                return Err(VaultError::ValidationError { field: "goal_id" });
+            }
+            let mut item = new_record(
+                write,
+                RecordKind::Task,
+                "tsk",
+                args.title.clone(),
+                TaskState::Ready,
+                payload,
+            )?;
+            item.links = links;
+            insert(write, Some(&key), &item)?;
+            Ok(EnsureResult {
+                item,
+                created: true,
+                definition_matches: true,
+            })
+        }
+    }
 }
 
 pub(super) fn record_triage(
     session: &VaultSession<'_>,
     mut args: RecordTriage,
 ) -> Result<EditResult<Trigger>, VaultError> {
-    let goal_ids = args.goal_ids.get_or_insert_with(Vec::new).clone();
+    args.goal_ids.get_or_insert_with(Vec::new);
     mutate(session, "record_triage", &args.request_id, &args, |write| {
-        let record = current_for_edit(write.database, &args.trigger_id, args.expected_revision)?;
-        let Record::Trigger(mut item) = record else {
-            return Err(VaultError::ValidationError {
-                field: "trigger_id",
-            });
-        };
-        required("rationale", &args.rationale)?;
-        validate_date("review_after", args.review_after.as_deref())?;
-        if args
-            .reviewed_observation_ids
-            .iter()
-            .any(|id| !item.payload.observation_ids.contains(id))
-        {
-            return Err(VaultError::ValidationError {
-                field: "reviewed_observation_ids",
-            });
-        }
-        for id in &goal_ids {
-            require_kind(write.database, id, RecordKind::Goal, "goal_ids")?;
-        }
-        item.state = match args.disposition {
-            TriageDisposition::Linked => item.state,
-            TriageDisposition::Reopen => TriggerState::Open,
-            TriageDisposition::Deferred => TriggerState::Deferred,
-            TriageDisposition::Addressed => TriggerState::Addressed,
-            TriageDisposition::Dismissed => TriggerState::Dismissed,
-        };
-        item.payload.triage = Some(TriageDecision {
-            disposition: args.disposition,
-            rationale: args.rationale.clone(),
-            reviewed_observation_ids: args.reviewed_observation_ids.clone(),
-            goal_ids,
-            review_after: args.review_after.clone(),
-        });
-        revise(write, &mut item, false)?;
-        Ok(EditResult { item })
+        apply_record_triage(write, &args)
     })
+}
+
+pub(crate) fn apply_record_triage(
+    write: &Write<'_, '_>,
+    args: &RecordTriage,
+) -> Result<EditResult<Trigger>, VaultError> {
+    let goal_ids = args.goal_ids.clone().unwrap_or_default();
+    let record = current_for_edit(write.database, &args.trigger_id, args.expected_revision)?;
+    let Record::Trigger(mut item) = record else {
+        return Err(VaultError::ValidationError {
+            field: "trigger_id",
+        });
+    };
+    required("rationale", &args.rationale)?;
+    validate_date("review_after", args.review_after.as_deref())?;
+    if args
+        .reviewed_observation_ids
+        .iter()
+        .any(|id| !item.payload.observation_ids.contains(id))
+    {
+        return Err(VaultError::ValidationError {
+            field: "reviewed_observation_ids",
+        });
+    }
+    for id in &goal_ids {
+        require_kind(write.database, id, RecordKind::Goal, "goal_ids")?;
+    }
+    item.state = match args.disposition {
+        TriageDisposition::Linked => item.state,
+        TriageDisposition::Reopen => TriggerState::Open,
+        TriageDisposition::Deferred => TriggerState::Deferred,
+        TriageDisposition::Addressed => TriggerState::Addressed,
+        TriageDisposition::Dismissed => TriggerState::Dismissed,
+    };
+    item.payload.triage = Some(TriageDecision {
+        disposition: args.disposition,
+        rationale: args.rationale.clone(),
+        reviewed_observation_ids: args.reviewed_observation_ids.clone(),
+        goal_ids,
+        review_after: args.review_after.clone(),
+    });
+    revise(write, &mut item, false)?;
+    Ok(EditResult { item })
 }
 
 pub(super) fn read_item(session: &VaultSession<'_>, args: ReadItem) -> Result<Record, VaultError> {
     required("item_id", &args.item_id)?;
-    store::read(&*session.vault.database()?, &args.item_id, args.revision)
+    session.with_read(|db| store::read(db, &args.item_id, args.revision))
 }
 
 pub(super) fn list_items(
@@ -390,66 +406,90 @@ pub(super) fn list_items(
     validate_limit(args.limit)?;
     let prefix = cursor_prefix(session, "items");
     let after = cursor_value(args.cursor.as_deref(), &prefix, "cursor")?.unwrap_or("");
-    let mut items = store::summaries(&*session.vault.database()?, &args, after)?;
-    let has_more = items.len() > args.limit;
-    items.truncate(args.limit);
-    let next_cursor = items
-        .last()
-        .filter(|_| has_more)
-        .map(|item| format!("{prefix}{}", item.id));
-    Ok(ItemPage {
+    let items = session.with_read(|db| store::summaries(db, &args, after))?;
+    Ok(summary_page(items, args.limit, |item| {
+        format!("{prefix}{}", item.id)
+    }))
+}
+
+pub(super) fn summary_page(
+    mut items: Vec<ItemSummary>,
+    limit: usize,
+    cursor: impl FnOnce(&ItemSummary) -> String,
+) -> ItemPage {
+    let has_more = items.len() > limit;
+    items.truncate(limit);
+    let next_cursor = items.last().filter(|_| has_more).map(cursor);
+    ItemPage {
         items,
         next_cursor,
         has_more,
-    })
+    }
 }
 
 pub(super) fn changes(session: &VaultSession<'_>, args: Changes) -> Result<ChangePage, VaultError> {
     validate_limit(args.limit)?;
     let prefix = cursor_prefix(session, "changes");
-    let parse = |cursor, field| {
-        cursor_value(cursor, &prefix, field)?
-            .map(|value| {
-                value
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|seq| *seq >= 0)
-                    .ok_or(VaultError::ValidationError { field })
+    let after = args
+        .after
+        .as_deref()
+        .map(|cursor| change_sequence(cursor, &prefix, "after"))
+        .transpose()?
+        .unwrap_or(0);
+    session.with_read(|database| {
+        let latest = store::latest_sequence(database)?;
+        let through = args
+            .through
+            .as_deref()
+            .map(|cursor| change_sequence(cursor, &prefix, "through"))
+            .transpose()?
+            .unwrap_or(latest);
+        if through > latest || through < after {
+            return Err(VaultError::ValidationError {
+                field: if args.through.is_some() {
+                    "through"
+                } else {
+                    "after"
+                },
+            });
+        }
+        let mut scanned = store::scan_changes(database, after, through, args.limit + 1)?;
+        let has_more = scanned.len() > args.limit;
+        scanned.truncate(args.limit);
+        let next = if has_more {
+            scanned.last().map_or(after, |(seq, _)| *seq)
+        } else {
+            through
+        };
+        let changes = scanned
+            .into_iter()
+            .map(|(_, change)| change)
+            .filter(|change| {
+                args.kinds
+                    .as_ref()
+                    .is_none_or(|kinds| kinds.contains(&change.kind))
             })
-            .transpose()
-    };
-    let after = parse(args.after.as_deref(), "after")?.unwrap_or(0);
-    let database = session.vault.database()?;
-    let latest = store::latest_sequence(&database)?;
-    let through = parse(args.through.as_deref(), "through")?.unwrap_or(latest);
-    if through > latest || through < after {
-        return Err(VaultError::ValidationError {
-            field: if args.through.is_some() {
-                "through"
-            } else {
-                "after"
-            },
-        });
-    }
-    let mut scanned = store::scan_changes(&database, after, through, args.limit + 1)?;
-    let has_more = scanned.len() > args.limit;
-    scanned.truncate(args.limit);
-    let next = scanned.last().map_or(after, |(seq, _)| *seq);
-    let changes = scanned
-        .into_iter()
-        .map(|(_, change)| change)
-        .filter(|change| {
-            args.kinds
-                .as_ref()
-                .is_none_or(|kinds| kinds.contains(&change.kind))
+            .collect();
+        Ok(ChangePage {
+            changes,
+            next_cursor: format!("{prefix}{next}"),
+            through: format!("{prefix}{through}"),
+            has_more,
         })
-        .collect();
-    Ok(ChangePage {
-        changes,
-        next_cursor: format!("{prefix}{next}"),
-        through: format!("{prefix}{through}"),
-        has_more,
     })
+}
+
+pub(super) fn change_sequence(
+    cursor: &str,
+    prefix: &str,
+    field: &'static str,
+) -> Result<i64, VaultError> {
+    let value = cursor_value(Some(cursor), prefix, field)?.unwrap_or_default();
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|sequence| *sequence >= 0 && sequence.to_string() == value)
+        .ok_or(VaultError::ValidationError { field })
 }
 
 pub(super) fn get_receipt(
@@ -457,7 +497,8 @@ pub(super) fn get_receipt(
     request_id: &str,
 ) -> Result<Option<RequestReceipt>, VaultError> {
     required("request_id", request_id)?;
-    requests::find(&*session.vault.database()?, session.actor, request_id)?
+    session
+        .with_read(|db| requests::find(db, session.actor, request_id))?
         .map(|stored| stored.into_receipt(session.actor, request_id))
         .transpose()
 }
@@ -490,7 +531,6 @@ pub(super) fn mutate_with_clock<T: Serialize + serde::de::DeserializeOwned>(
     if session.mode == Mode::Read {
         return Err(VaultError::CapabilityDenied { operation });
     }
-    required("request_id", request_id)?;
     let mut arguments = serde_json::to_value(args).map_err(storage_error)?;
     if let Some(fields) = arguments.as_object_mut() {
         fields.remove("request_id");
@@ -564,7 +604,7 @@ pub(super) fn revise<S: Serialize, P: Serialize>(
     store::update(write.database, &item.id, item.kind, item.revision, item)
 }
 
-fn metadata(record: &Record) -> (&str, RecordKind, u64) {
+pub(super) fn metadata(record: &Record) -> (&str, RecordKind, u64) {
     match record {
         Record::Observation(item) => (&item.id, item.kind, item.revision),
         Record::Trigger(item) => (&item.id, item.kind, item.revision),
@@ -737,14 +777,14 @@ pub(super) fn normalized_strings(
     Ok(values)
 }
 
-fn validate_limit(limit: usize) -> Result<(), VaultError> {
+pub(super) fn validate_limit(limit: usize) -> Result<(), VaultError> {
     if !(1..=200).contains(&limit) {
         return Err(VaultError::ValidationError { field: "limit" });
     }
     Ok(())
 }
 
-fn validate_date(field: &'static str, value: Option<&str>) -> Result<(), VaultError> {
+pub(super) fn validate_date(field: &'static str, value: Option<&str>) -> Result<(), VaultError> {
     if value.is_some_and(|value| !valid_utc_timestamp(value)) {
         return Err(VaultError::ValidationError { field });
     }
@@ -814,7 +854,7 @@ fn compound_key(parts: &impl Serialize) -> Result<String, VaultError> {
     serde_json::to_string(parts).map_err(storage_error)
 }
 
-fn cursor_prefix(session: &VaultSession<'_>, kind: &str) -> String {
+pub(super) fn cursor_prefix(session: &VaultSession<'_>, kind: &str) -> String {
     format!(
         "{kind}:{}:{}:",
         session.vault.id.as_str(),
@@ -822,7 +862,7 @@ fn cursor_prefix(session: &VaultSession<'_>, kind: &str) -> String {
     )
 }
 
-fn cursor_value<'a>(
+pub(super) fn cursor_value<'a>(
     cursor: Option<&'a str>,
     prefix: &str,
     field: &'static str,

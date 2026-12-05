@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use vault::{
     ItemState, ListItems, PolicyState, ReadItem, Record, RecordKind, RecordLink, VaultError,
     VaultSession,
@@ -132,8 +132,19 @@ pub(super) fn get_assessment_context(
         .iter()
         .filter(|link| link.relation == "based_on")
     {
-        let record = read_record(session, &link.target_id, Some(link.target_revision))?;
-        basis.push(json!({ "link": link, "record": record }));
+        let pinned = read_record(session, &link.target_id, Some(link.target_revision))?;
+        let current = json!(read_record(session, &link.target_id, None)?);
+        let mut entry = json!({ "link": link, "record": pinned });
+        let mut review = Map::new();
+        for field in ["content_revision", "state"] {
+            if entry["record"][field] != current[field] {
+                review.insert(field.into(), current[field].clone());
+            }
+        }
+        if !review.is_empty() {
+            entry["review"] = Value::Object(review);
+        }
+        basis.push(entry);
     }
 
     fit_brief(

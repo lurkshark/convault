@@ -1,21 +1,31 @@
 use std::collections::HashMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use monty_pool::ResumeValue;
 use monty_types::unstable::{MontyNode, node};
 use monty_types::{CallArgs, ExcType, MontyException, MontyObject, MontyUuid, ObjectRef};
 use serde_json::{Map, Value, json};
-use vault::{AddObservation, ReadItem, SourceRef, VaultError, VaultSession};
+use vault::{AddObservation, ListDeferredTriggers, ReadItem, SourceRef, VaultError, VaultSession};
 use views::ViewError;
 
 use super::{failure, limit_error, values};
 use crate::ExecutionError;
+use crate::execution_report::CommitLog;
 
-type Operation = fn(&VaultSession<'_>, &CallArgs, usize) -> Result<Value, CallError>;
+type Operation = fn(&VaultSession<'_>, &CallArgs, usize, &CommitLog) -> Result<Value, CallError>;
 
 // Use the retained vault request types for field validation and defaults.
 macro_rules! vault_operation {
+    (write $method:ident($input_type:ident), $positional:literal, [$($name:literal),* $(,)?]) => {
+        (stringify!($method), |session, args, budget, commits| {
+            let input = bind_json(args, [$($name),*], $positional, budget)?;
+            let input: vault::$input_type = serde_json::from_value(input).map_err(|error| error.to_string())?;
+            commits.before_mutation(stringify!($method), &input.request_id)?;
+            Ok(serde_json::to_value(session.$method(input)?)?)
+        })
+    };
     ($method:ident, $positional:literal, [$($name:literal),* $(,)?]) => {
-        (stringify!($method), |session, args, budget| {
+        (stringify!($method), |session, args, budget, _| {
             let input = bind_json(args, [$($name),*], $positional, budget)?;
             let input = serde_json::from_value(input).map_err(|error| error.to_string())?;
             Ok(serde_json::to_value(session.$method(input)?)?)
@@ -24,19 +34,58 @@ macro_rules! vault_operation {
 }
 
 const OPERATIONS: &[(&str, Operation)] = &[
-    ("add_observation", |session, args, _| {
-        Ok(serde_json::to_value(
-            session.add_observation(add_observation(args)?)?,
-        )?)
+    ("add_observation", |session, args, _, commits| {
+        let input = add_observation(args)?;
+        commits.before_mutation("add_observation", &input.request_id)?;
+        Ok(serde_json::to_value(session.add_observation(input)?)?)
     }),
-    ("read_item", |session, args, _| {
+    ("read_item", |session, args, _, _| {
         Ok(serde_json::to_value(
             session.read_record(read_item(args)?)?,
         )?)
     }),
-    ("get_receipt", |session, args, _| get_receipt(session, args)),
+    ("get_receipt", |session, args, _, _| {
+        get_receipt(session, args)
+    }),
+    ("was_replayed", |_, args, _, commits| {
+        bind(args, [], 0)?;
+        Ok(json!(commits.was_replayed()))
+    }),
+    ("read_live_claim", |session, args, _, _| {
+        let [id] = bind(args, ["task_id"], 1)?;
+        Ok(serde_json::to_value(
+            session.read_live_claim(string(id, "task_id")?)?,
+        )?)
+    }),
+    ("read_state_reason", |session, args, _, _| {
+        Ok(serde_json::to_value(
+            session.read_state_reason(read_item(args)?)?,
+        )?)
+    }),
+    ("get_consumer_checkpoint", |session, args, _, _| {
+        let [id] = bind(args, ["consumer_id"], 1)?;
+        Ok(serde_json::to_value(
+            session.get_consumer_checkpoint(string(id, "consumer_id")?)?,
+        )?)
+    }),
+    ("list_deferred_triggers", |session, args, _, _| {
+        list_deferred_triggers(session, args)
+    }),
+    vault_operation!(list_revisions, 1, ["item_id", "cursor", "limit"]),
+    ("apply_batch", |session, args, budget, commits| {
+        let input = bind_json(args, ["commands", "request_id"], 1, budget)?;
+        let key = input["request_id"]
+            .as_str()
+            .ok_or("request_id must be a str")?;
+        if !input["commands"].is_array() {
+            return Err("commands must be a list".into());
+        }
+        commits.before_mutation("apply_batch", key)?;
+        Ok(serde_json::to_value(session.apply_batch(input)?)?)
+    }),
+    vault_operation!(write checkpoint_consumer(CheckpointConsumer), 1, ["consumer_id", "cursor", "expected_cursor", "request_id"]),
     vault_operation!(
-        ingest_trigger,
+        write ingest_trigger(IngestTrigger),
         0,
         [
             "source",
@@ -53,7 +102,7 @@ const OPERATIONS: &[(&str, Operation)] = &[
         ]
     ),
     vault_operation!(
-        create_assessment,
+        write create_assessment(CreateAssessment),
         0,
         [
             "title",
@@ -68,17 +117,17 @@ const OPERATIONS: &[(&str, Operation)] = &[
         ]
     ),
     vault_operation!(
-        create_policy_item,
+        write create_policy_item(CreatePolicyItem),
         0,
         ["kind", "title", "instruction", "scope", "request_id",]
     ),
     vault_operation!(
-        update_policy_item,
+        write update_policy_item(UpdatePolicyItem),
         1,
         ["item_id", "expected_revision", "patch", "request_id",]
     ),
     vault_operation!(
-        ensure_goal,
+        write ensure_goal(EnsureGoal),
         0,
         [
             "dedupe_key",
@@ -94,7 +143,7 @@ const OPERATIONS: &[(&str, Operation)] = &[
         ]
     ),
     vault_operation!(
-        ensure_task,
+        write ensure_task(EnsureTask),
         0,
         [
             "goal_id",
@@ -110,7 +159,7 @@ const OPERATIONS: &[(&str, Operation)] = &[
         ]
     ),
     vault_operation!(
-        record_triage,
+        write record_triage(RecordTriage),
         1,
         [
             "trigger_id",
@@ -124,9 +173,20 @@ const OPERATIONS: &[(&str, Operation)] = &[
         ]
     ),
     vault_operation!(
-        update_item,
+        write update_item(UpdateItem),
         1,
         ["item_id", "expected_revision", "patch", "request_id",]
+    ),
+    vault_operation!(write set_observation_state(SetObservationState), 1, ["item_id", "expected_revision", "state", "request_id"]),
+    vault_operation!(
+        write set_assessment_state(SetAssessmentState),
+        1,
+        ["assessment_id", "expected_revision", "state", "reason", "replacement_id", "expected_replacement_revision", "request_id"]
+    ),
+    vault_operation!(
+        write link_items(LinkItems),
+        3,
+        ["source_id", "relation", "target_id", "expected_revision", "target_revision", "request_id"]
     ),
     vault_operation!(
         list_items,
@@ -136,12 +196,12 @@ const OPERATIONS: &[(&str, Operation)] = &[
     vault_operation!(changes, 0, ["after", "through", "kinds", "limit"]),
     vault_operation!(peek_next_task, 1, ["capabilities"]),
     vault_operation!(
-        claim_next_task,
+        write claim_next_task(ClaimNextTask),
         0,
         ["capabilities", "lease_seconds", "request_id",]
     ),
     vault_operation!(
-        complete_task,
+        write complete_task(CompleteTask),
         2,
         [
             "task_id",
@@ -153,8 +213,24 @@ const OPERATIONS: &[(&str, Operation)] = &[
             "request_id",
         ]
     ),
+    vault_operation!(write renew_claim(RenewClaim), 2, ["task_id", "claim_token", "lease_seconds", "request_id"]),
     vault_operation!(
-        set_goal_state,
+        write release_claim(ReleaseClaim),
+        2,
+        ["task_id", "claim_token", "next_state", "reason", "not_before", "request_id"]
+    ),
+    vault_operation!(
+        write report_attempt_evidence(ReportAttemptEvidence),
+        2,
+        ["task_id", "attempt_id", "observation", "request_id"]
+    ),
+    vault_operation!(
+        write set_task_state(SetTaskState),
+        1,
+        ["task_id", "expected_revision", "state", "reason", "revoke_claim", "request_id"]
+    ),
+    vault_operation!(
+        write set_goal_state(SetGoalState),
         1,
         [
             "goal_id",
@@ -165,7 +241,7 @@ const OPERATIONS: &[(&str, Operation)] = &[
         ]
     ),
     vault_operation!(
-        finish_goal,
+        write finish_goal(FinishGoal),
         1,
         [
             "goal_id",
@@ -178,15 +254,15 @@ const OPERATIONS: &[(&str, Operation)] = &[
             "request_id",
         ]
     ),
-    ("get_task_context", |session, args, _| {
+    ("get_task_context", |session, args, _, _| {
         let (id, max_bytes) = brief_args(args, "task_id")?;
         Ok(views::get_task_context(session, id, max_bytes)?)
     }),
-    ("get_goal_context", |session, args, _| {
+    ("get_goal_context", |session, args, _, _| {
         let (id, max_bytes) = brief_args(args, "goal_id")?;
         Ok(views::get_goal_context(session, id, max_bytes)?)
     }),
-    ("get_assessment_context", |session, args, _| {
+    ("get_assessment_context", |session, args, _, _| {
         let (id, max_bytes) = brief_args(args, "assessment_id")?;
         Ok(views::get_assessment_context(session, id, max_bytes)?)
     }),
@@ -211,6 +287,7 @@ pub(super) fn call(
     args: &CallArgs,
     diagnostics: &mut HashMap<String, ExecutionError>,
     budget: &mut usize,
+    commits: &CommitLog,
 ) -> Result<ResumeValue, ExecutionError> {
     let Some(operation) = name.strip_prefix("context.") else {
         return Ok(ResumeValue::NotFound);
@@ -218,7 +295,7 @@ pub(super) fn call(
     let Some(&(_, handler)) = OPERATIONS.iter().find(|&&(name, _)| name == operation) else {
         return Ok(ResumeValue::NotFound);
     };
-    let result = handler(session, args, *budget).and_then(|mut value| {
+    let result = handler(session, args, *budget, commits).and_then(|mut value| {
         populate_record_payload(session, operation, &mut value)?;
         Ok(value)
     });
@@ -368,6 +445,155 @@ fn get_receipt(session: &VaultSession<'_>, args: &CallArgs) -> Result<Value, Cal
     Ok(serde_json::to_value(receipt)?)
 }
 
+fn list_deferred_triggers(session: &VaultSession<'_>, args: &CallArgs) -> Result<Value, CallError> {
+    let [due_at, cursor, limit] = bind(args, ["due_at", "cursor", "limit"], 0)?;
+    let due_at = optional_string(due_at, "due_at")?
+        .as_deref()
+        .map(|text| parse_cutoff(text).ok_or(VaultError::ValidationError { field: "due_at" }))
+        .transpose()?;
+    let limit = match limit {
+        Some(limit) => usize::try_from(unsigned_integer(node(limit), "limit")?)
+            .map_err(|_| "limit is too large")?,
+        None => 50,
+    };
+    let cursor = optional_string(cursor, "cursor")?;
+    let (cutoff, cursor) = match cursor {
+        Some(cursor) => {
+            let invalid = VaultError::ValidationError { field: "cursor" };
+            let (cutoff, cursor) = cursor.split_once(':').ok_or(invalid)?;
+            let cutoff = cutoff
+                .parse::<i128>()
+                .ok()
+                .filter(|cutoff| {
+                    (i128::from(days_since_epoch(0)) * NANOS_PER_DAY
+                        ..i128::from(days_since_epoch(10_000)) * NANOS_PER_DAY)
+                        .contains(cutoff)
+                })
+                .ok_or(VaultError::ValidationError { field: "cursor" })?;
+            if due_at.is_some_and(|due_at| due_at != cutoff) {
+                return Err(VaultError::ValidationError { field: "cursor" }.into());
+            }
+            (cutoff, Some(cursor.to_owned()))
+        }
+        None => (due_at.unwrap_or_else(now_nanos), None),
+    };
+    let magnitude = cutoff.unsigned_abs();
+    let elapsed = Duration::new(
+        (magnitude / 1_000_000_000) as u64,
+        (magnitude % 1_000_000_000) as u32,
+    );
+    let mut page = session.list_deferred_triggers(ListDeferredTriggers {
+        due_at: if cutoff < 0 {
+            UNIX_EPOCH - elapsed
+        } else {
+            UNIX_EPOCH + elapsed
+        },
+        cursor,
+        limit,
+    })?;
+    // Keep the vault's cursor opaque and carry the cutoff across invocations.
+    if let Some(next) = &mut page.next_cursor {
+        *next = format!("{cutoff}:{next}");
+    }
+    Ok(serde_json::to_value(page)?)
+}
+
+const NANOS_PER_DAY: i128 = 86_400_000_000_000;
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
+fn now_nanos() -> i128 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
+    }
+}
+
+fn parse_cutoff(text: &str) -> Option<i128> {
+    let text = text
+        .strip_suffix(['Z', 'z'])
+        .or_else(|| text.strip_suffix("+00:00"))
+        .or_else(|| text.strip_suffix("-00:00"))?;
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let [
+        y1,
+        y2,
+        y3,
+        y4,
+        b'-',
+        m1,
+        m2,
+        b'-',
+        d1,
+        d2,
+        b'T' | b't',
+        h1,
+        h2,
+        b':',
+        n1,
+        n2,
+        b':',
+        s1,
+        s2,
+    ] = *whole.as_bytes()
+    else {
+        return None;
+    };
+    let pair = |first: u8, second: u8| {
+        (first.is_ascii_digit() && second.is_ascii_digit())
+            .then(|| i64::from((first - b'0') * 10 + second - b'0'))
+    };
+    let year = pair(y1, y2)? * 100 + pair(y3, y4)?;
+    let month = usize::try_from(pair(m1, m2)?.checked_sub(1)?).ok()?;
+    let day = pair(d1, d2)?;
+    let hour = pair(h1, h2)?;
+    let minute = pair(n1, n2)?;
+    let second = pair(s1, s2)?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = [
+        31,
+        28 + i64::from(leap),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=*month_days.get(month)?).contains(&day)
+        || hour >= 24
+        || minute >= 60
+        || second >= 60
+        || fraction.is_empty()
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    // Match the nanosecond precision of the vault's SystemTime cutoff.
+    let nanos = fraction
+        .bytes()
+        .chain(std::iter::repeat(b'0'))
+        .take(9)
+        .fold(0i128, |nanos, digit| nanos * 10 + i128::from(digit - b'0'));
+    let days = days_since_epoch(year) + month_days[..month].iter().sum::<i64>() + day - 1;
+    Some(
+        i128::from(days) * NANOS_PER_DAY
+            + i128::from(hour * 3600 + minute * 60 + second) * NANOS_PER_SECOND
+            + nanos,
+    )
+}
+
+fn days_since_epoch(year: i64) -> i64 {
+    fn days_before_year(year: i64) -> i64 {
+        let previous = year - 1;
+        365 * year + previous.div_euclid(4) - previous.div_euclid(100) + previous.div_euclid(400)
+    }
+    days_before_year(year) - days_before_year(1970)
+}
+
 fn populate_record_payload(
     session: &VaultSession<'_>,
     operation: &str,
@@ -377,13 +603,40 @@ fn populate_record_payload(
     // can contain arbitrary JSON that happens to look like a record.
     let record = match operation {
         "read_item" | "peek_next_task" => Some(result),
-        "ensure_goal" | "ensure_task" | "update_item" | "set_goal_state" | "finish_goal" => {
-            result.get_mut("item")
-        }
+        "ensure_goal" | "ensure_task" | "update_item" | "set_goal_state" | "finish_goal"
+        | "release_claim" | "set_task_state" | "link_items" => result.get_mut("item"),
         "claim_next_task" | "complete_task" => result.get_mut("task"),
+        "apply_batch" => {
+            if let Some(results) = result["results"].as_array_mut() {
+                for child in results {
+                    populate_batch_record(session, child)?;
+                }
+            }
+            if let Some(aliases) = result["aliases"].as_object_mut() {
+                for child in aliases.values_mut() {
+                    populate_batch_record(session, child)?;
+                }
+            }
+            None
+        }
         _ => None,
     };
-    let Some(record) = record else { return Ok(()) };
+    if let Some(record) = record {
+        populate_record(session, record)?;
+    }
+    Ok(())
+}
+
+fn populate_batch_record(session: &VaultSession<'_>, result: &mut Value) -> Result<(), CallError> {
+    for slot in ["item", "task"] {
+        if let Some(record) = result.get_mut(slot) {
+            populate_record(session, record)?;
+        }
+    }
+    Ok(())
+}
+
+fn populate_record(session: &VaultSession<'_>, record: &mut Value) -> Result<(), CallError> {
     match record["kind"].as_str() {
         Some("task") => {
             let execution = session.read_task_execution(record_revision(record))?;
@@ -422,7 +675,12 @@ fn bind_json<const N: usize>(
     let fields = bind(args, names, positional)?;
     let mut input = Map::new();
     for (name, value) in names.into_iter().zip(fields) {
-        let Some(value) = value else { continue };
+        let Some(value) = value else {
+            if name == "expected_cursor" {
+                return Err("missing required argument 'expected_cursor'".into());
+            }
+            continue;
+        };
         let value = values::argument_to_json(value, &mut budget).map_err(|error| {
             if error.code == "LIMIT_EXCEEDED" {
                 CallError::Host(error)
@@ -512,6 +770,18 @@ impl From<String> for CallError {
     }
 }
 
+impl From<&str> for CallError {
+    fn from(message: &str) -> Self {
+        Self::Argument(message.into())
+    }
+}
+
+impl From<ExecutionError> for CallError {
+    fn from(error: ExecutionError) -> Self {
+        Self::Host(error)
+    }
+}
+
 impl From<serde_json::Error> for CallError {
     fn from(error: serde_json::Error) -> Self {
         Self::Host(failure("RESULT_NOT_SERIALIZABLE", error.to_string()))
@@ -578,6 +848,16 @@ fn vault_error(error: VaultError) -> ExecutionError {
         VaultError::IdempotencyConflict { request_id } => {
             ("IDEMPOTENCY_CONFLICT", json!({ "request_id": request_id }))
         }
+        VaultError::Busy => ("BUSY", json!({})),
+        VaultError::DeadlineExceeded => return limit_error("time", error.to_string()),
+        VaultError::CheckpointConflict {
+            consumer_id,
+            expected_cursor,
+            current_cursor,
+        } => (
+            "CHECKPOINT_CONFLICT",
+            json!({ "consumer_id": consumer_id, "expected_cursor": expected_cursor, "current_cursor": current_cursor }),
+        ),
         VaultError::Storage(_) => return failure("STORAGE_ERROR", "vault storage error"),
         _ => return failure("VAULT_ERROR", "vault operation failed"),
     };
