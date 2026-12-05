@@ -170,6 +170,7 @@ pub(super) fn initialize(directory: &Path) -> Result<Vault, VaultError> {
     work_store::create_schema(&transaction)?;
     create_continuation_schema(&transaction)?;
     create_evidence_schema(&transaction)?;
+    create_procedure_schema(&transaction)?;
     transaction.commit().map_err(storage_error)?;
     Ok(Vault {
         id,
@@ -219,7 +220,10 @@ pub(super) fn open_with_lock_wait(
     let has_evidence = database
         .table_exists(Some("main"), "record_search")
         .map_err(storage_error)?;
-    if !has_records || !has_work || !has_continuation || !has_evidence {
+    let has_procedures = database
+        .table_exists(Some("main"), "procedure_heads")
+        .map_err(storage_error)?;
+    if !has_records || !has_work || !has_continuation || !has_evidence || !has_procedures {
         let transaction = database
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
@@ -231,6 +235,9 @@ pub(super) fn open_with_lock_wait(
             create_continuation_schema(&transaction)?;
         }
         create_evidence_schema(&transaction)?;
+        if !has_procedures {
+            create_procedure_schema(&transaction)?;
+        }
         transaction.commit().map_err(storage_error)?;
     }
 
@@ -337,6 +344,25 @@ fn create_continuation_schema(database: &Connection) -> Result<(), VaultError> {
             SELECT item_id, revision, json_extract(details_json, '$') FROM work_revisions
             WHERE json_type(details_json) = 'text'
             ON CONFLICT (item_id, revision) DO NOTHING;",
+        )
+        .map_err(storage_error)
+}
+
+fn create_procedure_schema(database: &Connection) -> Result<(), VaultError> {
+    database
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS procedure_revisions (
+                alias TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK (revision > 0),
+                summary_json TEXT NOT NULL,
+                code TEXT NOT NULL,
+                PRIMARY KEY (alias, revision)
+            );
+            CREATE TABLE IF NOT EXISTS procedure_heads (
+                alias TEXT PRIMARY KEY NOT NULL,
+                revision INTEGER NOT NULL,
+                FOREIGN KEY (alias, revision) REFERENCES procedure_revisions (alias, revision)
+            );",
         )
         .map_err(storage_error)
 }

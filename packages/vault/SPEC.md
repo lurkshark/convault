@@ -93,6 +93,12 @@ The host MUST be able to register and inspect content returned to a caller, incl
 ### VLT-025
 An authorized work or policy caller MUST be able to record and recover an attributed check against an exact content revision with outcome, method, scope, supporting Observation IDs and note. Reject unknown revisions, invalid outcomes, missing evidence and read-mode writes. Preserve historical reports across edits. A batch check uses the outer receipt and rolls back with the batch.
 
+### VLT-026
+Saving a user procedure MUST validate the alias, bounded source, description, mode and supported object parameter schema, stamp API version, actor, time, revision and SHA-256 source hash, and use a replayable receipt. Use the same validator for saved and bundled arguments, including nullable fields expressed as a type paired with null. Preserve immutable older revisions and reject stale updates or writes to builtin.*. Reads and discovery are scoped to this vault. Read mode cannot save, and work mode cannot create, replace or downgrade a policy procedure.
+
+### VLT-027
+Narrowing a bound session to a procedure mode MUST enforce the lesser of caller and procedure authority across semantic operations, including batches, while retaining vault, actor, deadline and commit reporting.
+
 ## Decisions
 
 - bind-local-vault: Vault IDs and change-log epochs are distinct Rust types with opaque string views
@@ -154,3 +160,11 @@ revision while preserving its authored content freshness.
 - discover-vault-evidence: Search treats the query as a literal token phrase and orders matching summaries by item ID.
 
 - discover-vault-evidence: Check reports require nonblank method, scope and note fields. They use their own history and receipt without creating a record revision or semantic feed entry.
+
+- store-procedure-revisions: User aliases have 1 to 128 ASCII bytes in dot-separated segments. Each segment starts with a lowercase letter and may continue with lowercase letters, digits, underscores, or hyphens. Source must be nonblank and fit within 256 KiB of UTF-8, matching the local program limit. Descriptions must be nonblank.
+
+- store-procedure-revisions: The parameter schema has an object root and an explicit `type` at each node. It supports the JSON types plus `integer`, optional string `description`, object `properties`, `required` and boolean `additionalProperties`, and array `items` as a single schema. Additional properties are allowed when the keyword is omitted.
+
+- store-procedure-revisions: The catalog uses `MissingItem`, `MissingRevision`, and `RevisionConflict` with the alias in `item_id`. Invalid schemas report `parameters`, invalid argument data reports `args`, and attempts to save in the reserved namespace report `alias`.
+
+- store-procedure-revisions: A nullable field accepts its declared type or null, in either order in the two-element type array. The root remains an object.
