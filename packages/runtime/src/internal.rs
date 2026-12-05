@@ -3,7 +3,7 @@ use std::env;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use monty_pool::{
     Pool, PoolConfig, PoolError, PrintFuture, ReplConfig, ResumeValue, TurnEvent, on_print_sync,
@@ -15,12 +15,14 @@ use monty_types::{
 use serde_json::{Map, Value, json};
 use vault::VaultSession;
 
-use crate::{Execution, ExecutionError, Limits};
+use crate::execution_report::{CommitLog, report};
+use crate::{Execution, ExecutionError, ExecutionReport, Limits};
 
 mod context;
 mod values;
 
 const POOL_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_STDOUT_BYTES: usize = 256 * 1024;
 
 pub(super) struct Runtime {
     pool: Pool,
@@ -63,16 +65,50 @@ impl Runtime {
         args: Map<String, Value>,
         limits: Limits,
     ) -> Result<Execution, ExecutionError> {
+        self.execute_with_receipts(session, source, args, limits)
+            .result
+    }
+
+    pub(super) fn execute_with_receipts(
+        &mut self,
+        session: &VaultSession<'_>,
+        source: &str,
+        args: Map<String, Value>,
+        limits: Limits,
+    ) -> ExecutionReport {
+        let start = Instant::now();
+        let invocation = Invocation {
+            deadline: start
+                .checked_add(limits.max_guest_time)
+                .unwrap_or_else(|| start + Duration::from_secs(u32::MAX.into())),
+            commits: CommitLog::default(),
+        };
         let executor = self.executor.as_ref().expect("runtime has an executor");
         let mut output = CapturedOutput {
             stdout: String::new(),
             remaining: limits.max_memory_bytes,
-            exhausted: false,
+            exhausted: None,
         };
-        match block_on(
-            executor,
-            run(&self.pool, session, source, args, limits, &mut output),
-        ) {
+        let on_commit = |receipt| invocation.commits.record(receipt);
+        let session = session.with_invocation(invocation.deadline, &on_commit);
+        let result = block_on(executor, async {
+            tokio::time::timeout_at(
+                invocation.deadline.into(),
+                run(
+                    &self.pool,
+                    &session,
+                    source,
+                    args,
+                    limits,
+                    &mut output,
+                    &invocation,
+                ),
+            )
+            .await
+            .unwrap_or_else(|_| Err(time_error()))
+        });
+        let result = output.check_limit().and(result);
+        let result = match result {
             Ok(value) => Ok(Execution {
                 stdout: output.stdout,
                 value,
@@ -81,7 +117,8 @@ impl Runtime {
                 error.stdout = output.stdout;
                 Err(error)
             }
-        }
+        };
+        report(result, invocation.commits.into_receipts())
     }
 }
 
@@ -173,7 +210,10 @@ async fn run(
     args: Map<String, Value>,
     limits: Limits,
     output: &mut CapturedOutput,
+    invocation: &Invocation,
 ) -> Result<Value, ExecutionError> {
+    let deadline = invocation.deadline;
+    check_deadline(deadline)?;
     // Python imports and unresolved names also suspend. Keep a separate
     // backstop for those round trips so they do not spend a vault call.
     let max_suspensions = limits
@@ -195,26 +235,26 @@ async fn run(
     };
     let inputs = vec![("args".to_owned(), values::from_json(Value::Object(args)))];
     let mut checkout = pool.checkout(&config).await.map_err(worker_error)?;
+    check_deadline(deadline)?;
     let mut host_calls = 0;
     let mut diagnostics = HashMap::new();
     let mut event = checkout
         .feed(source, inputs, vec![], false, &mut output.sink())
         .await;
     loop {
-        if output.exhausted {
-            return Err(limit_error(
-                "memory",
-                "captured stdout exceeded its memory budget",
-            ));
-        }
+        output.check_limit()?;
+        check_deadline(deadline)?;
         event =
             match event.map_err(|error| guest_error(error, &mut diagnostics, max_suspensions))? {
                 TurnEvent::Complete(value) => {
-                    let value = values::to_json(value.as_ref(), output.remaining)?;
+                    let value = values::to_json(value.as_ref(), output.remaining);
+                    check_deadline(deadline)?;
+                    let value = value?;
                     tokio::time::timeout(POOL_TIMEOUT, checkout.finish())
                         .await
                         .map_err(|_| failure("WORKER_ERROR", "Monty worker reset timed out"))?
                         .map_err(worker_error)?;
+                    check_deadline(deadline)?;
                     return Ok(value);
                 }
                 TurnEvent::FunctionCall {
@@ -233,8 +273,10 @@ async fn run(
                         &args,
                         &mut diagnostics,
                         &mut output.remaining,
-                    )?;
-                    checkout.resume(response, &mut output.sink()).await
+                        &invocation.commits,
+                    );
+                    check_deadline(deadline)?;
+                    checkout.resume(response?, &mut output.sink()).await
                 }
                 TurnEvent::OsCall {
                     function_name,
@@ -260,22 +302,45 @@ async fn run(
     }
 }
 
+struct Invocation {
+    deadline: Instant,
+    commits: CommitLog,
+}
+
 struct CapturedOutput {
     stdout: String,
     remaining: usize,
-    exhausted: bool,
+    exhausted: Option<&'static str>,
 }
 
 impl CapturedOutput {
+    fn check_limit(&self) -> Result<(), ExecutionError> {
+        match self.exhausted {
+            Some(resource) => Err(limit_error(
+                resource,
+                "captured stdout exceeded its byte limit",
+            )),
+            None => Ok(()),
+        }
+    }
+
     fn sink(&mut self) -> impl FnMut(PrintStream, &str) -> PrintFuture + Send + '_ {
         on_print_sync(|stream, chunk| {
-            if stream != PrintStream::Stdout || self.exhausted {
+            if stream != PrintStream::Stdout || self.exhausted.is_some() {
                 return;
             }
-            let end = chunk.floor_char_boundary(self.remaining);
+            let remaining_stdout = MAX_STDOUT_BYTES - self.stdout.len();
+            let exhausted_resource = if remaining_stdout <= self.remaining {
+                "stdout"
+            } else {
+                "memory"
+            };
+            let end = chunk.floor_char_boundary(remaining_stdout.min(self.remaining));
             self.stdout.push_str(&chunk[..end]);
             self.remaining -= end;
-            self.exhausted = end != chunk.len();
+            if end != chunk.len() {
+                self.exhausted = Some(exhausted_resource);
+            }
         })
     }
 }
@@ -331,8 +396,19 @@ fn failure(code: &'static str, message: impl Into<String>) -> ExecutionError {
     }
 }
 
-fn limit_error(resource: &'static str, message: impl Into<String>) -> ExecutionError {
+pub(super) fn limit_error(resource: &'static str, message: impl Into<String>) -> ExecutionError {
     let mut error = failure("LIMIT_EXCEEDED", message);
     error.details.insert("resource".into(), json!(resource));
     error
+}
+
+fn time_error() -> ExecutionError {
+    limit_error("time", "invocation wall time exceeded its limit")
+}
+
+fn check_deadline(deadline: Instant) -> Result<(), ExecutionError> {
+    if Instant::now() >= deadline {
+        return Err(time_error());
+    }
+    Ok(())
 }

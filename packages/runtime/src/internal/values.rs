@@ -7,11 +7,11 @@ use serde_json::{Map, Number, Value};
 use super::{failure, limit_error};
 use crate::ExecutionError;
 
-// Bound traversal and drop depth for the host-owned JSON tree.
-const MAX_JSON_DEPTH: usize = 512;
+const MAX_RESULT_JSON_DEPTH: usize = 32;
+const MAX_RESULT_JSON_BYTES: usize = 256 * 1024;
 // Vault JSON is read back by serde_json with its default recursion limit.
 // Leave room for the record and receipt result envelopes around an argument.
-const MAX_ARGUMENT_JSON_DEPTH: usize = 124;
+const MAX_ARGUMENT_JSON_DEPTH: usize = 123;
 
 pub(super) fn from_json(value: Value) -> MontyObject {
     let mut graph = MontyGraph::new();
@@ -53,22 +53,31 @@ fn push_json(value: Value, graph: &mut MontyGraph) -> NodeId {
 }
 
 pub(super) fn to_json(value: ObjectRef<'_>, mut budget: usize) -> Result<Value, ExecutionError> {
-    convert(value, &mut budget, MAX_JSON_DEPTH)
+    let mut budget = JsonBudget {
+        memory: &mut budget,
+        encoded: Some(JsonBytes(MAX_RESULT_JSON_BYTES)),
+    };
+    convert(value, &mut budget, MAX_RESULT_JSON_DEPTH)
 }
 
 pub(super) fn argument_to_json(
     value: ObjectRef<'_>,
     budget: &mut usize,
 ) -> Result<Value, ExecutionError> {
-    convert(value, budget, MAX_ARGUMENT_JSON_DEPTH)
+    let mut budget = JsonBudget {
+        memory: budget,
+        encoded: None,
+    };
+    convert(value, &mut budget, MAX_ARGUMENT_JSON_DEPTH)
 }
 
 fn convert(
     value: ObjectRef<'_>,
-    budget: &mut usize,
+    budget: &mut JsonBudget<'_>,
     depth: usize,
 ) -> Result<Value, ExecutionError> {
-    if depth == 0 {
+    let object = node(value);
+    if depth == 0 && matches!(object, MontyNode::List(_) | MontyNode::Dict(_)) {
         return Err(failure(
             "RESULT_NOT_SERIALIZABLE",
             "guest result JSON is nested too deeply",
@@ -76,38 +85,41 @@ fn convert(
     }
     // The wire graph shares repeated nodes. Charge for each occurrence in the
     // JSON tree so a small guest value cannot expand without bound in the host.
-    charge(budget, size_of::<Value>())?;
-    match node(value) {
-        MontyNode::None => Ok(Value::Null),
-        MontyNode::Bool(value) => Ok(Value::Bool(*value)),
-        MontyNode::Int(value) => Ok(Value::from(*value)),
+    budget.memory(size_of::<Value>())?;
+    let scalar = match object {
+        MontyNode::None => Value::Null,
+        MontyNode::Bool(value) => Value::Bool(*value),
+        MontyNode::Int(value) => Value::from(*value),
         MontyNode::BigInt(value) => {
             if let Ok(value) = i64::try_from(value) {
-                Ok(Value::from(value))
+                Value::from(value)
             } else {
                 u64::try_from(value).map(Value::from).map_err(|_| {
                     failure(
                         "RESULT_NOT_SERIALIZABLE",
                         "guest integer is outside the JSON number range",
                     )
-                })
+                })?
             }
         }
         MontyNode::Float(value) => Number::from_f64(*value)
             .map(Value::Number)
-            .ok_or_else(|| failure("RESULT_NOT_SERIALIZABLE", "guest float is not finite")),
+            .ok_or_else(|| failure("RESULT_NOT_SERIALIZABLE", "guest float is not finite"))?,
         MontyNode::String(value) => {
-            charge(budget, value.len())?;
-            Ok(Value::String(value.clone()))
+            budget.encode(|writer| serde_json::to_writer(writer, value))?;
+            budget.memory(value.len())?;
+            return Ok(Value::String(value.clone()));
         }
         MontyNode::List(items) => {
+            budget.punctuation(2 + items.len().saturating_sub(1))?;
             let mut values = Vec::new();
             for &item in items {
                 values.push(convert(child(value, item), budget, depth - 1)?);
             }
-            Ok(Value::Array(values))
+            return Ok(Value::Array(values));
         }
         MontyNode::Dict(pairs) => {
+            budget.punctuation(2 + pairs.len() + pairs.len().saturating_sub(1))?;
             let mut values = Map::new();
             for &(key, item) in pairs {
                 let key = child(value, key);
@@ -117,27 +129,85 @@ fn convert(
                         "guest dict keys must be strings for a JSON result",
                     )
                 })?;
-                charge(budget, size_of::<String>() + key.len())?;
+                budget.encode(|writer| serde_json::to_writer(writer, key))?;
+                budget.memory(size_of::<String>() + key.len())?;
                 values.insert(
                     key.to_owned(),
                     convert(child(value, item), budget, depth - 1)?,
                 );
             }
-            Ok(Value::Object(values))
+            return Ok(Value::Object(values));
         }
-        _ => Err(failure(
-            "RESULT_NOT_SERIALIZABLE",
-            format!(
-                "guest result contains a value of type {} without a JSON representation",
-                value.type_name()
-            ),
-        )),
+        _ => {
+            return Err(failure(
+                "RESULT_NOT_SERIALIZABLE",
+                format!(
+                    "guest result contains a value of type {} without a JSON representation",
+                    value.type_name()
+                ),
+            ));
+        }
+    };
+    budget.encode(|writer| serde_json::to_writer(writer, &scalar))?;
+    Ok(scalar)
+}
+
+struct JsonBudget<'a> {
+    memory: &'a mut usize,
+    encoded: Option<JsonBytes>,
+}
+
+impl JsonBudget<'_> {
+    fn memory(&mut self, bytes: usize) -> Result<(), ExecutionError> {
+        *self.memory = self
+            .memory
+            .checked_sub(bytes)
+            .ok_or_else(|| limit_error("memory", "guest JSON result exceeded its memory budget"))?;
+        Ok(())
+    }
+
+    fn punctuation(&mut self, bytes: usize) -> Result<(), ExecutionError> {
+        if let Some(encoded) = &mut self.encoded {
+            encoded.consume(bytes).map_err(|_| size_error())?;
+        }
+        Ok(())
+    }
+
+    fn encode(
+        &mut self,
+        write: impl FnOnce(&mut JsonBytes) -> serde_json::Result<()>,
+    ) -> Result<(), ExecutionError> {
+        if let Some(encoded) = &mut self.encoded {
+            write(encoded).map_err(|_| size_error())?;
+        }
+        Ok(())
     }
 }
 
-fn charge(budget: &mut usize, bytes: usize) -> Result<(), ExecutionError> {
-    *budget = budget
-        .checked_sub(bytes)
-        .ok_or_else(|| limit_error("memory", "guest JSON result exceeded its memory budget"))?;
-    Ok(())
+fn size_error() -> ExecutionError {
+    failure(
+        "RESULT_TOO_LARGE",
+        "guest JSON result exceeded its byte limit",
+    )
 }
+
+struct JsonBytes(usize);
+
+impl JsonBytes {
+    fn consume(&mut self, bytes: usize) -> io::Result<()> {
+        self.0 = self.0.checked_sub(bytes).ok_or(io::ErrorKind::WriteZero)?;
+        Ok(())
+    }
+}
+
+impl Write for JsonBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.consume(bytes.len())?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+use std::io::{self, Write};
