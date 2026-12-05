@@ -1,4 +1,5 @@
 ---
+blocked: 'audit verification failed after 2 attempts: malformed audit submission: - APP-009: "enforce policy adoption." The decision says "adopting foreign policy requires policy mode on both review and apply." No assertion checks that a `work`-mode review with `--adopt-policy` prevents adoption even if apply runs in `policy` mode.'
 module: app
 phase: audit
 run: 20261205T165858-03697b9c7fbd8474874f98ca
