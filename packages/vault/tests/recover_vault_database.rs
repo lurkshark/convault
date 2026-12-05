@@ -661,3 +661,27 @@ fn test_vlt_032_unknown_future_version_is_refused_without_mutation() {
         assert!(!root.0.join(PRIOR_BACKUP).exists());
     }
 }
+
+#[test]
+fn test_vlt_032_failing_schema_upgrade_rolls_back_and_keeps_the_prior_copy() {
+    let root = TestDirectory::new();
+    let path = root.0.join(DATABASE);
+    fs::write(&path, PRE_DISCOVERY).unwrap();
+    let legacy = Connection::open(&path).unwrap();
+    // The discovery migration creates tables before installing its search view.
+    // A local table with that name makes the later DDL statement fail.
+    legacy
+        .execute("CREATE TABLE record_search_text (local_note TEXT)", [])
+        .unwrap();
+    let original_schema = schema(&legacy);
+    let capture = original_capture(&legacy);
+    drop(legacy);
+
+    Vault::open(&root.0).expect_err("migration must report the schema collision");
+    for copy in [path, root.0.join(PRIOR_BACKUP)] {
+        let db = read_db(&copy);
+        assert_eq!(schema_version(&db), 0);
+        assert_eq!(schema(&db), original_schema);
+        assert_eq!(original_capture(&db), capture);
+    }
+}
