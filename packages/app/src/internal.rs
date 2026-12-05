@@ -11,7 +11,9 @@ use runtime::{
     Runtime,
 };
 use serde_json::{Map, Value, json};
-use vault::{Mode, Vault, VaultError};
+use vault::{CommitReceipt, Mode, Vault, VaultError};
+
+mod operations;
 
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const USAGE: &str = "Usage: context-vault init DIRECTORY\n\
@@ -20,12 +22,21 @@ const USAGE: &str = "Usage: context-vault init DIRECTORY\n\
     context-vault --vault DIRECTORY --actor LABEL --mode read|work|policy run ALIAS \
     [--args-file FILE] [--expected-revision REVISION]\n\
     context-vault --vault DIRECTORY describe [TOPIC]\n\
-    context-vault --vault DIRECTORY procedures list";
+    context-vault --vault DIRECTORY procedures list\n\
+    context-vault --vault DIRECTORY --actor LABEL --mode read|work|policy export DIRECTORY\n\
+    context-vault --vault DIRECTORY --actor LABEL --mode read|work|policy import-plan DIRECTORY \
+    --output FILE [--adopt-policy]\n\
+    context-vault --vault DIRECTORY --actor LABEL --mode work|policy import-apply --plan FILE\n\
+    context-vault --vault DIRECTORY --actor LABEL --mode read|work|policy backup FILE\n\
+    context-vault restore BACKUP DIRECTORY";
 
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let mut args = args.peekable();
     if args.next_if(|arg| arg == "init").is_some() {
         return initialize(args);
+    }
+    if args.next_if(|arg| arg == "restore").is_some() {
+        return operations::restore(args);
     }
 
     let command = match Command::parse(args) {
@@ -82,6 +93,7 @@ enum Action {
     },
     Describe(Option<String>),
     ListProcedures,
+    Portability(operations::Operation),
 }
 
 enum Source {
@@ -126,14 +138,10 @@ impl Command {
                 }
                 Action::ListProcedures
             }
-            _ => {
-                return Err(invalid_arguments(
-                    "expected exec, run, describe, or procedures list",
-                ));
-            }
+            Some(name) => Action::Portability(operations::Operation::parse(name, args)?),
+            None => return Err(invalid_arguments("expected a vault command")),
         };
         let (actor, mode) = match action {
-            Action::Exec { .. } | Action::Run { .. } => explicit_authority(actor, mode)?,
             Action::Describe(_) | Action::ListProcedures => {
                 let (actor, _) = explicit_authority(
                     actor.or_else(|| Some("cli".into())),
@@ -141,6 +149,7 @@ impl Command {
                 )?;
                 (actor, Mode::Read)
             }
+            _ => explicit_authority(actor, mode)?,
         };
         Ok(Self {
             vault,
@@ -179,6 +188,7 @@ impl Command {
                 Map::new(),
                 limits,
             ),
+            Action::Portability(operation) => return operation.execute(vault, &session),
         })
     }
 }
@@ -366,6 +376,35 @@ fn invocation_id() -> String {
     format!("inv_{timestamp:x}_{:x}_{sequence:x}", process::id())
 }
 
+fn local_metadata(result_bytes: usize) -> InvocationMetadata {
+    InvocationMetadata {
+        invocation_id: invocation_id(),
+        procedures: Vec::new(),
+        host_calls: 0,
+        returned_bytes: 0,
+        result_bytes,
+    }
+}
+
+fn local_success(
+    value: Value,
+    commit_status: CommitStatus,
+    receipts: Vec<CommitReceipt>,
+) -> InvocationReport {
+    let result_bytes = value.to_string().len();
+    InvocationReport {
+        execution: ExecutionReport {
+            result: Ok(runtime::Execution {
+                stdout: String::new(),
+                value,
+            }),
+            receipts,
+            commit_status,
+        },
+        metadata: local_metadata(result_bytes),
+    }
+}
+
 fn report(
     vault_id: Option<&str>,
     invocation: Result<InvocationReport, ExecutionError>,
@@ -379,13 +418,7 @@ fn report(
             receipts: Vec::new(),
             commit_status: CommitStatus::None,
         },
-        metadata: InvocationMetadata {
-            invocation_id: invocation_id(),
-            procedures: Vec::new(),
-            host_calls: 0,
-            returned_bytes: 0,
-            result_bytes: 0,
-        },
+        metadata: local_metadata(0),
     });
     let commit_status = match execution.commit_status {
         CommitStatus::None => "none",

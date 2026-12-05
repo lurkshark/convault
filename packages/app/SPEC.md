@@ -1,5 +1,6 @@
 ---
 depends_on:
+    - interchange
     - runtime
     - vault
 id_prefix: APP
@@ -38,6 +39,12 @@ Independent CLI processes MUST run a saved read procedure twice with validated a
 ### APP-008
 On the same support task corpus, structured queries and bounded Markdown reads MUST answer the same historical evidence question. Compare evidence IDs, returned bytes and host calls from the two real runs. Acquire the task with builtin.worker.next, verify its no-post guardrail and save a support-response draft citing the evidence. Prove a post-claim brief failure is recoverable in a fresh process.
 
+### APP-009
+Independent CLI processes MUST round-trip historical content, reject stale plans and changed inputs, keep unrelated live claims and epoch on same-vault apply, reconcile formerly claimed work on new-vault apply and enforce policy adoption. Verify imported code executes only on explicit invocation. Backup, restore and migration must expose fresh identity/ownership outcomes to subsequent CLI processes.
+
+### APP-010
+A cleanly installed CLI MUST discover the pinned real Monty worker outside the development checkout and run the original M1 work loop through normal CLI entry points on each claimed supported system.
+
 ## Decisions
 
 - execute-local-program: An execution against an uninitialized directory reports `VAULT_NOT_INITIALIZED` in its JSON envelope, with a generated invocation ID and `vault_id` set to null.
@@ -53,3 +60,9 @@ On the same support task corpus, structured queries and bounded Markdown reads M
 - compare-retrieval-paths: `run ALIAS` accepts its JSON object through `--args-file FILE` and its current-revision guard through `--expected-revision REVISION`.
 
 - compare-retrieval-paths: CLI invocation envelopes expose the runtime's resolved procedures and counters under `metadata.procedures`, `metadata.host_calls`, `metadata.returned_bytes`, and `metadata.result_bytes`. The runtime invocation ID occupies the existing top-level `invocation_id` field.
+
+- operate-portable-vaults: Vault-bound portability commands take explicit `--actor LABEL --mode read|work|policy`. Use `import-plan DIRECTORY --output FILE [--adopt-policy]` and `import-apply --plan FILE` with a saved plan that carries its bundle location and adoption choice. Apply requires write authority, and adopting foreign policy requires policy mode on both review and apply.
+
+- operate-portable-vaults: Run recovery as `context-vault restore BACKUP DIRECTORY`, targeting a directory that does not exist. Portability commands report one JSON envelope. Report rejected import conflicts as `IMPORT_REJECTED` with the provider's conflict codes and subjects under `error.details.conflicts`, and changed bundle bytes as `IMPORT_INPUT_CHANGED` with the path under `error.details.path`.
+
+- operate-portable-vaults: The source install entry point is `sh packages/app/src/internal/operations/install.sh PREFIX` in the selected source tree. Install the locked host and matching Monty worker into `PREFIX/bin` for discovery together on `PATH`. Record verified systems in `packages/app/src/internal/operations/README.md`.
