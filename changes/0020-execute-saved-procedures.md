@@ -1,5 +1,7 @@
 ---
 module: runtime
+phase: audit
+run: 20261205T091541-9806191dc1ebe5bf72fc7142
 ---
 
 ## Motivation
@@ -12,13 +14,13 @@ Expose the handoff guest signatures for retrieval, checks and procedures, and a 
 
 ## Added
 
-### new:run-procedures
+### RUN-007
 Resolve and pin one compatible procedure revision and hash before execution. Validate args against its saved parameter schema, inject them as data in a fresh Monty session and apply the caller/procedure mode intersection. A top-level exec can call run_procedure under the same invocation budgets and receipt accounting. Reject a procedure calling another procedure. Reports MUST identify the resolved revision and hash, host calls and returned bytes, preserving earlier receipts on failure.
 
-### new:retrieve-from-guest
+### RUN-008
 Guests MUST get bounded search, exact records and revisioned Markdown through direct helpers and the read-only virtual filesystem. Both read paths share vault selection and accounting. Deny writes through virtual files, unsupported OS operations, arbitrary SQL and caller-supplied host metadata. Expose attributed check reporting. describe, catalog discovery and generated or verified stubs must agree with callable signatures, including injected args.
 
-### new:run-builtins
+### RUN-009
 Provide the six reserved built-ins specified in handoff/docs/04-retrieval-procedures-and-interchange.md with discoverable schemas, modes and pinned source that can be saved verbatim under a user alias. worker.next MUST use the atomic claim and return mandatory guidance. A later brief failure retains its claim receipt and recoverable token. Other aliases return bounded inbox, goal and Assessment briefs, changes and due review results including explicitly stale evidence. Expose a continuation when a filtered scan has further candidates.
 
 ## Modified
@@ -28,3 +30,18 @@ Provide the six reserved built-ins specified in handoff/docs/04-retrieval-proced
 ## Decisions
 
 - For `builtin.review_due`, an Observation explicitly reported stale by a `record_check` with scope `freshness` and outcome `contradicted` is due for review. A later confirmed freshness report for that content revision clears the signal. Expose this convention in discovery and keep unrelated check scopes independent.
+- `run` and guest `run_procedure` select the current definition. `expected_revision` guards that selection with `REVISION_CONFLICT` naming the alias in `details.item_id`, and a saved procedure calling `run_procedure` gets `CAPABILITY_DENIED` naming the operation.
+- Count dispatched guest host operations but exclude import and name lookups. Count raw UTF-8 text and compact JSON structured read responses delivered to the guest separately from the compact JSON size of the final value.
+- An oversized Markdown response reports `TEXT_LIMIT_EXCEEDED` with `path` and `max_bytes`. `describe()` lists operation names under `operations` and `describe(topic)` gives their Python declarations under `signature`.
+- Both the inbox and due review accept `cursor` and `limit` and return `next_cursor` and `has_more`. The inbox returns `triggers` with `goal_ids` and active `concerns`, while due review also accepts `due_at` and returns `deferred_triggers` and `stale_observations`.
+
+
+## Notes
+
+- Fireweed accepted the fail-first Monty evals. The catalog regression copies the returned schema and exact source of all six aliases, then executes a user copy with a nullable cursor.
+- Worker ownership is asserted via the task claim summary and live claim. A freshness report uses its own request ID. These assertions use the milestone 2 contracts for task ownership and actor-scoped receipts.
+- Implement the runtime delegates under src/internal/, including invocation.rs and context.rs.
+## Provenance
+
+- evals 2026-12-05T09:16:21.820894Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=48 failing=15 passing=33
+
