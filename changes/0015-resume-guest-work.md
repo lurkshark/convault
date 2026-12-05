@@ -8,7 +8,7 @@ An interrupted guest program must let the caller reconcile committed work and re
 
 ## Interface
 
-Extend the bound context module using the M2 vault and views interfaces and v0.2 guest signatures. Preserve the M1 execution entry point and limits. Expose explicit ownership, deferred-review and checkpoint reads. Use real Monty for evals.
+Extend the bound context module using the M2 vault and views interfaces and v0.2 guest signatures. Preserve the M1 execution entry point and limits. Expose explicit ownership, deferred-review and checkpoint reads. Use the vault invocation interface for replay identity, commit references and the remaining lock wait. Provide a stable cutoff across deferred-review pages. Use real Monty for evals.
 
 ## Added
 
