@@ -1,5 +1,35 @@
 # Project status
 
+## Milestone 3 — Retrieval and procedures
+
+The CLI runs revisioned procedures in fresh Monty 1.7.0 sessions. A caller can discover the six built-ins, inspect or copy their source, and guard a run with an expected revision. The execution envelope identifies the source hash and revision on success and on failures after resolution.
+
+### Same-corpus retrieval comparison
+
+Which captured Observations supported this task’s original diagnosis? Starting with only the support task ID, two independent CLI processes followed the pinned goal and Assessment links. The current Assessment had already replaced its basis with a different Observation. Both runs returned the original two bodies and revision 1 of `obs_a0149df8d1585f86bad721d318491ada` and `obs_ebdb2e0e05c8ec51feb701f02f2203a3`. [Structured guest](packages/app/tests/support/retrieve_structured.py) · [Markdown guest](packages/app/tests/support/retrieve_markdown.py)
+
+| Retrieval path | Host calls | Bytes returned to Monty | Final JSON answer |
+| --- | ---: | ---: | ---: |
+| Structured record reads in a saved procedure | 5 | 4,457 | 266 bytes |
+| Markdown reads of lines 1–40 per document | 5 | 2,577 | 266 bytes |
+
+On this corpus Markdown delivered 1,880 fewer bytes for the same answer. The structured measure uses compact UTF-8 JSON and the Markdown measure uses UTF-8 text. The process eval reconciles both totals with vault materialization events by invocation ID. The worker saw “Do not post to Slack. Save a response draft for review.” Its completed task retained the unsent draft, both citations, and the uncertainty about the customer’s payment. The goal remained active. To reproduce the comparison, run `cargo build --offline --locked --bin context-vault` and `python3 -IB packages/app/tests/support/retrieval.py target/debug/context-vault`. Each run creates a fresh corpus with new IDs. [CLI comparison and claim recovery](packages/app/tests/compare_retrieval_paths.rs)
+
+### Assigned checks
+
+| Check | Specs and retained evals | Observed result |
+| --- | --- | --- |
+| 11 — Write denial | [VLT-027](packages/vault/tests/store_procedure_revisions.rs), [RUN-007–008](packages/runtime/tests/execute_saved_procedures/), [APP-007](packages/app/tests/support/retrieval.py) | A read procedure invoked by a policy caller and a work procedure invoked by a read caller both failed direct, batch and virtual-file writes. The index, Observation list and receipts stayed unchanged. |
+| 12 — Saved procedures | [VLT-026](packages/vault/tests/store_procedure_revisions.rs), [RUN-007–009](packages/runtime/tests/execute_saved_procedures/), [APP-007–008](packages/app/tests/compare_retrieval_paths.rs) | Two fresh sessions ran the saved source with distinct invocation IDs and fresh globals. Invalid args and stale revisions failed before guest execution. All six built-ins copied under user aliases. A failed worker brief preserved the committed claim, replay receipt and token for recovery by a fresh process. |
+| 13 — Isolation | [VW-004](packages/views/tests/work_context/markdown.rs), [RUN-008](packages/runtime/tests/execute_saved_procedures/retrieval.rs), [APP-007](packages/app/tests/support/retrieval.py) | Direct and virtual reads rejected foreign IDs and traversal. Unsupported OS operations, SQL access and forged host arguments failed. A large Markdown response exceeded its cap and a one-line excerpt succeeded. |
+
+### Verification and scope
+
+- `cargo test --offline --locked --workspace` passed all **154 cases** across vault (72), views (18), runtime (48) and app (16). The 108-case baseline passed before implementation. All four handoff Python guests ran against production services. The Sentry and reliable-continuation CLI suites also passed separately.
+- VLT-023–025 cover full-text search on existing and edited records, revision-bound checks including batch rollback, and deduplicated materialization counts. VW-005 covers omissions, byte sizes, dependency outcomes and mandatory guardrails at the reported minimum budget. [Vault evidence evals](packages/vault/tests/continuation/evidence.rs) · [Bounded briefs](packages/views/tests/work_context/bounded_briefs.rs)
+- Search accepts a literal token phrase. Markdown reads return up to 64 KiB. `context.read_text` supports inclusive line ranges and `Path.read_text()` serves whole virtual documents. The catalog validates a documented subset of object parameter schemas, including nullable fields. For `builtin.review_due`, an explicit contradicted freshness check marks an Observation due and a later confirmed check clears the signal for that content revision. [Vault spec](packages/vault/SPEC.md) · [Runtime spec](packages/runtime/SPEC.md)
+- `CARGO_TARGET_DIR="$PWD/target" fireweed ci origin/main..HEAD` passed module evals, history, boundary checks and scratch doctor canaries. All five milestone changes are archived. Fireweed reported length advisories for VLT-015, VLT-016, VLT-026 and the vault and runtime Decisions sections. `cargo fmt --all -- --check` and the package-source whitespace check passed. The whole-range whitespace check flags generated trailing blank lines in archives 0017 and 0018. [Phase evidence](changes/archive/)
+
 ## Milestone 2 — Reliable continuation
 
 The original Sentry work loop and all eleven continuation checks pass through the production services. Workers can reconcile an uncertain reply against a historical receipt and inspect live ownership separately. Planners can commit their effects and an explicit checkpoint together. [Implementation PR #7](https://github.com/lurkshark/kaj/pull/7)
