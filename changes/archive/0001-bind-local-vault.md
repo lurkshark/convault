@@ -1,6 +1,6 @@
 ---
 module: vault
-phase: impl
+phase: applied
 run: 20261205T031142-fc4c4c62c5c83d8fe090ce2b
 ---
 
@@ -42,6 +42,8 @@ Vault IDs and change-log epochs are distinct Rust types with opaque string views
 for use across processes. Opening an uninitialized directory returns the typed
 `VaultError::MissingVault` variant.
 
+Initializing an already initialized directory returns its existing identity.
+
 ## Notes
 
 - `cargo test --offline -p vault --test bind_local_vault` compiled and ran three
@@ -52,10 +54,19 @@ for use across processes. Opening an uninitialized directory returns the typed
   nonblocking eval-to-disposable line-ratio warning.
 - `packages/vault/src/internal.rs` contains the disposable initialization and open
   stubs for both IDs. The implementation step can replace them there.
+- All three retained vault evals passed with `cargo test --offline --workspace`
+  and `fireweed verify bind-local-vault --quick`. A temporary probe also verified
+  that opening missing vaults creates no filesystem entries and that eight
+  concurrent initializers return the same stored identity.
+- Full Fireweed verification passed with a temporary Cargo metadata adapter that
+  supplies `"path": null` for registry dependencies. Without the adapter, the
+  existing boundary hook raises `KeyError('path')` when Cargo omits that field.
+
 ## Provenance
 
 - evals 2026-12-05T03:15:37.03914Z agent=codex fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=3 failing=3 passing=0
 - audit 2026-12-05T03:15:52.637637Z agent=codex fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-05T03:21:16.773346Z agent=manual fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=3 failing=0 passing=3
 
 ## Audit
 
