@@ -1,8 +1,32 @@
 # Project status
 
+## Milestone 2 — Reliable continuation
+
+The original Sentry work loop and all eleven continuation checks pass through the production services. Workers can reconcile an uncertain reply against a historical receipt and inspect live ownership separately. Planners can commit their effects and an explicit checkpoint together. [Implementation PR #7](https://github.com/lurkshark/kaj/pull/7)
+
+| Checks | Specs and retained evals | Observed result |
+| --- | --- | --- |
+| 2, 3, 8 | [VLT-015](packages/vault/tests/continuation/work.rs), [RUN-005](packages/runtime/tests/resume_guest_work/operations.rs) | Independent handles advanced an injected clock to the exact deadline. Renewal preserved revisions and the feed. The expired worker could no longer renew or complete but could attach a late Observation to its own attempt. The replacement retained ownership. |
+| 9 | [VLT-019](packages/vault/tests/continuation/batch.rs), [APP-006](packages/app/tests/support/continuation.py) | A stale token in the supplied completion batch rolled back the staged evidence, history, events and receipt. The valid batch committed as one request. A separately discarded completion reply replayed its original result and changed arguments conflicted. |
+| 10, 14 | [VLT-020](packages/vault/tests/continuation/limits.rs), [VLT-021–022](packages/vault/tests/continuation/invocation.rs), [RUN-006](packages/runtime/tests/resume_guest_work/accounting.rs), [APP-005](packages/app/tests/reliable_continuation.rs) | A failed second call, guest timeout and result conversion failure each returned partial status and an earlier durable receipt. Print, serialized result, memory, mutation-count and receipt-byte limits preserved prior commits. Independent writer contention distinguished BUSY from invocation expiry. A shared-handle read reproduced a 2-second wait under a 40 ms deadline before the fix. The corrected read and in-progress eligibility scan both stopped at expiry. |
+| 15 | [VLT-018](packages/vault/tests/continuation/feed.rs), [APP-006](packages/app/tests/support/continuation.py) | Fresh CLI processes advanced over an empty matching page, read two events with identical commit timestamps, and saw a concurrent event in the next window. A planner lost the reply to its effect-and-checkpoint batch and resumed at the saved cursor. Reads left the checkpoint and semantic feed quiet. |
+| 16, 17 | [VLT-016](packages/vault/tests/continuation/work.rs), [APP-006](packages/app/tests/support/continuation.py) | Cross-goal dependencies and cycles failed. A cancelled predecessor left its successor ineligible. A planner explicitly revoked a claim and recovered blocked work by goal. Pausing admitted an already-owned completion. Terminal goals rejected new tasks. A separate evaluation recorded the unmet criterion while the external episode remained open. |
+| 22, 24 | [VLT-017](packages/vault/tests/continuation/records.rs), [VW-003](packages/views/tests/work_context.rs), [RUN-005](packages/runtime/tests/resume_guest_work/operations.rs) | A stale replacement revision left both Assessments and the feed unchanged. Supersession updated both records together. Retraction and basis replacement preserved pinned history. A fresh reader saw the direct-basis review signal, original conclusion and eligible task. Work-mode calls could not change policy. |
+
+### Verification and scope
+
+- `cargo test --offline --locked --workspace` passed **108 cases** across vault (57), views (8), runtime (33) and app (10). The 48 new cases use the public vault interfaces, real Monty 1.7.0 sessions and fresh CLI processes.
+- `cargo test --offline --locked -p app --test reliable_continuation` passed all three new process scenarios. `cargo test --offline --locked -p app --test sentry_work` passed all three earlier scenarios both before and after implementation. An additional CLI race with the same actor and request ID returned one original and one replay.
+- `fireweed ci origin/main..HEAD` passed, including all module evals, boundary and history checks, and scratch doctor canaries. Fireweed reported four length advisories for VLT-015, VLT-016 and the vault and runtime Decisions sections. All five [milestone changes](changes/archive/) are applied.
+- `cargo fmt --all -- --check` passed. The separate `git diff --check` reported a final blank line in Fireweed's generated 0012 archive. The package source and test diff passed that whitespace check.
+- The host uses the existing time limit for both guest execution and total invocation time (five seconds by default). Receipts have a separate 64 KiB allowance. The 100-command, 2 MiB batch supports the milestone 2 schema operations. The roadmap assigns explicit check reports (`record_check`), procedure execution and portable interchange to later milestones.
+
+## Milestone 1 — One reliable work loop
+
+
 Milestone 1, **One reliable work loop**, passes through the Rust CLI, Monty and SQLite. Independent processes ran the unchanged Sentry planner, recovered a lost reply, competed for work and reconstructed the outcome. The final worker recorded a passing synthetic regression. Its goal stayed active until a separate caller recorded that the draft PR criterion was unmet and explicitly abandoned the goal. [Milestone roadmap](ROADMAP.md) · [Sentry guest](handoff/examples/sentry_planner.py)
 
-## Acceptance evidence
+### Acceptance evidence
 
 All seven assigned checks passed. The process driver launches the built `context-vault` binary separately for each invocation. It supplies synthetic inputs and compares JSON responses without opening the database. [Retained CLI evals](packages/app/tests/sentry_work.rs) · [Process scenarios](packages/app/tests/support/sentry.py) · [Numbered checks](handoff/docs/05-implementation-and-validation.md#required-technical-checks)
 
@@ -14,7 +38,7 @@ All seven assigned checks passed. The process driver launches the built `context
 
 The same evals also cover separate vaults, denied concern and guardrail writes, distinct capture selectors, reuse within an episode, and a reopened episode. A Trigger can support two goals, and a goal can cite two Triggers. An independent combined CLI run additionally cited the same pre-goal Assessment from the completed task and the evaluated goal.
 
-## Executed Fireweed evals
+### Executed Fireweed evals
 
 | Module | Assigned specs | Retained evals | Passing cases |
 | --- | --- | --- | ---: |
@@ -30,7 +54,7 @@ The same evals also cover separate vaults, denied concern and guardrail writes, 
 
 Each provider change records fail-first results and passing implementation verification. The final three app scenarios already passed after the runtime integration at `5354c46`. Running the same driver against the earlier CLI at `3dd059a` failed on the missing `list_items`, `claim_next_task` and `create_assessment` guest calls. The archived app change records that distinction. [Fireweed phase evidence](changes/archive/)
 
-## Reproducibility
+### Reproducibility
 
 - `cargo test --offline --locked --workspace` passed all 60 cases. To repeat just the three process scenarios, run `cargo test --offline -p app --test sentry_work`.
 - `cargo fmt --all -- --check` and `fireweed ci origin/main..HEAD` passed. Fireweed reported one advisory on the length of the vault spec’s Decisions section (326 words against a 300-word guideline).
