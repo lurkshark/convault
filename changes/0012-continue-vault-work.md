@@ -1,6 +1,6 @@
 ---
 module: vault
-phase: audit
+phase: impl
 run: 20261205T062405-2d496df9b8efeeadb5e9d92b
 ---
 
@@ -42,6 +42,9 @@ Contending independent connections MUST return distinguishable busy/deadline fai
 - The Rust batch entry point takes a JSON value for the v0.2 envelope and measures the compact UTF-8 JSON. Revision and deferred-trigger queries return the existing bounded item summary page type.
 - `Vault::open_with_lock_wait` selects a writer-lock wait budget for an independent handle. Exhausting that budget returns `VaultError::Busy`. A stale checkpoint expectation returns `CheckpointConflict` with the consumer and both positions.
 
+## Audit
+
+No findings; checked VLT-015, VLT-016, VLT-017, VLT-018, VLT-019, VLT-020
 ## Notes
 
 - `cargo test -p vault --offline --tests --no-fail-fast` ran 51 cases. All 34 existing cases passed. The added cases produced 15 expected failures spanning VLT-015 through VLT-020 and two passes covering the existing filtered feed window and policy edit protection.
@@ -51,4 +54,5 @@ Contending independent connections MUST return distinguishable busy/deadline fai
 ## Provenance
 
 - evals 2026-12-05T06:34:49.216808Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=51 failing=15 passing=36
+- audit 2026-12-05T06:35:14.272401Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
