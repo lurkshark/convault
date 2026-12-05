@@ -1,0 +1,63 @@
+agent:
+    commands:
+        codex-gpt-6-2-sol-high: >-
+            python3 -c 'import sys; sys.stdin.reconfigure(encoding="utf-8", errors="backslashreplace");
+            sys.stdout.write(sys.stdin.read().replace(chr(0), r"\0"))' < {prompt_file} |
+            codex exec --ephemeral --ignore-user-config -m gpt-6.2-sol
+            -c 'model_reasoning_effort="high"' -s workspace-write -
+        codex-gpt-6-2-astra-high: >-
+            python3 -c 'import sys; sys.stdin.reconfigure(encoding="utf-8", errors="backslashreplace");
+            sys.stdout.write(sys.stdin.read().replace(chr(0), r"\0"))' < {prompt_file} |
+            codex exec --ephemeral --ignore-user-config -m gpt-6.2-astra
+            -c 'model_reasoning_effort="high"' -s workspace-write -
+        opencode-deepseek-v4-1-flash-high:
+            - ./scripts/opencode
+            - --standalone
+            - run
+            - --archived
+            - --model
+            - 'opencode/deepseek-v4.1-flash#high'
+            - '--'
+            - '{prompt}'
+        opencode-inkling-2-small-high:
+            - ./scripts/opencode
+            - --standalone
+            - run
+            - --archived
+            - --model
+            - 'opencode/inkling-2-small-free#high'
+            - '--'
+            - '{prompt}'
+    default: codex-gpt-6-2-sol-high
+audit:
+    agent: codex-gpt-6-2-astra-high
+    enabled: true
+base: main
+fireweed: '>=0.3, <0.4'
+hooks:
+    boundaries: python3 .fireweed/rust-cargo.py boundaries
+    eval: python3 .fireweed/rust-cargo.py eval {module_dir} {report}
+    setup: python3 .fireweed/rust-cargo.py setup
+module_defaults:
+    disposable:
+        - src/internal.rs
+        - src/internal/**
+    evals:
+        - tests/**
+    interface:
+        - src/lib.rs
+modules:
+    - packages/*
+protected:
+    - .fireweed/**
+    - fireweed.yaml
+    - AGENTS.md
+    - SYSTEM.md
+    - scripts/opencode
+    - .cargo/**
+    - Cargo.toml
+    - rust-toolchain.toml
+remote: origin
+version: 1
+worker_writable:
+    - Cargo.lock

@@ -1,0 +1,43 @@
+version: 1
+baseline:
+  SPEC.md: |
+    ---
+    name: {{name}}
+    id_prefix: {{prefix}}
+    depends_on: []
+    ---
+    ## Specs
+    ### {{prefix}}-001
+    The public API MUST expose the module name.
+  src/lib.rs: |
+    pub const MODULE_NAME: &str = "{{name}}";
+  tests/baseline.rs: |
+    #[test]
+    #[allow(non_snake_case)]
+    fn test_{{prefix}}_001_module_name() {
+        assert_eq!({{package}}::MODULE_NAME, "{{name}}");
+    }
+undeclared:
+  tests/undeclared.rs: |
+    #[path = "../../../{{other_dir}}/src/lib.rs"]
+    mod other;
+    const _: &str = other::MODULE_NAME;
+internal_eval:
+  src/internal/canary.rs: |
+    pub const PRIVATE: u32 = 1;
+  tests/internal.rs: |
+    #[path = "../src/internal/canary.rs"]
+    mod internal;
+    const _: u32 = internal::PRIVATE;
+failing_eval:
+  tests/failing.rs: |
+    #[test]
+    #[allow(non_snake_case)]
+    fn test_{{prefix}}_001_failing() {
+        panic!("doctor canary");
+    }
+missing_id:
+  tests/unlinked.rs: |
+    #[test]
+    #[allow(non_snake_case)]
+    fn Test_Unlinked() {}
