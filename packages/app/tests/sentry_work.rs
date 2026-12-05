@@ -1,13 +1,11 @@
-use std::path::Path;
 use std::process::Command;
 
 fn run_scenario(scenario: &str) {
-    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new("python3")
         .arg("-I")
-        .arg(package.join("tests/support/sentry.py"))
+        .arg("tests/support/sentry.py")
         .arg(env!("CARGO_BIN_EXE_context-vault"))
-        .arg(package.join("../../handoff/examples/sentry_planner.py"))
+        .arg("../../handoff/examples/sentry_planner.py")
         .arg(scenario)
         .output()
         .expect("start the standard-library CLI test driver");
