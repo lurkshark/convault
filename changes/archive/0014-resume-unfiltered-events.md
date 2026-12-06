@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: impl
+phase: applied
 run: 20261206T002844-d423d89c121026e38ade3e7a
 ---
 
@@ -39,6 +39,10 @@ An unfiltered changes page MUST report its subscription, high_water, scanned_thr
   `packages/context-vault/src/internal/store/capture.rs` is implementation-writable
   for validating stored cursor claims, applying the read window and returning
   page metadata. The current reader supplies the fail-first behavior.
+- `fireweed verify resume-unfiltered-events` passed the implementation gate
+  with Monty 1.7.0. A separate checked CLI run verified pagination across
+  a sequence gap, rejection of missing continuation endpoints, and round-trip
+  of a checkpoint from an explicit `after_seq` above the current high water.
 ## Audit
 
 No findings; checked CV-017
@@ -46,4 +50,5 @@ No findings; checked CV-017
 
 - evals 2026-12-06T00:32:45.27306Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=99 failing=4 passing=95
 - audit 2026-12-06T00:33:04.159687Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-06T00:36:29.42134Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=99 failing=0 passing=99
 

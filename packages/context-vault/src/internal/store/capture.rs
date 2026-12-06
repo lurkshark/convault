@@ -1,5 +1,7 @@
+use std::fmt::Write;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -358,6 +360,44 @@ pub(crate) enum MutationResult {
     Unknown(String),
 }
 
+const CHANGES_CURSOR_PREFIX: &str = "cv1.";
+
+fn decode_changes_cursor(
+    cursor: &str,
+    vault_id: &str,
+    epoch: &str,
+    subscription: &str,
+) -> Option<(i64, Option<i64>)> {
+    let (pairs, remainder) = cursor
+        .strip_prefix(CHANGES_CURSOR_PREFIX)?
+        .as_bytes()
+        .as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let bytes = pairs
+        .iter()
+        .map(|&[high, low]| {
+            let high = char::from(high).to_digit(16)? as u8;
+            let low = char::from(low).to_digit(16)? as u8;
+            Some((high << 4) | low)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let claims: (String, String, String, Map<String, Value>, i64, Option<i64>) =
+        serde_json::from_slice(&bytes).ok()?;
+    let (token_vault, token_epoch, token_subscription, filters, position, watermark) = claims;
+    if token_vault != vault_id
+        || token_epoch != epoch
+        || token_subscription != subscription
+        || !filters.is_empty()
+        || position < 0
+        || watermark.is_some_and(|high_water| high_water <= position)
+    {
+        return None;
+    }
+    Some((position, watermark))
+}
+
 impl Store {
     pub(crate) fn get_item(
         &self,
@@ -375,26 +415,54 @@ impl Store {
         Ok(find_receipt(&self.0, actor, request_id)?.map(|(stored, _)| stored))
     }
 
-    pub(crate) fn changes_after(
+    pub(crate) fn changes(
         &self,
         subscription: &str,
         after_seq: i64,
+        cursor: Option<&str>,
         limit: i64,
-    ) -> Result<Value, VaultError> {
+    ) -> Result<Result<Value, DomainError>, VaultError> {
         let tx = self.0.unchecked_transaction()?;
         let (vault_id, epoch) = read_identity(&tx)?;
-        let high_water: i64 = tx.query_row(
-            "SELECT coalesce(max(seq), 0) FROM vault_events",
-            [],
-            |row| row.get(0),
-        )?;
+        let (after_seq, watermark) = match cursor {
+            None => (after_seq, None),
+            Some(cursor) => {
+                let Some(window) = decode_changes_cursor(cursor, &vault_id, &epoch, subscription)
+                else {
+                    return Ok(Err(DomainError::validation(
+                        "invalid or mismatched changes cursor",
+                    )));
+                };
+                window
+            }
+        };
+        let high_water: i64 = if let Some(high_water) = watermark {
+            // A continuation is issued only after returning an event in an unfinished window.
+            let endpoints_exist: bool = tx.query_row(
+                "SELECT count(*) = 2 FROM vault_events WHERE seq IN (?1, ?2)",
+                params![after_seq, high_water],
+                |row| row.get(0),
+            )?;
+            if !endpoints_exist {
+                return Ok(Err(DomainError::validation(
+                    "changes cursor window does not match the event stream",
+                )));
+            }
+            high_water
+        } else {
+            tx.query_row(
+                "SELECT coalesce(max(seq), 0) FROM vault_events",
+                [],
+                |row| row.get(0),
+            )?
+        };
         let items = tx
             .prepare(
                 "SELECT seq, subject_type, kind, id, coalesce(revision, guidance_revision), change,
                         source_id, source_revision
-                 FROM vault_events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+                 FROM vault_events WHERE seq > ?1 AND seq <= ?2 ORDER BY seq LIMIT ?3",
             )?
-            .query_map(params![after_seq, limit], |row| {
+            .query_map(params![after_seq, high_water, limit], |row| {
                 let subject_type = row.get_ref(1)?.as_str()?;
                 if subject_type == "source_observation" {
                     let source_id = row.get_ref(6)?.as_str()?;
@@ -427,8 +495,9 @@ impl Store {
             .last()
             .and_then(|event| event["seq"].as_i64())
             .unwrap_or(after_seq);
+        let complete = scanned_through >= high_water;
         let cursor = |watermark: Option<i64>| {
-            // These tokens retain their existing shapes. Reads here resume by sequence.
+            // Preserve the legacy wire format for both cursor purposes.
             let claims = json!([
                 vault_id,
                 epoch,
@@ -437,20 +506,18 @@ impl Store {
                 scanned_through,
                 watermark
             ]);
-            format!(
-                "cv1.{}",
-                claims
-                    .to_string()
-                    .bytes()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>()
-            )
+            let mut token = String::from(CHANGES_CURSOR_PREFIX);
+            for byte in claims.to_string().bytes() {
+                write!(token, "{byte:02x}").expect("writing to a String is infallible");
+            }
+            token
         };
-        Ok(json!({
+        Ok(Ok(json!({
+            "subscription": subscription, "complete": complete,
             "items": items, "high_water": high_water, "scanned_through": scanned_through,
-            "next_cursor": (scanned_through < high_water).then(|| cursor(Some(high_water))),
+            "next_cursor": (!complete).then(|| cursor(Some(high_water))),
             "checkpoint_cursor": cursor(None)
-        }))
+        })))
     }
 
     pub(crate) fn mutate(

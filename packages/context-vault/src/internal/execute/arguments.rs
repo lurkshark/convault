@@ -754,23 +754,33 @@ fn is_utc_timestamp(value: &str) -> bool {
 
 fn changes(mut args: Arguments) -> Result<Call, DomainError> {
     let subscription = args.required_string("subscription")?;
+    let cursor = match args.take("cursor") {
+        Value::Null => None,
+        Value::String(cursor) if !cursor.is_empty() => Some(cursor),
+        _ => return Err(invalid("invalid changes cursor")),
+    };
+    if cursor.is_some() && args.0.contains_key("after_seq") {
+        return Err(invalid(
+            "changes cursor and after_seq are mutually exclusive",
+        ));
+    }
     let limit = args.integer_or_default("limit", 50)?;
     let after_seq = args.integer_or_default("after_seq", 0)?;
     if args
         .take("filters")
         .as_object()
         .is_none_or(|filters| !filters.is_empty())
-        || !args.take("cursor").is_null()
         || after_seq < 0
         || !(1..=200).contains(&limit)
     {
         return Err(invalid(
-            "changes requires empty filters, no cursor, a nonnegative after_seq, and a limit from 1 to 200",
+            "changes requires empty filters, a nonnegative after_seq, and a limit from 1 to 200",
         ));
     }
     Ok(Call::Changes {
         subscription,
         after_seq,
+        cursor,
         limit,
     })
 }

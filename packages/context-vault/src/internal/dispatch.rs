@@ -110,10 +110,9 @@ pub(super) fn call(
         Call::Changes {
             subscription,
             after_seq,
+            cursor,
             limit,
-        } => store
-            .changes_after(&subscription, after_seq, limit)
-            .map(Some),
+        } => return queried(store.changes(&subscription, after_seq, cursor.as_deref(), limit)),
     };
     queried(read.map(|value| value.ok_or_else(DomainError::not_found)))
 }
@@ -246,6 +245,7 @@ enum Call {
     Changes {
         subscription: String,
         after_seq: i64,
+        cursor: Option<String>,
         limit: i64,
     },
 }
