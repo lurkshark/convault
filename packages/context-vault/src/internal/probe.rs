@@ -255,10 +255,8 @@ async fn execute(
             .transpose()?;
         let mut store = open_store()?;
         let definition = resolve_script(&mut store, actor, &alias, revision)?;
-        *resolved = Some((
-            alias.clone(),
-            definition["revision"].as_i64().expect("script revision"),
-        ));
+        let resolved_revision = definition["revision"].as_i64().expect("script revision");
+        *resolved = Some((alias.clone(), resolved_revision));
         let ceiling = definition["max_capabilities"]
             .as_array()
             .expect("script capability ceiling");
@@ -272,7 +270,7 @@ async fn execute(
         if !script_schema::validate(&definition["args_schema"], Some(&args)) {
             return Err(invalid("bound args do not match the saved script schema"));
         }
-        validate_builtin_args(&alias, &args)?;
+        validate_builtin_args(&alias, resolved_revision, &args)?;
         // Builtins combine several independently bounded callback replies.
         match alias.as_str() {
             "worker.next" => limits.max_result_bytes = 3 * limits.max_result_bytes + 1024,
@@ -349,7 +347,7 @@ fn read_args(file: &OsStr) -> Result<Value, ExecutionFailure> {
         .map_err(|error| exec_failure("VALIDATION_ERROR", format!("invalid JSON args: {error}")))
 }
 
-fn validate_builtin_args(alias: &str, args: &Value) -> Result<(), ExecutionFailure> {
+fn validate_builtin_args(alias: &str, revision: i64, args: &Value) -> Result<(), ExecutionFailure> {
     let message = match alias {
         "coordinator.brief" => {
             return brief_args::validate(args)
@@ -357,11 +355,18 @@ fn validate_builtin_args(alias: &str, args: &Value) -> Result<(), ExecutionFailu
         }
         "worker.next"
             if args.as_object().is_none_or(|args| {
-                args.keys()
-                    .any(|key| !matches!(key.as_str(), "capabilities" | "request_id" | "max_bytes"))
+                args.keys().any(|key| match key.as_str() {
+                    "capabilities" | "request_id" | "max_bytes" => false,
+                    "task_ref" => revision < 2,
+                    _ => true,
+                })
             }) =>
         {
-            "worker.next expects an object with capabilities, request_id, and optional max_bytes"
+            if revision == 1 {
+                "worker.next expects an object with capabilities, request_id, and optional max_bytes"
+            } else {
+                "worker.next expects an object with capabilities, request_id, and optional max_bytes and task_ref"
+            }
         }
         "planner.inbox"
             if args.as_object().is_none_or(|args| {

@@ -284,6 +284,7 @@ pub(crate) enum Mutation {
         capabilities: Value,
         goal_id: Option<String>,
         lease_seconds: i64,
+        task_ref: Option<Value>,
     },
     RenewClaim {
         claim: ClaimAuthority,
@@ -434,9 +435,17 @@ impl Mutation {
                 capabilities,
                 goal_id,
                 lease_seconds,
-            } => json!({
-                "capabilities": capabilities, "goal_id": goal_id, "lease_seconds": lease_seconds
-            }),
+                task_ref,
+            } => {
+                let mut arguments = json!({
+                    "capabilities": capabilities, "goal_id": goal_id, "lease_seconds": lease_seconds
+                });
+                // Omission must keep the fingerprint of an existing unscoped poll.
+                if let Some(reference) = task_ref {
+                    arguments["task_ref"] = reference.clone();
+                }
+                arguments
+            }
             Self::RenewClaim {
                 claim,
                 lease_seconds,

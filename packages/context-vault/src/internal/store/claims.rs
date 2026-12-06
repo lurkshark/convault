@@ -69,7 +69,7 @@ impl Store {
         // Pin the read snapshot before sampling the clock.
         let (vault_id, _) = read_identity(&tx)?;
         let now = UtcInstant::now(&tx)?;
-        let candidate = eligible_task(&tx, capabilities, goal_id, &now)?;
+        let candidate = eligible_task(&tx, capabilities, goal_id, &now, None)?;
         let value = if summary {
             let goal_ref = if let Some(candidate) = &candidate {
                 candidate.goal_ref()
@@ -153,10 +153,18 @@ pub(super) fn claim(
     capabilities: &Value,
     goal_id: Option<&str>,
     lease_seconds: i64,
+    task_ref: Option<&Value>,
 ) -> Staged {
     // Mutation staging already holds the writer lock and has checked for replay.
+    if let Some(reference) = task_ref
+        && reference["vault_id"] != read_identity(tx)?.0
+    {
+        return Ok(Err(DomainError::validation(
+            "Task reference belongs to a different vault",
+        )));
+    }
     let now = UtcInstant::now(tx)?;
-    let Some(mut candidate) = eligible_task(tx, capabilities, goal_id, &now)? else {
+    let Some(mut candidate) = eligible_task(tx, capabilities, goal_id, &now, task_ref)? else {
         return Ok(Ok((Value::Null, None)));
     };
     let expires_at = now.after_seconds(tx, lease_seconds)?.timestamp();
@@ -463,6 +471,7 @@ fn eligible_task(
     capabilities: &Value,
     goal_id: Option<&str>,
     now: &UtcInstant,
+    task_ref: Option<&Value>,
 ) -> Result<Option<Candidate>, VaultError> {
     let mut query = tx.prepare(
         "SELECT task.id, task.revision, goal.id, goal.revision, task.item ->> '$.fields.not_before'
@@ -474,6 +483,7 @@ fn eligible_task(
          LEFT JOIN task_attempts AS attempt ON attempt.task_id = task.id AND attempt.status = 'current'
          WHERE creation.subject_type = 'item' AND creation.kind = 'task' AND creation.change = 'create'
            AND (?2 IS NULL OR owner.id = ?2)
+           AND (?4 IS NULL OR (task.id = ?4 AND task.revision = ?5))
            AND goal.item ->> '$.kind' = 'goal'
            AND goal.item ->> '$.state' = 'active'
            AND (goal.item ->> '$.recovery' IS NULL OR json_type(goal.item, '$.recovery.required') = 'false')
@@ -497,7 +507,13 @@ fn eligible_task(
            )
          ORDER BY task.item ->> '$.fields.priority' DESC, creation.seq, task.id",
     )?;
-    let mut rows = query.query(params![now.sort_key(), goal_id, capabilities.to_string()])?;
+    let mut rows = query.query(params![
+        now.sort_key(),
+        goal_id,
+        capabilities.to_string(),
+        task_ref.and_then(|reference| reference["id"].as_str()),
+        task_ref.and_then(|reference| reference["revision"].as_i64()),
+    ])?;
     while let Some(row) = rows.next()? {
         // SQLite date arithmetic rounds fractional seconds. Compare authored
         // timestamps in UTC at their original precision.

@@ -80,7 +80,13 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::PeekNextTask => (&[], &["capabilities", "goal_id", "summary"]),
         Operation::ClaimNextTask => (
             &[],
-            &["capabilities", "request_id", "goal_id", "lease_seconds"],
+            &[
+                "capabilities",
+                "request_id",
+                "goal_id",
+                "lease_seconds",
+                "task_ref",
+            ],
         ),
         Operation::GetClaimStatus => (&["task_id", "attempt_id"], &[]),
         Operation::RenewClaim => (
@@ -471,10 +477,18 @@ fn parse_mutation(operation: Operation, mut args: Arguments) -> Result<Mutation,
         }
         Operation::ClaimNextTask => {
             let (capabilities, goal_id) = task_selection(&mut args)?;
+            let task_ref = match args.take("task_ref") {
+                Value::Null => None,
+                reference => {
+                    exact_ref(&reference, Some(Kind::Task))?;
+                    Some(reference)
+                }
+            };
             Ok(Mutation::ClaimNextTask {
                 capabilities,
                 goal_id,
                 lease_seconds: args.lease_seconds()?,
+                task_ref,
             })
         }
         Operation::RenewClaim | Operation::ReleaseClaim | Operation::CompleteTask => {

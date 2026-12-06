@@ -152,6 +152,12 @@ A coordination brief MUST expose bounded, exact Concern–Goal links independent
 ### CV-047
 The external coordination recipe MUST demonstrate bounded intake, planning, dispatch and evidence-based follow-up in one cycle, then resume unfinished scope and unknown mutations in a fresh coordinator process from runner state with the original request identity. Its report MUST distinguish observed outcomes, omissions, current waits and unresolved recovery, including newer feed scope beyond a recovered page's acknowledgement.
 
+### CV-048
+Callers MUST be able to restrict a new claim to one eligible current Task revision atomically. An unavailable selection returns an empty poll. Invalid selectors fail validation. Poll receipts bind the selector and preserve earlier unscoped outcomes.
+
+### CV-049
+The latest `worker.next` MUST support the exact Task selector and preserve the live ownership and context checks. Revision 1 remains runnable with its original unscoped interface. The scheduled recipe MUST constrain new polls to the Task revision checked for the allocation.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
