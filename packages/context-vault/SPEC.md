@@ -101,6 +101,9 @@ Filtered changes MUST advance by scanned position through an immutable fixed win
 ### CV-030
 apply_batch MUST atomically commit its allowed commands and one outer receipt or roll back every child and sequence. Typed markers can reference only earlier named results. Authorization and domain checks apply to each child. Matching retries recover the entire ordered outcome.
 
+### CV-031
+planner.inbox MUST return a bounded change page from the stored consumer position, current Concern and guidance and relevant review/work context. Running it never acknowledges or mutates progress and cannot exceed read authority.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -236,3 +239,5 @@ guidance flag compares the current and claim-time guidance revisions.
 - apply-atomic-batches: The batch value is `{results: [...]}` with each child's unwrapped value in command order. The batch envelope and receipt lookup include `seq_range: {first, last}` on the receipt when the batch emits events. The bounds are inclusive and `commit_seq` is the last sequence.
 
 - apply-atomic-batches: The 512 KiB limit counts compact UTF-8 JSON for the full named batch input, including the outer `request_id`. Exceeding this limit returns `BUDGET_EXCEEDED`.
+
+- read-planner-inbox: Concern context returns current Goals and Tasks linked through Goal motivation, `related_to`, or recorded review decisions, and includes the Tasks owned by those Goals. Earlier Concern revisions still establish a link to the current Concern by identity.

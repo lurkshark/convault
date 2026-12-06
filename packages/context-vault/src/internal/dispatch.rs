@@ -91,8 +91,12 @@ pub(super) fn call(
             ));
         }
         Call::GetItem { id, revision } => store.get_item(&id, revision),
-        Call::GetContext { task_id, max_bytes } => {
-            return queried(store.get_context(&task_id, max_bytes));
+        Call::GetContext {
+            id,
+            kind,
+            max_bytes,
+        } => {
+            return queried(store.get_context(&id, kind, max_bytes));
         }
         Call::GetSourceProgress { scope } => {
             return queried(store.get_source_progress(&scope));
@@ -361,7 +365,8 @@ enum Call {
         revision: Option<i64>,
     },
     GetContext {
-        task_id: String,
+        id: String,
+        kind: Kind,
         max_bytes: u64,
     },
     GetSourceProgress {

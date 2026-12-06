@@ -281,13 +281,14 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             revision: args.revision()?,
         }),
         Operation::GetContext => {
-            let task_id = args.item_id()?;
-            if Kind::from_id(&task_id) != Some(Kind::Task) {
-                return Err(invalid("expected a Task ID"));
-            }
+            let id = args.item_id()?;
+            let kind = Kind::from_id(&id)
+                .filter(|kind| matches!(kind, Kind::Task | Kind::Concern))
+                .ok_or_else(|| invalid("expected a Task or Concern ID"))?;
             let max_bytes = args.integer_or_default("max_bytes", 65_536)?;
             Ok(Call::GetContext {
-                task_id,
+                id,
+                kind,
                 max_bytes: u64::try_from(max_bytes)
                     .map_err(|_| invalid("max_bytes must be nonnegative"))?,
             })
