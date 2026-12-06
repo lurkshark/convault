@@ -15,6 +15,8 @@ mod dispatch;
 #[path = "internal/execute.rs"]
 mod execute;
 mod internal;
+#[path = "internal/knowledge.rs"]
+mod knowledge;
 #[path = "internal/limits.rs"]
 mod limits;
 #[path = "internal/operations.rs"]
@@ -61,6 +63,17 @@ impl VaultStore {
         grants: &[VaultGrant],
     ) -> Result<serde_json::Value, ExecutionFailure> {
         dispatch::run(&mut self.0, operation, arguments, actor, grants)
+    }
+
+    /// Export a bounded selection of exact revisions as a new Markdown pack.
+    pub fn export_knowledge(
+        &self,
+        selection: &serde_json::Value,
+        output: &Path,
+        actor: &str,
+        grants: &[VaultGrant],
+    ) -> Result<serde_json::Value, ExecutionFailure> {
+        knowledge::export(&self.0, selection, output, actor, grants)
     }
 
     /// Execute a checked guest program with JSON args and host-bound authorization.

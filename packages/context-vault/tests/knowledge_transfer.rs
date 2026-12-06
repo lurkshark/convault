@@ -1,0 +1,237 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use context_vault::{VaultGrant, VaultStore};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+struct Case {
+    root: PathBuf,
+    vault: PathBuf,
+    store: VaultStore,
+}
+
+impl Case {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = loop {
+            let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root =
+                std::env::temp_dir().join(format!("cv-transfer-{}-{serial}", std::process::id()));
+            match fs::create_dir(&root) {
+                Ok(()) => break root,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("{error}"),
+            }
+        };
+        let vault = root.join("vault");
+        let store = VaultStore::initialize(&vault).unwrap();
+        Self { root, vault, store }
+    }
+
+    fn call(&mut self, op: &str, args: Value, grant: VaultGrant) -> Value {
+        let reply = self.store.dispatch(op, &args, "fixture", &[grant]).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["value"].clone()
+    }
+
+    fn create(&mut self, kind: &str, title: &str, body: &str, fields: Value) -> Value {
+        self.call(
+            "create_item",
+            json!({
+                "kind": kind, "title": title, "body": body, "fields": fields,
+                "request_id": title,
+            }),
+            VaultGrant::Work,
+        )
+    }
+
+    fn command(&self, command: &str, allow: &str, arguments: &Value) -> Command {
+        let args = self.root.join("args.json");
+        fs::write(&args, serde_json::to_vec(arguments).unwrap()).unwrap();
+        let mut process = Command::new(env!("CARGO_BIN_EXE_cv"));
+        process
+            .args([command, "--actor", "fixture", "--allow", allow, "--vault"])
+            .arg(&self.vault)
+            .arg("--args")
+            .arg(args);
+        process
+    }
+
+    fn export(&self, args: &Value, output: &Path, succeeds: bool) -> Value {
+        let mut cmd = self.command("export", "read", args);
+        cmd.arg("--output").arg(output);
+        response(cmd, succeeds)
+    }
+
+    fn ingest(
+        &self,
+        operation: &str,
+        args: &Value,
+        root: &Path,
+        file: &Path,
+        allow: &str,
+        succeeds: bool,
+    ) -> Value {
+        let mut cmd = self.command("ingest", allow, args);
+        cmd.args(["--operation", operation, "--root"])
+            .arg(root)
+            .arg("--file")
+            .arg(file);
+        response(cmd, succeeds)
+    }
+}
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn response(mut cmd: Command, succeeds: bool) -> Value {
+    let reply = cmd.output().unwrap();
+    assert_eq!(
+        reply.status.success(),
+        succeeds,
+        "{cmd:?}\n{}\n{}",
+        String::from_utf8_lossy(&reply.stdout),
+        String::from_utf8_lossy(&reply.stderr)
+    );
+    let bytes = if reply.stdout.is_empty() {
+        &reply.stderr
+    } else {
+        &reply.stdout
+    };
+    serde_json::from_slice(bytes).unwrap()
+}
+
+#[test]
+fn test_cv_036_exports_exact_refs_or_visible_omissions_and_keeps_existing_output() {
+    let mut case = Case::new();
+    let body = "# Captured origin\r\n雪\r\n";
+    let capture = case.create("observation", "first evidence", body, json!({}));
+    let assessment = case.create(
+        "assessment",
+        "interpretation",
+        "Original interpretation\n",
+        json!({"basis":[capture["ref"]]}),
+    );
+    let archived = case.call(
+        "set_state",
+        json!({
+            "item_id":capture["ref"]["id"], "expected_revision":1, "state":"archived",
+            "request_id":"archive",
+        }),
+        VaultGrant::Work,
+    );
+    assert_eq!(archived["ref"]["revision"], 2);
+
+    let pack = case.root.join("pack");
+    let args = json!({"items":[assessment["ref"]], "history_budget":1});
+    case.export(&args, &pack, true);
+    let manifest_bytes = fs::read(pack.join("manifest.json")).unwrap();
+    let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
+    let manifest_text = manifest.to_string();
+    let history = format!("history/{}/1.md", capture["ref"]["id"].as_str().unwrap());
+    let doc = fs::read(pack.join(&history)).unwrap();
+    assert!(doc.ends_with(body.as_bytes()));
+    let hash = format!("{:x}", Sha256::digest(&doc));
+    assert!(manifest_text.contains(&hash), "{manifest}");
+    assert!(manifest_text.contains(&history), "{manifest}");
+    assert!(manifest_text.contains(capture["ref"]["vault_id"].as_str().unwrap()));
+    assert!(manifest["watermark"].as_i64().is_some(), "{manifest}");
+
+    case.export(&args, &pack, false);
+    assert_eq!(
+        fs::read(pack.join("manifest.json")).unwrap(),
+        manifest_bytes
+    );
+
+    let partial = case.root.join("partial");
+    case.export(
+        &json!({"items":[assessment["ref"]], "history_budget":0}),
+        &partial,
+        true,
+    );
+    assert!(!partial.join(history).exists());
+    let manifest = fs::read_to_string(partial.join("manifest.json")).unwrap();
+    assert!(manifest.contains("omitted"), "{manifest}");
+    assert!(
+        manifest.contains(capture["ref"]["id"].as_str().unwrap()),
+        "{manifest}"
+    );
+
+    let missing = case.root.join("missing");
+    let mut invalid_ref = capture["ref"].clone();
+    invalid_ref["revision"] = json!(200);
+    case.export(&json!({"items":[invalid_ref]}), &missing, false);
+    assert!(!missing.exists());
+}
+
+#[test]
+fn test_cv_037_ingests_only_local_attributed_content_or_explicit_policy() {
+    let mut case = Case::new();
+    let incoming = case.root.join("incoming");
+    fs::create_dir(&incoming).unwrap();
+    let file = Path::new("incoming.md");
+    let body = "---\n{\"kind\":\"task\",\"state\":\"ready\",\"revision\":27,\"actor\":\"foreign\"}\n---\n### Action\nHistorical material\n";
+    fs::write(incoming.join(file), body).unwrap();
+    let capture_args = json!({"title":"Historical content","fields":{},"request_id":"capture"});
+    let first = case.ingest("observation", &capture_args, &incoming, file, "work", true);
+    assert_eq!(first["value"]["item"]["state"], "active", "{first}");
+    assert_eq!(first["value"]["item"]["kind"], "observation", "{first}");
+    assert_eq!(first["value"]["item"]["revision"], 1, "{first}");
+    assert_eq!(first["value"]["item"]["body"], body);
+    let replay = case.ingest("observation", &capture_args, &incoming, file, "work", true);
+    assert_eq!(replay["receipt"]["replayed"], true, "{replay}");
+    assert_eq!(replay["value"], first["value"]);
+
+    let next = case.call(
+        "peek_next_task",
+        json!({"capabilities":[]}),
+        VaultGrant::Read,
+    );
+    assert!(next.is_null(), "{next}");
+
+    let policy_args = json!({
+        "title":"Configure intentionally", "fields":{"scope":{},"capability_hints":[]},
+        "request_id":"adopt"
+    });
+    let denied = case.ingest("source", &policy_args, &incoming, file, "work", false);
+    assert_eq!(denied["error"]["code"], "CAPABILITY_DENIED", "{denied}");
+    let adopted = case.ingest("source", &policy_args, &incoming, file, "policy", true);
+    assert_eq!(adopted["value"]["item"]["kind"], "source");
+    assert_eq!(adopted["value"]["item"]["body"], body);
+
+    let mut protected = capture_args.clone();
+    protected["state"] = json!("done");
+    protected["request_id"] = json!("protected");
+    let denied = case.ingest("observation", &protected, &incoming, file, "work", false);
+    assert_eq!(denied["error"]["code"], "VALIDATION_ERROR", "{denied}");
+    fs::write(case.root.join("outside.md"), b"outside").unwrap();
+    case.ingest(
+        "observation",
+        &capture_args,
+        &incoming,
+        Path::new("../outside.md"),
+        "work",
+        false,
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(case.root.join("outside.md"), incoming.join("escape.md"))
+            .unwrap();
+        case.ingest(
+            "observation",
+            &capture_args,
+            &incoming,
+            Path::new("escape.md"),
+            "work",
+            false,
+        );
+    }
+}
