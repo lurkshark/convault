@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "cap_task_context.rs"]
+mod cap_task_context;
 #[path = "recover_open_attempt_evidence.rs"]
 mod recover_open_attempt_evidence;
 
