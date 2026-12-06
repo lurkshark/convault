@@ -7,8 +7,86 @@
 | M2. Safe worker coordination | Passed | Raced CLI claims, recovered an interrupted draft, and evaluated its Goal against exact evidence |
 | M3. Recurring intake and planning | Passed | Recovered intake and feed positions and completed both synthetic CLI scenarios |
 | M4. Files, scripts, and recovery | Passed | Verified clean arm64 installations, deliberate transfer and restored-vault reconciliation |
+| M5. Coordination brief | Passed | Verified bounded, read-only Source, Goal, Concern and worker-profile reads |
 
 See the [roadmap](ROADMAP.md) for milestone assignments and the [handoff validation](handoff/reviews/VALIDATION.md) for the original fixture checks.
+
+## M5 gate
+
+`coordinator.brief` revision 1 is a reserved saved script with a `read`
+ceiling. It uses the checked Monty execution path. The runner supplies
+Source scopes, actual worker profiles and the due-review cutoff. Calls
+compose independent snapshots. The response carries check times and exact
+refs for revalidation.
+
+### Read contracts
+
+| Contract | M5 use |
+| --- | --- |
+| `get_source_progress` (CV-043) | The optional `include_scans` projection adds the current Source ref and state plus distinct latest-scan and latest-complete summaries for the normalized scope. Each summary retains its exact Source revision and reports whether it matches the current active definition. The default checkpoint read and saved scan receipts retain their original fields. |
+| `get_context` (CV-044) | Goal context adds exact totals across all owned Tasks, live and expired claim counts, and bounded Task, attempt, result and blocker details within one snapshot. A Task context read also exposes the blocker for its current blocking interval. SQLite schema version 14 stores authored blocking transition notes alongside the existing attempt-close notes. |
+| `peek_next_task` (CV-018, CV-045) | Reuses the eligibility and ordering shared with claiming. The optional `summary` projection returns a compact candidate or null, the exact Goal ref when available, and the check time. The brief calls it once per selected actual profile and Goal. |
+| `list_items`, Concern `get_context`, `list_reviews` (CV-029, CV-031, CV-045) | Reuses active list cursors, current Concern context and linked Goal refs, and the due-cutoff and supersession rules. The brief carries separate Goal, Concern and review cursors. CV-046 adds `get_context(summary=True)` for exact Concern and Goal refs with a check time and link omission count. |
+| `read_guidance`, `cv run` (CV-010, CV-034, CV-035, CV-045) | Reuses the complete versioned guidance and the saved-script catalog. `with_check_time` adds a timestamp on request to guidance and the list and review pages. |
+
+### Bounded, read-only CLI results
+
+- A complete scan followed by partial and unavailable scans retained its
+  earlier coverage and acknowledged cursor. Revising the Source marked both
+  summaries incompatible. Scope matching excluded Source-less scans and
+  neighboring scopes.
+- A 25-Task Goal retained all state totals with fewer than 25 Task details.
+  Omitted Tasks were discoverable via the Goal-scoped Task list. Context
+  attributed the current blocking note and a release note to their exact
+  transitions, identified an unknown explanation, reported lease expiry at
+  the exact boundary and retained completed result refs without tokens.
+- Two split-capability profiles got null candidates. Two fully capable
+  profiles saw the same Task on separate profile pages. Goal, Concern and
+  due-review cursors resumed independently. The due page included a review
+  at the cutoff and excluded superseded and later deferrals.
+- Two large Source summaries in one invocation returned `BUDGET_EXCEEDED`.
+  Paging one stream at a time retained complete guidance and finished the
+  requested scope. A Goal whose mandatory context exceeded the brief's
+  budget returned null totals with an explicit capacity error.
+- A host probe invoked through the saved alias requested a claim, guidance
+  mutation and checkpoint acknowledgement while the CLI supplied
+  `read,work,policy`. All three calls returned `CAPABILITY_DENIED`. The
+  reads and probe left receipts, semantic events, checkpoint and Task state
+  unchanged. The invocation without `read` returned an authorization error.
+- During pre-PR review, the brief returned the current exact Goal link
+  with 90,000-byte Markdown bodies on both records. A smaller summary
+  budget reported the omitted link. A Source page with only a failed read
+  reported a null section check time and marked the scope unexamined.
+
+The [CLI contract and example](handoff/docs/08-coordination-brief.md) describe
+selection limits and continuations. The scheduled runner and its lifecycle
+are the M6 deliverable.
+
+### Verification
+
+Fireweed archived CV-043 through CV-046 after fail-first evals,
+independent audits and passing implementation gates. The final
+implementation gate ran 220 evals, including eight focused M5 evals, with
+zero failures or skips. The standalone M5 filter also passed all eight. The
+guidance-only CLI smoke returned the full nonempty revision 2 document,
+labeled all optional sections omitted and returned no receipts.
+
+`fireweed ci origin/main..HEAD` passed on `def9442`, including the doctor
+canaries. Fireweed reported C17 and C19 specification length warnings.
+
+Verification ran on macOS 26.5.1 (25F80), arm64, with Rust/Cargo 1.98.0,
+cargo-nextest 0.9.150 and Fireweed 0.3.1. `cv doctor` reported linked SQLite
+3.54.1 and Monty 1.7.0. Formatting, locked offline Clippy across all targets
+with warnings denied, and the working diff whitespace check passed.
+The branch diff whitespace check ignores final blank lines generated in the
+immutable Fireweed phase archives.
+
+Run just the M5 CLI evals with the installed worker bound explicitly:
+
+```sh
+MONTY_BINARY=/absolute/path/to/monty cargo nextest run --locked --offline \
+  -p context-vault -E 'test(/test_cv_04[3456]/)'
+```
 
 ## M4 gate
 

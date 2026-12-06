@@ -15,7 +15,7 @@ const LIST_PATHS: &str =
     "ctx.list_paths(args['pattern'], limit=args.get('limit', 50), cursor=args.get('cursor'))";
 const READ_TEXT: &str = "ctx.read_text(args['path'], cursor=args.get('cursor'))";
 const ALL: &[VaultGrant] = &[Read, Work, Policy];
-const BUILTINS: [&str; 2] = ["worker.next", "planner.inbox"];
+const BUILTINS: [&str; 3] = ["worker.next", "planner.inbox", "coordinator.brief"];
 
 #[tokio::test]
 async fn test_cv_034_keeps_exact_definitions_and_receipts_across_cas_edits() {

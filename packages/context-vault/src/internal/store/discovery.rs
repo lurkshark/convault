@@ -5,10 +5,22 @@ use sha2::{Digest, Sha256};
 use super::{
     Store,
     capture::{DomainError, item_ref, json_column},
+    clock::UtcInstant,
     read_identity,
     records::{Kind, find_identity, item_value, relationships, work_identity},
 };
 use crate::{VaultError, limits::MAX_CALLBACK_REPLY_BYTES};
+
+pub(super) fn timed_page(
+    db: &Connection,
+    mut result: Result<Value, DomainError>,
+    with_check_time: bool,
+) -> QueryResult {
+    if with_check_time && let Ok(value) = &mut result {
+        value["checked_at"] = json!(UtcInstant::now(db)?.timestamp());
+    }
+    Ok(result)
+}
 
 pub(super) type QueryResult = Result<Result<Value, DomainError>, VaultError>;
 
@@ -31,6 +43,7 @@ impl Store {
         filters: &Map<String, Value>,
         limit: usize,
         cursor: Option<&str>,
+        with_check_time: bool,
     ) -> QueryResult {
         let tx = self.0.unchecked_transaction()?;
         let (_, epoch) = read_identity(&tx)?;
@@ -58,8 +71,10 @@ impl Store {
             )?;
             collect_page(&mut page, rows)?
         };
+        let value = result.map(|()| page.into_value());
+        let value = timed_page(&tx, value, with_check_time)?;
         tx.commit()?;
-        Ok(result.map(|()| page.into_value()))
+        Ok(value)
     }
 
     pub(crate) fn list_links(

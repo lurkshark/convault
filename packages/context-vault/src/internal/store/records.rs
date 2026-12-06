@@ -7,9 +7,16 @@ use super::{
     capture::{
         DomainError, Mutation, associate_source, item_ref, json_column, read_item, timestamp,
     },
-    changes, claims, read_identity, reviews, scans, scripts, vault_error,
+    changes, claims,
+    clock::UtcInstant,
+    discovery::QueryResult,
+    read_identity, reviews, scans, scripts, vault_error,
 };
-use crate::{VaultError, VaultErrorKind, dispatch::arguments::item_body_fits};
+use crate::{
+    VaultError, VaultErrorKind,
+    dispatch::{arguments::item_body_fits, read_envelope},
+    limits::callback_reply_fits,
+};
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
     tx.execute_batch(
@@ -283,14 +290,7 @@ impl Mutation {
                 if revoke_claim {
                     claims::revoke(tx, actor, item, &state, &note)
                 } else {
-                    set_state(
-                        tx,
-                        actor,
-                        item,
-                        &state,
-                        replacement_ref,
-                        reconcile.then_some(note.as_str()),
-                    )
+                    set_state(tx, actor, item, &state, replacement_ref, &note, reconcile)
                 }
             }),
         }
@@ -573,8 +573,10 @@ fn set_state(
     mut item: Value,
     state: &str,
     replacement_ref: Value,
-    reconciliation_note: Option<&str>,
+    note: &str,
+    reconcile: bool,
 ) -> Staged {
+    let reconciliation_note = reconcile.then_some(note);
     let held = super::recovery::held(&item);
     if held && reconciliation_note.is_none() && item["state"] != state {
         return Ok(Err(restore_hold()));
@@ -648,7 +650,14 @@ fn set_state(
     if let Some(note) = reconciliation_note {
         record_reconciliation(tx, actor, &mut item, note)?;
     }
-    update(tx, actor, item, "state_change")
+    let (value, seq) = update_at(tx, actor, item, "state_change", &timestamp(tx)?)?;
+    if kind == Kind::Task && state == "blocked" && !note.trim().is_empty() {
+        tx.execute(
+            "INSERT INTO task_blocking_notes (event_seq, note) VALUES (?1, ?2)",
+            params![seq, note],
+        )?;
+    }
+    Ok(Ok((value, Some(seq))))
 }
 
 fn restore_hold() -> DomainError {
@@ -816,8 +825,27 @@ pub(super) fn read_guidance(
 }
 
 impl Store {
-    pub(crate) fn read_guidance(&self, revision: Option<i64>) -> Result<Option<Value>, VaultError> {
-        read_guidance(&self.0, revision)
+    pub(crate) fn read_guidance(
+        &self,
+        revision: Option<i64>,
+        with_check_time: bool,
+    ) -> QueryResult {
+        if !with_check_time {
+            return Ok(read_guidance(&self.0, revision)?.ok_or_else(DomainError::not_found));
+        }
+        let tx = self.0.unchecked_transaction()?;
+        let Some(mut guidance) = read_guidance(&tx, revision)? else {
+            return Ok(Err(DomainError::not_found()));
+        };
+        guidance["checked_at"] = json!(UtcInstant::now(&tx)?.timestamp());
+        tx.commit()?;
+        if !callback_reply_fits(&read_envelope(guidance.clone())) {
+            return Ok(Err(DomainError::new(
+                "BUDGET_EXCEEDED",
+                "complete guidance exceeds the host callback byte budget",
+            )));
+        }
+        Ok(Ok(guidance))
     }
 }
 

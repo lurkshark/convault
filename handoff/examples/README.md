@@ -23,3 +23,5 @@ record_scan(report) accepts source_ref (ItemRef or null), stream (nonempty strin
 record_review(review) accepts concern_ref, input_refs, decision (goals/no_action/defer), goal_refs, rationale, optional review_after, and supersedes_review_ids. All references are exact and validated. goals has at least one Goal; no_action/defer have none; only defer requires/accepts review_after. Superseded fact IDs must exist for that Concern. A later fact clears an older reminder only when explicitly listed, not merely because it mentions the same input.
 
 The initial JSON record schema validates returned records, not these operation payloads. The handoff validator checks example keys/signatures and fixture reference integrity; a real implementation must validate complete request shapes and transactional semantics.
+
+[coordination_brief.json](coordination_brief.json) supplies sample arguments for the installed `coordinator.brief` builtin. The [brief contract](../docs/08-coordination-brief.md) explains how to select pages and resume them.

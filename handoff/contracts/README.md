@@ -28,3 +28,5 @@ Claim values use {task, task_ref, goal_ref, attempt_id, token, expires_at, guida
 Guidance uses {body, revision, updated_at, updated_by}. Script reads return alias, revision, description, code, args_schema, max_capabilities, and host metadata. Script writes return the same definition plus receipt. A request ID supplied to get_receipt is scoped to the current actor; privileged cross-actor diagnostic access is not part of the guest API.
 
 For record_scan/record_review and checkpoint shapes, use the field definitions in chapter 03 and examples/intake_report.json / examples/review.json. Operational report IDs are not domain item IDs. get_source_progress and get_checkpoint return revision/version 0 with an unbound cursor for a new stream. record_scan returns scan_id and optional progress; record_review returns review_id. Ordinary callers cannot override host attribution/timestamps.
+
+For the M5 read projections and saved builtin, see [Coordination brief](../docs/08-coordination-brief.md).

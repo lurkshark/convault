@@ -52,11 +52,11 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
             &["expected_revision", "changes", "request_id"],
         ),
         Operation::GetItem => (&["item_id"], &["revision"]),
-        Operation::GetContext => (&["item_id"], &["max_bytes"]),
+        Operation::GetContext => (&["item_id"], &["max_bytes", "summary"]),
         Operation::LookupWork => (&["kind", "work_key"], &["goal_id"]),
-        Operation::ListItems => (&[], &["filters", "limit", "cursor"]),
+        Operation::ListItems => (&[], &["filters", "limit", "cursor", "with_check_time"]),
         Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
-        Operation::ReadGuidance => (&[], &["revision"]),
+        Operation::ReadGuidance => (&[], &["revision", "with_check_time"]),
         Operation::SaveScript => (
             &["alias"],
             &[
@@ -77,7 +77,7 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::ListPaths => (&["pattern"], &["limit", "cursor"]),
         Operation::SearchText => (&["query"], &["filters", "limit", "cursor"]),
         Operation::ReviseGuidance => (&[], &["expected_revision", "body", "request_id"]),
-        Operation::PeekNextTask => (&[], &["capabilities", "goal_id"]),
+        Operation::PeekNextTask => (&[], &["capabilities", "goal_id", "summary"]),
         Operation::ClaimNextTask => (
             &[],
             &["capabilities", "request_id", "goal_id", "lease_seconds"],
@@ -116,12 +116,22 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
             &["task_id"],
             &["attempt_id", "evidence_refs", "note", "request_id"],
         ),
-        Operation::GetSourceProgress => (&["source_id"], &["stream", "purpose", "parameters"]),
+        Operation::GetSourceProgress => (
+            &["source_id"],
+            &["stream", "purpose", "parameters", "include_scans"],
+        ),
         Operation::RecordScan => (&["report"], &["request_id"]),
         Operation::RecordReview => (&["review"], &["request_id"]),
         Operation::ListReviews => (
             &[],
-            &["concern_id", "input_id", "due_before", "limit", "cursor"],
+            &[
+                "concern_id",
+                "input_id",
+                "due_before",
+                "limit",
+                "cursor",
+                "with_check_time",
+            ],
         ),
         Operation::GetReceipt => (&["request_id"], &[]),
         Operation::Changes => (
@@ -304,12 +314,17 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         Operation::GetContext => {
             let id = args.item_id()?;
             let kind = Kind::from_id(&id)
-                .filter(|kind| matches!(kind, Kind::Task | Kind::Concern))
-                .ok_or_else(|| invalid("expected a Task or Concern ID"))?;
+                .filter(|kind| matches!(kind, Kind::Task | Kind::Concern | Kind::Goal))
+                .ok_or_else(|| invalid("expected a Task, Concern, or Goal ID"))?;
             let max_bytes = args.integer_or_default("max_bytes", 65_536)?;
+            let summary = args.optional_flag("summary")?;
+            if summary && kind != Kind::Concern {
+                return Err(invalid("context summary requires a Concern ID"));
+            }
             Ok(Call::GetContext {
                 id,
                 kind,
+                summary,
                 max_bytes: u64::try_from(max_bytes)
                     .map_err(|_| invalid("max_bytes must be nonnegative"))?,
             })
@@ -319,6 +334,7 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             filters: filters(args.take("filters"))?,
             limit: args.page_limit()?,
             cursor: args.cursor()?,
+            with_check_time: args.optional_flag("with_check_time")?,
         }),
         Operation::ListLinks => {
             let direction = args.0.remove("direction").unwrap_or_else(|| json!("both"));
@@ -335,6 +351,7 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         }
         Operation::ReadGuidance => Ok(Call::ReadGuidance {
             revision: args.revision()?,
+            with_check_time: args.optional_flag("with_check_time")?,
         }),
         Operation::ReadScript => Ok(Call::ReadScript {
             alias: args.script_alias()?,
@@ -363,6 +380,7 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             Ok(Call::PeekNextTask {
                 capabilities,
                 goal_id,
+                summary: args.optional_flag("summary")?,
             })
         }
         Operation::GetClaimStatus => Ok(Call::GetClaimStatus {
@@ -513,14 +531,18 @@ fn save_script(mut args: Arguments) -> Result<Mutation, DomainError> {
     })
 }
 
-fn get_source_progress(args: Arguments) -> Result<Call, DomainError> {
+fn get_source_progress(mut args: Arguments) -> Result<Call, DomainError> {
+    let include_scans = args.optional_flag("include_scans")?;
     let mut scope = Value::Object(args.0);
     if !id_of_kind(&scope["source_id"], Kind::Source) {
         return Err(invalid("expected a Source ID"));
     }
     validate_scan_scope(&scope)?;
     scope.sort_all_objects();
-    Ok(Call::GetSourceProgress { scope })
+    Ok(Call::GetSourceProgress {
+        scope,
+        include_scans,
+    })
 }
 
 fn validate_scan_scope(scope: &Value) -> Result<(), DomainError> {
@@ -695,6 +717,7 @@ fn list_reviews(mut args: Arguments) -> Result<Call, DomainError> {
         due_before,
         limit: args.page_limit()?,
         cursor: args.cursor()?,
+        with_check_time: args.optional_flag("with_check_time")?,
     })
 }
 
@@ -812,6 +835,14 @@ fn invalid(message: &'static str) -> DomainError {
 struct Arguments(Map<String, Value>);
 
 impl Arguments {
+    fn optional_flag(&mut self, key: &str) -> Result<bool, DomainError> {
+        match self.0.remove(key) {
+            None => Ok(false),
+            Some(Value::Bool(flag)) => Ok(flag),
+            _ => Err(invalid("read projection flags must be boolean")),
+        }
+    }
+
     fn take(&mut self, key: &str) -> Value {
         self.0.remove(key).unwrap_or(Value::Null)
     }

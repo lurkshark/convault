@@ -137,6 +137,18 @@ An installed CLI MUST resolve a matching Monty worker in documented precedence o
 ### CV-042
 Transfer commands MUST reject duplicate JSON argument members without publishing a pack or changing local records. Ingestion MUST open and read a regular file confined to the selected root.
 
+### CV-043
+Reading an exact Source stream scope MUST independently expose the latest scan and latest known complete coverage with attribution, compatibility with the current Source, and the existing checkpoint even when a newer capture is partial or unavailable or the Source has changed.
+
+### CV-044
+Goal context MUST report snapshot-coherent, exact all-Task totals and bounded, token-free Task details with usable omissions. Goal and Task context MUST expose applicable authored blocking evidence with provenance and identify unknown explanations.
+
+### CV-045
+The saved coordinator.brief MUST report bounded, independently resumable guidance, Source, Goal, Concern and per-profile work facts via existing vault reads. The brief cannot claim, mutate or acknowledge and MUST surface omissions, capacity failure and the check time of its constituent reads.
+
+### CV-046
+A coordination brief MUST expose bounded, exact Concern–Goal links independently of authored body sizes and distinguish check times from unexamined scope.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -324,3 +336,9 @@ guidance flag compares the current and claim-time guidance revisions.
 - install-matching-worker: Use `cv doctor [--worker /absolute/path]` without a vault. It reports the CLI version, build target, linked SQLite version and verified worker path, version and SHA-256. Missing worker and incompatible version diagnostics use `WORKER_NOT_FOUND` and `WORKER_MISMATCH` respectively.
 
 - install-matching-worker: The POSIX source installer takes a fresh prefix and optionally an absolute native worker path. Its default worker comes from the pinned platform wheel. Build the CLI with the workspace lockfile and place it with the verified worker under the prefix's `bin` directory.
+
+- source-stream-coverage: Request the scan projection with `include_scans=true`. The default read and mutation receipt keep the original checkpoint-only shape.
+
+- coordination-brief: `coordinator.brief` exposes Sources, Goals with work previews, Concerns, and due reviews as selectable sections. A page selects up to two entries in each section and up to three profiles per Goal. Guidance is mandatory in every selection. Source and profile offsets are separate from vault list cursors.
+
+- coordination-brief: `peek_next_task(summary=True)` returns an optional compact candidate, the exact Goal ref when known and the host check time. `list_items`, `list_reviews` and `read_guidance` expose the check time when requested with `with_check_time=True`.

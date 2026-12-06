@@ -26,8 +26,8 @@
     },
     {
       "path": "contracts/README.md",
-      "bytes": 4133,
-      "sha256": "81f7a793d88dc7600b632db6deabef824b3dc19d21c3c69ea243afccfe432bf1"
+      "bytes": 4241,
+      "sha256": "5388d66079cd3ca8ccaee38e0ab9769e4fe95b3463fc0dee290339836c5fc1dd"
     },
     {
       "path": "contracts/batch.schema.json",
@@ -36,8 +36,8 @@
     },
     {
       "path": "contracts/context_api.pyi",
-      "bytes": 4462,
-      "sha256": "525f49431e04924a6919ca23569dd8ee087165fd1b2911daba3c4560523d1c39"
+      "bytes": 4630,
+      "sha256": "07c5c03961a49e7196c8f4b49d928f53677d0dfe9db0059b9b251e0400a7c63c"
     },
     {
       "path": "contracts/record.schema.json",
@@ -61,8 +61,8 @@
     },
     {
       "path": "docs/03-api-and-execution.md",
-      "bytes": 23375,
-      "sha256": "18454452f032adbf52a6ea4954e183912ec836046248ab091c807a121cb3f619"
+      "bytes": 23570,
+      "sha256": "f0ad11eac8398e0dec5a925bcf2a2464e4054cdb685d3f29ce5988ebfe988695"
     },
     {
       "path": "docs/04-storage-and-workers.md",
@@ -71,8 +71,8 @@
     },
     {
       "path": "docs/05-files-and-delivery.md",
-      "bytes": 13327,
-      "sha256": "dd3c2af847abf2cfb0ef7cfa012b835db5a8e88dedc2d19d793b207d93859fc3"
+      "bytes": 13449,
+      "sha256": "c3ebbe048b2d1229b8f0665487f2081fad8b232e33ea2b7a90c8192a872109fb"
     },
     {
       "path": "docs/06-rust-runtime.md",
@@ -85,9 +85,14 @@
       "sha256": "b26314b9a03f884084b53a14a6a89612b757f477d79bf5eaf0ee5055c16f69d2"
     },
     {
+      "path": "docs/08-coordination-brief.md",
+      "bytes": 5132,
+      "sha256": "185fae98cdbaa633b88bc7c29fffcb8d6d89eb0dba228c1284098a68c52287da"
+    },
+    {
       "path": "examples/README.md",
-      "bytes": 3269,
-      "sha256": "199fec2e1d451c97d769d386d37570f0aac8ac16dcf9cc64451de8f0e4d97650"
+      "bytes": 3495,
+      "sha256": "8dc1011eef360cb8c2c209b8ae37e1050ba6f350775af61a1141499b6a0cf61f"
     },
     {
       "path": "examples/assessment.py",
@@ -103,6 +108,11 @@
       "path": "examples/complete_with_evidence.json",
       "bytes": 966,
       "sha256": "640e0f4cb3c959836368250315abbff1fe1b9989126b74b2c5b5f7ce657938c3"
+    },
+    {
+      "path": "examples/coordination_brief.json",
+      "bytes": 527,
+      "sha256": "ec51dee54fc4bbad108ef1f424bc91802ad186d2edc26dac768c37ec6381e03b"
     },
     {
       "path": "examples/guidance.json",

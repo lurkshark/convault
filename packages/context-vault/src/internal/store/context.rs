@@ -1,3 +1,6 @@
+#[path = "context/goal.rs"]
+mod goal;
+
 use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, Row, Statement, params};
@@ -6,6 +9,7 @@ use serde_json::{Value, json};
 use super::{
     Store,
     capture::{DomainError, item_ref, json_column, read_item},
+    clock::UtcInstant,
     records::{Kind, read_guidance, relationships},
     vault_error,
 };
@@ -19,6 +23,7 @@ impl Store {
         id: &str,
         kind: Kind,
         max_bytes: u64,
+        summary: bool,
     ) -> Result<Result<Value, DomainError>, VaultError> {
         // The ceiling applies to the pack value, which fits inside the checked reply budget.
         let limit = max_bytes.min(MAX_CONTEXT_BYTES) as usize;
@@ -31,12 +36,17 @@ impl Store {
         let Some(subject) = read_item(&tx, id, None)? else {
             return Ok(Err(DomainError::not_found()));
         };
-        let guidance = read_guidance(&tx, None)?
-            .ok_or_else(|| vault_error(VaultErrorKind::Other, "vault guidance is missing"))?;
-        let pack = match kind {
-            Kind::Task => task_context(&tx, &subject, guidance, snapshot_seq, limit)?,
-            Kind::Concern => concern_context(&tx, &subject, guidance, snapshot_seq, limit)?,
-            _ => unreachable!("validated context subject kind"),
+        let pack = if summary {
+            concern_summary(&tx, &subject, snapshot_seq, limit)?
+        } else {
+            let guidance = read_guidance(&tx, None)?
+                .ok_or_else(|| vault_error(VaultErrorKind::Other, "vault guidance is missing"))?;
+            match kind {
+                Kind::Task => task_context(&tx, &subject, guidance, snapshot_seq, limit)?,
+                Kind::Concern => concern_context(&tx, &subject, guidance, snapshot_seq, limit)?,
+                Kind::Goal => goal::context(&tx, &subject, guidance, snapshot_seq, limit)?,
+                _ => unreachable!("validated context subject kind"),
+            }
         };
         tx.commit()?;
         Ok(pack.ok_or_else(|| {
@@ -44,6 +54,7 @@ impl Store {
                 "BUDGET_EXCEEDED",
                 match kind {
                     Kind::Concern => "mandatory Concern context exceeds its byte or nesting budget",
+                    Kind::Goal => "mandatory Goal context exceeds its byte budget",
                     _ => "mandatory Task context exceeds its byte budget",
                 },
             )
@@ -73,6 +84,7 @@ fn task_context(
         "claim_pins": claim_pins,
         "open_attempt": open_attempt,
         "prior_attempt_count": attempt_count,
+        "blocker": goal::blocker(db, task)?,
         "prior_attempts": [],
         "dependency_results": [],
         "items": [task, &goal],
@@ -85,7 +97,7 @@ fn task_context(
         attempts: attempt_count,
         evidence: evidence_count,
         dependencies: dependencies.len() as u64,
-        items: 0,
+        ..Omissions::default()
     };
     bounded_pack(&mandatory, limit, omissions, |pack| {
         pack.read_attempts(db, vault_id, task_id, &open_attempt)?;
@@ -119,11 +131,8 @@ fn concern_context(
     })
 }
 
-fn read_concern_links(db: &Connection, concern: &Value, pack: &mut Pack) -> Result<(), VaultError> {
-    // Goal motivation and review decisions can cite earlier revisions of this Concern.
-    // Include the current work and Tasks owned by the resulting Goals.
-    let mut query = db.prepare(
-        "WITH linked_work(id) AS MATERIALIZED (
+// Goal motivation and review decisions can cite earlier revisions of this Concern.
+const CONCERN_LINKED_WORK: &str = "WITH linked_work(id) AS MATERIALIZED (
              SELECT work.id FROM current_items AS current
              JOIN item_history AS work USING (id, revision)
              WHERE work.item ->> '$.kind' IN ('goal', 'task') AND (
@@ -135,7 +144,12 @@ fn read_concern_links(db: &Connection, concern: &Value, pack: &mut Pack) -> Resu
              UNION
              SELECT goal.value ->> '$.id' FROM concern_reviews AS fact
              JOIN json_each(fact.review, '$.goal_refs') AS goal WHERE fact.concern_id = ?1
-         )
+         )";
+
+fn read_concern_links(db: &Connection, concern: &Value, pack: &mut Pack) -> Result<(), VaultError> {
+    // Include the current work and Tasks owned by the resulting Goals.
+    let mut query = db.prepare(&format!(
+        "{CONCERN_LINKED_WORK}
          SELECT history.item FROM current_items AS current
          JOIN item_history AS history USING (id, revision)
          WHERE current.id <> ?1 AND (
@@ -145,7 +159,7 @@ fn read_concern_links(db: &Connection, concern: &Value, pack: &mut Pack) -> Resu
              OR current.id IN (SELECT value FROM json_each(?3))
          )
          ORDER BY current.id",
-    )?;
+    ))?;
     let mut rows = query.query(params![
         stored_str(&concern["id"]),
         concern["related_to"].to_string(),
@@ -155,6 +169,47 @@ fn read_concern_links(db: &Connection, concern: &Value, pack: &mut Pack) -> Resu
         pack.push_item(json_column(row, 0)?);
     }
     Ok(())
+}
+
+fn concern_summary(
+    db: &Connection,
+    concern: &Value,
+    snapshot_seq: i64,
+    limit: usize,
+) -> Result<Option<Value>, VaultError> {
+    let mandatory = json!({
+        "subject_ref": item_ref(concern), "state": concern["state"],
+        "title": concern["title"], "summary": concern["summary"],
+        "snapshot_seq": snapshot_seq, "checked_at": UtcInstant::now(db)?.timestamp(),
+        "linked_goals": [], "omissions": [], "budget_bytes": 0,
+    });
+    bounded_pack(&mandatory, limit, Omissions::default(), |pack| {
+        let mut query = db.prepare(&format!(
+            "{CONCERN_LINKED_WORK}
+             SELECT current.id, current.revision, work.item ->> '$.state',
+                    count(*) OVER (ORDER BY current.id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)
+             FROM linked_work JOIN current_items AS current USING (id)
+             JOIN item_history AS work USING (id, revision)
+             WHERE work.item ->> '$.kind' = 'goal'
+             ORDER BY current.id",
+        ))?;
+        let mut rows = query.query(params![
+            stored_str(&concern["id"]),
+            concern["related_to"].to_string(),
+        ])?;
+        while let Some(row) = rows.next()? {
+            let link = json!({
+                "ref": {"vault_id": concern["vault_id"], "id": row.get::<_, String>(0)?,
+                        "revision": row.get::<_, i64>(1)?},
+                "state": row.get::<_, String>(2)?,
+            });
+            if !pack.push("linked_goals", link) {
+                pack.omitted.linked_goals = row.get::<_, i64>(3)? as u64;
+                break;
+            }
+        }
+        Ok(())
+    })
 }
 
 fn bounded_pack(
@@ -167,7 +222,7 @@ fn bounded_pack(
         return Ok(None);
     }
     // Try the full budget first so a complete pack can fit exactly. The second
-    // pass leaves room for all four omission counters, even with 20-digit counts.
+    // pass leaves room for the omission counters, even with 20-digit counts.
     const OMISSION_RESERVE: usize = 256;
     for payload_limit in [limit, limit.saturating_sub(OMISSION_RESERVE)] {
         let mut pack = Pack::new(mandatory.clone(), payload_limit, omissions);
@@ -244,6 +299,8 @@ struct Omissions {
     evidence: u64,
     dependencies: u64,
     items: u64,
+    tasks: u64,
+    linked_goals: u64,
 }
 
 impl Pack {
@@ -440,6 +497,8 @@ impl Pack {
             ("evidence", self.omitted.evidence),
             ("dependency_results", self.omitted.dependencies),
             ("items", self.omitted.items),
+            ("tasks", self.omitted.tasks),
+            ("linked_goals", self.omitted.linked_goals),
         ]
         .into_iter()
         .filter(|&(_, count)| count > 0)

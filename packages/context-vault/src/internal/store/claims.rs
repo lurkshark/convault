@@ -63,19 +63,42 @@ impl Store {
         &self,
         capabilities: &Value,
         goal_id: Option<&str>,
+        summary: bool,
     ) -> Result<Value, VaultError> {
         let tx = self.0.unchecked_transaction()?;
         // Pin the read snapshot before sampling the clock.
-        read_identity(&tx)?;
+        let (vault_id, _) = read_identity(&tx)?;
         let now = UtcInstant::now(&tx)?;
-        let value =
-            eligible_task(&tx, capabilities, goal_id, &now)?.map_or(Value::Null, |candidate| {
+        let candidate = eligible_task(&tx, capabilities, goal_id, &now)?;
+        let value = if summary {
+            let goal_ref = if let Some(candidate) = &candidate {
+                candidate.goal_ref()
+            } else if let Some(id) = goal_id {
+                tx.query_row(
+                    "SELECT revision FROM current_items WHERE id = ?1",
+                    [id],
+                    |row| Ok(json!({"vault_id": vault_id, "id": id, "revision": row.get::<_, i64>(0)?})),
+                ).optional()?.unwrap_or_default()
+            } else {
+                Value::Null
+            };
+            let candidate = candidate.map(|candidate| {
+                json!({
+                    "task_ref": item_ref(&candidate.task), "state": candidate.task["state"],
+                })
+            });
+            json!({
+                "goal_ref": goal_ref, "checked_at": now.timestamp(), "candidate": candidate,
+            })
+        } else {
+            candidate.map_or(Value::Null, |candidate| {
                 json!({
                     "task_ref": item_ref(&candidate.task),
                     "goal_ref": candidate.goal_ref(),
                     "task": candidate.task,
                 })
-            });
+            })
+        };
         tx.commit()?;
         Ok(value)
     }
@@ -181,7 +204,7 @@ fn current_guidance_revision(tx: &Transaction<'_>) -> Result<i64, VaultError> {
     )
 }
 
-fn before_expiry(expires_at: &str, now: &UtcInstant) -> bool {
+pub(super) fn before_expiry(expires_at: &str, now: &UtcInstant) -> bool {
     expires_at.trim_end_matches('Z') > now.sort_key()
 }
 

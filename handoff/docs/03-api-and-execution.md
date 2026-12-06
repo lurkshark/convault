@@ -139,12 +139,13 @@ save_script stores alias, description, code, expected_revision (0 for creation),
 
 The CLI run command validates arguments, intersects the script ceiling with invocation capabilities, and invokes the exact inline execution path in a fresh session. The program can import ctx, but cannot invoke another saved script, open another vault, or start an interpreter. Store revisioned source; do not persist Monty heaps. Script catalog changes stay outside the item/guidance semantic feed in v1; a runner resolves and records the selected script revision at each invocation. Maximums limit scripts, and never authorize a caller that lacks a capability.
 
-Ship two small builtins:
+The saved-script catalog includes three builtins.
 
 - **worker.next**: claim, verify current ownership, and return bounded context or explicit recovery information.
 - **planner.inbox**: retrieve a bounded change page, current Concern/guidance, and relevant existing review/work context without acknowledging progress.
+- **coordinator.brief** composes bounded Source coverage, Goal work, and Concern and review reads with a read ceiling. See [its arguments and response](08-coordination-brief.md).
 
-The readonly planner builtin has read maximum. worker.next has read/work maximum and requires a new request ID for each genuinely new poll.
+The planner builtin has read maximum. worker.next has read/work maximum and requires a new request ID for each genuinely new poll.
 
 apply_batch accepts at most 50 declared commands / 512 KiB validated payload. Allowed commands: create_item, revise_item, set_state, complete_task, finish_goal, report_attempt_evidence, record_scan, record_review, put_checkpoint. No arbitrary Python, nested batches, claim/renew/release, script execution, or external action. Apply one outer request ID and one transaction.
 

@@ -169,6 +169,21 @@ together. When the policy changes how you interpret the feed, select a new
 processor version and an explicit replay boundary.
 [Synthetic CLI scenarios](evidence/m3-recurring-intake.md)
 
+## Read a coordination brief
+
+Run the saved brief with the runner's selected Source streams, actual worker
+profiles and review cutoff in `brief.json`.
+
+```sh
+cv run --vault "$work_dir/vault" --actor coordinator --allow read \
+  coordinator.brief --args brief.json
+```
+
+The brief returns full guidance, Source coverage, active Goal and Concern
+candidates, per-profile queue previews, and independent continuations.
+Revalidate the referenced Goal and Task state before acting.
+[Arguments, response fields and pagination](handoff/docs/08-coordination-brief.md)
+
 The [roadmap](ROADMAP.md) defines the implementation milestones and their acceptance gates.
 
 - [Consolidated design](handoff/context-vault-design.md)
