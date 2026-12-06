@@ -1,19 +1,34 @@
 # Context Vault
 
 Context Vault is a local CLI for agents that share evidence, plan work and
-recover decisions across sessions. The current CLI provides the M0 runtime
-probe. It runs a typed Python fixture through a Rust host and a matching
-Monty 1.7.0 subprocess.
+recover decisions across sessions. It stores six kinds of record, exact
+revisions, vault guidance and mutation receipts in SQLite. Checked Python
+programs run in a fresh Monty 1.7.0 worker with the actor and grants selected
+by the caller.
 
-With the worker installed, run the probe from the checkout. On a fresh Cargo
-cache, `cargo fetch --locked` downloads the pinned dependencies.
+## Capture and replay
+
+From the checkout, set `MONTY_BINARY` to the absolute path of a matching worker.
+On a fresh Cargo cache, run `cargo fetch --locked` first.
 
 ```sh
-cargo run --locked --offline --bin cv -- probe /absolute/path/to/monty
+export MONTY_BINARY=/absolute/path/to/monty
+cargo build --locked --offline --bin cv
+work_dir=$(mktemp -d)
+target/debug/cv init --vault "$work_dir/vault"
+cat > "$work_dir/input.json" <<'JSON'
+{"title":"Support excerpt","captured_text":"The upload timed out.","provenance":{"origin":{"service":"desk","namespace":"demo","object_type":"ticket","external_id":"47","provider_version":"1","selector":"whole"}},"request_id":"capture-47"}
+JSON
+for attempt in 1 2; do
+  target/debug/cv exec --vault "$work_dir/vault" --actor intake --allow read,work \
+    --file handoff/examples/capture.py --args "$work_dir/input.json"
+done
 ```
 
-A successful probe prints `"roundtrip-ok"`. The milestone record gives the
-tested worker path, artifact hash and full gate commands. [M0 evidence](STATUS.md#m0-gate)
+The second process returns the same item, exact ref and commit sequence with
+`replayed=true`. Use `cv info --vault DIR` to inspect the vault identity,
+schema version and linked SQLite settings. The runtime probe is also available
+as `target/debug/cv probe "$MONTY_BINARY"`. [Milestone evidence](STATUS.md)
 
 The [roadmap](ROADMAP.md) defines the five milestones and their acceptance gates.
 

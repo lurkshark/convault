@@ -29,6 +29,39 @@ Invocations MUST start with fresh globals. Interrupting an executing worker MUST
 ### CV-006
 A Rust caller MUST be able to supply the two fixture operations for one invocation. A checked program receives their plain nested results. Invalid arguments and unregistered operations MUST fail before calling either supplied operation. The probe and default runners continue to use a fresh in-memory fixture.
 
+### CV-007
+Independent processes initializing and reopening a local vault MUST observe the same durable identity, epoch and supported schema version. Another vault receives distinct identities. Initialization and supported schema upgrades are atomic, preserve existing data on reopen and refuse an unknown or newer schema. Every real store connection MUST use and verify WAL, FULL synchronization, enabled foreign keys and a positive bounded busy timeout on linked SQLite containing the documented WAL-reset fix. A lock that outlasts the bound yields a distinguishable busy failure.
+
+### CV-008
+A checked guest MUST be able to create an Observation and recover its exact ref, item and successful receipt across independent CLI processes through get_item, get_receipt or retry. Validate the bound actor, grants, plain arguments and request ID on the host. Atomically commit current state, exact history, semantic events and the actor-scoped receipt. Match requests by operation and canonical validated semantic arguments before stale-state checks. Return the original value and replay flag for a match and IDEMPOTENCY_CONFLICT for a mismatch. Deny unauthorized replay or receipt inspection. Ordinary guest computation holds no database transaction.
+
+### CV-009
+A rollback before commit MUST leave none of the mutation durable. Lost reply after dispatch MUST report unknown with the unresolved request ID and allow recovery by the same actor, operation, key and arguments. A later guest exception MUST preserve earlier confirmed receipts and committed items. Domain error envelopes, known noncommit, known commits and execution failures are distinguishable.
+
+### CV-010
+All six kinds MUST round-trip with host-owned metadata, valid kind-specific fields and state, exact refs, and one canonical Markdown body. Reject invalid keys, invalid initial states, edits to immutable capture or work identity and unresolved, foreign or wrong-kind relationships. Historical get_item and read_guidance MUST reconstruct the exact requested versions after edits in other processes. Typed discovery and link reads MUST expose validated relationships, including their exact revisions where specified. Each vault has one versioned guidance document.
+
+### CV-011
+Host-bound read, work and policy MUST be independent on the direct service and CLI callbacks. Creating, revising or changing the state of Source and Concern and revising guidance require policy. Other mutations require work and inspection requires read. Concurrent writers with one expected revision permit only one distinct edit. A stale no-op fails, while a valid no-op creates only a successful changed=false receipt without changing the revision, timestamp or event stream.
+
+### CV-012
+Creating an Observation MUST deduplicate by external service, namespace, object type, external ID, selector (default whole), and provider version or unversioned body hash. Conflicting bytes under a fully versioned identity or local capture_key fail with CAPTURE_CONFLICT and existing_ref. A changed selector or provider version is a distinct capture. Without origin or capture_key only request replay deduplicates. Multiple validated Sources can acquire the same capture while preserving its original bytes, revision and attribution. Each previously absent Source–Observation association emits exactly one discoverable semantic event; repeated acquisition adds none.
+
+### CV-013
+Concurrent planners MUST converge on one Goal per vault work key and one Task per owning Goal and work key. Reuse compares normalized original creation intent including authored fields, sets, defaults, relationships, state and scope. A match returns current work without overwriting later edits. Different intent returns WORK_KEY_CONFLICT with the existing exact ref. Terminal work retains its key, freezes its definition and cannot reopen. A terminal Goal rejects new Tasks. Existing work is discoverable through lookup_work.
+
+### CV-014
+Each successful mutation MUST persist its operation name and a fixed-size SHA-256 digest of the canonical operation and arguments as its replay identity. Upgrading existing receipts preserves their original results and actor namespaces. Matching retries after an edit return the original result. A changed semantic argument or operation under the same key returns IDEMPOTENCY_CONFLICT.
+
+### CV-015
+list_links MUST expose each durable source_observation association once, outbound from its Source and inbound to its Observation, including both-direction queries. Return its acquisition-time endpoint revisions after either item changes. Page the combined authored and acquisition links without skips or duplicates on an unchanged vault.
+
+### CV-016
+Product executions MUST reject floats and integers outside the signed 64-bit range in bound args before any guest effects. Final values MUST contain only null, booleans, signed 64-bit integers, strings, lists and string-keyed objects at every level. Reject an unsupported result with a failed execution report that preserves earlier committed receipts. Valid nested values and both integer endpoints round-trip exactly.
+
+### CV-017
+An unfiltered changes page MUST report its subscription, high_water, scanned_through and complete flag. A returned next_cursor resumes within the same high water. A checkpoint_cursor resumes after the last scanned sequence with a fresh high water. Reject invalid or mismatched cursors and a cursor combined with explicit after_seq. Fresh CLI processes can traverse every event once across pages despite intervening writes.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -46,3 +79,49 @@ A Rust caller MUST be able to supply the two fixture operations for one invocati
 - bind-fixture-operations: `run_fixture_with_operations` accepts a mutable `FixtureOperations` service for one invocation. Its methods receive validated string arguments and return `Result<serde_json::Value, String>`, with errors reported to the guest as `ValueError` for add and `KeyError` for read.
 
 - bind-fixture-operations: The default result byte and depth budgets apply independently to each operation reply. The limits supplied by the caller continue to govern the guest's final value.
+
+- initialize-local-vault: `VaultStore::initialize` creates a vault or reopens an existing one. `VaultStore::open` and `cv info` require an initialized vault, and both initialization and open apply pending supported migrations.
+
+- initialize-local-vault: `VaultStore::info` returns typed identity, schema version, linked SQLite version, and the effective settings read from its connection. Both CLI commands report the same fields as a JSON object with settings under `connection`, and lock timeouts return `VaultErrorKind::Busy` in Rust or a nonzero exit with `error.code` set to `BUSY` in the CLI's JSON diagnostic on stderr. The per-connection busy timeout is positive and at most 5,000 ms.
+
+- initialize-local-vault: The database is `vault.sqlite3`, marked with SQLite application ID `0x43564c54` (`CVLT`), and `user_version` records its schema version. Version 1 stores `vault_id` and `instance_epoch` in `vault_metadata` at singleton key `1`; current version 2 enforces the singleton constraint and preserves those values when upgrading.
+
+- replay-durable-capture: `cv exec --worker /absolute/path` takes precedence over `MONTY_BINARY`. The initial capture migration is schema version 3.
+
+- replay-durable-capture: `VaultStore::execute` runs a checked program with plain JSON args, actor, independent grants and limits. Its host-only fault option targets a request ID and stops execution either after staging all writes before commit or after commit before acknowledgment.
+
+- replay-durable-capture: `cv exec` writes the execution report as JSON on stdout. It carries `execution_id`, `prints`, `receipts` and `unresolved_request_ids`; a `completed` report includes `value` and exits successfully, while `failed`, `not_committed` and `unknown` include an `error` and exit nonzero. Invalid actor or grant bindings report `VALIDATION_ERROR` and rejected checked programs report `TYPING_ERROR`.
+
+- replay-durable-capture: `get_receipt` requires both read and the grant of the original operation. It returns the stored mutation value and its original receipt in the read envelope's `value` as `{value, receipt}`; absent keys in the caller's scope return `NOT_FOUND`.
+
+- replay-durable-capture: An actor that is empty or consists only of whitespace, and an empty mutation request ID, are invalid.
+
+- replay-durable-capture: The initial checked dispatch includes the Observation `set_state` transition from `active` to `archived` with work and an expected revision. For event inspection it includes the read-granted first page of `changes` with empty filters, `after_seq=0`, and a bounded `limit`.
+
+- replay-durable-capture: Observation events in `changes` appear in `value.items` with `seq`, `subject_type` (`item`), `kind`, `id`, `revision`, and `change` (`create` or `state_change`). For these single-event mutations, `seq` equals the receipt's `commit_seq`.
+
+- version-vault-records: `VaultStore::dispatch` accepts an operation name as spelled in `ctx` and a JSON object of named arguments, with actor and grants supplied separately by the host. It returns the same domain envelope as `ctx` and uses `ExecutionFailure` for host or commit failures.
+
+- version-vault-records: `list_items` returns current records in `items`. `list_links` accepts `inbound`, `outbound`, or `both` and returns edges in `items` with the canonical field name as `relation`, an exact `source_ref`, and a `target_ref`, plus `target_id` for current-identity edges.
+
+- version-vault-records: Missing local relationship targets return `NOT_FOUND`. Malformed, foreign, or wrong-kind references, cross-Goal dependencies, and dependency cycles return `VALIDATION_ERROR`.
+
+- version-vault-records: The numbered migration for versioned records is schema 4.
+
+- converge-vault-identities: The bounded `changes` read exposes `source_observation` events with the handoff's `source_id`, exact `source_ref`, and exact `observation_ref`. An empty-filter read can start after a sequence number and use a page limit without a continuation cursor.
+
+- converge-vault-identities: `lookup_work` returns the current `{item, ref}` in its read envelope, using the same exact ref shape as `get_item`.
+
+- converge-vault-identities: When earlier writes produced duplicate identities, future creates and work lookups resolve to the earliest committed item. Earlier IDs, revisions, and receipts stay recoverable.
+
+- converge-vault-identities: Upgrading to schema 5 appends one association event for each validated original Source reference, preserving the original event sequence numbers and receipt values.
+
+- fingerprint-request-receipts: Hash the compact UTF-8 JSON array `[operation, arguments]` with the canonical
+operation name first, the normalized semantic arguments object second,
+lexicographic UTF-8 object key order, and `serde_json` string escaping.
+Persist the 32 raw SHA-256 bytes as a SQLite BLOB.
+
+- fingerprint-request-receipts: Represent omitted create `summary`, unused `work_key`, absent Task
+`not_before`, and absent state-change `replacement_ref` as JSON null in
+the digest input. Include the default empty note and false state-change flags,
+and include only supplied fields within revision patches.

@@ -174,21 +174,56 @@ impl HostWork {
 pub(super) async fn result_to_json(
     value: ObjectRef<'_>,
     limits: FixtureLimits,
+    mode: ValueMode,
 ) -> Result<Value, ExecutionError> {
-    JsonBudget::new(limits).decode_json(value, 0).await
+    JsonBudget::new(limits, mode).decode_json(value, 0).await
+}
+
+pub(super) async fn json_input(
+    value: &Value,
+    max_bytes: usize,
+) -> Result<MontyObject, ExecutionError> {
+    JsonBudget::new(
+        FixtureLimits {
+            max_result_bytes: max_bytes,
+            ..FixtureLimits::default()
+        },
+        ValueMode::Plain,
+    )
+    .encode_json(value, 0)
+    .await
+    .map_err(|error| {
+        if execution_error_kind(error.as_ref())
+            == FixtureErrorKind::Limit(FixtureLimit::ResultBytes)
+        {
+            limit_error(FixtureLimit::ArgsBytes)
+        } else {
+            error
+        }
+    })
+}
+
+pub(super) struct CallBudget(JsonBudget);
+
+impl CallBudget {
+    pub(super) fn new() -> Self {
+        Self(JsonBudget::new(FixtureLimits::default(), ValueMode::Plain))
+    }
+
+    pub(super) async fn decode(&mut self, value: ObjectRef<'_>) -> Result<Value, ExecutionError> {
+        self.0.decode_json(value, 0).await
+    }
 }
 
 pub(super) async fn operation_reply(
     result: Result<Value, String>,
     error_kind: ExcType,
 ) -> Result<ResumeValue, ExecutionError> {
-    let mut budget = JsonBudget::new(FixtureLimits::default());
+    let mut budget = JsonBudget::new(FixtureLimits::default(), ValueMode::FixtureCompatible);
     match result {
         Ok(value) => {
-            let mut reply = OwnedReply(value);
-            Ok(ResumeValue::Return(
-                budget.encode_reply(&mut reply.0, 0).await?,
-            ))
+            let reply = OwnedReply(value);
+            Ok(ResumeValue::Return(budget.encode_json(&reply.0, 0).await?))
         }
         Err(message) => {
             budget.check_value(0).await?;
@@ -217,20 +252,28 @@ impl Drop for OwnedReply {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ValueMode {
+    Plain,
+    FixtureCompatible,
+}
+
 struct JsonBudget {
     bytes: usize,
     storage: usize,
     max_depth: usize,
     work: HostWork,
+    mode: ValueMode,
 }
 
 impl JsonBudget {
-    fn new(limits: FixtureLimits) -> Self {
+    fn new(limits: FixtureLimits, mode: ValueMode) -> Self {
         Self {
             bytes: limits.max_result_bytes,
             storage: MAX_CONVERSION_BYTES,
             max_depth: limits.max_result_depth.min(MAX_CONVERSION_DEPTH),
             work: HostWork::default(),
+            mode,
         }
     }
 
@@ -241,6 +284,7 @@ impl JsonBudget {
     ) -> Result<Value, ExecutionError> {
         self.check_value(depth).await?;
         let kind = value.type_name();
+        let fixture_compatible = self.mode == ValueMode::FixtureCompatible;
         match kind {
             "NoneType" if value == MontyObject::none() => {
                 self.charge_bytes(4)?;
@@ -254,17 +298,28 @@ impl JsonBudget {
                 Ok(Value::String(self.copy_string(string).await?))
             }
             "int" => {
-                let number = guest_integer(value)?;
+                let number = if fixture_compatible {
+                    guest_integer(value)?
+                } else {
+                    Number::from(
+                        value
+                            .as_int()
+                            .ok_or("guest integer is outside the signed 64-bit range")?,
+                    )
+                };
                 self.charge_number(&number)?;
                 Ok(Value::Number(number))
             }
-            "float" if let Some(float) = value.as_float() => {
+            "float" if fixture_compatible && let Some(float) = value.as_float() => {
                 let number =
                     Number::from_f64(float).ok_or("guest result contains a non-finite float")?;
                 self.charge_number(&number)?;
                 Ok(Value::Number(number))
             }
-            "list" | "tuple" if let Some(items) = value.items() => {
+            "list" | "tuple"
+                if (kind == "list" || fixture_compatible)
+                    && let Some(items) = value.items() =>
+            {
                 self.charge_container(items.len())?;
                 let mut array = Vec::new();
                 for item in items {
@@ -274,7 +329,7 @@ impl JsonBudget {
             }
             "dict" if let Some(pairs) = value.pairs() => {
                 if !dict_repr(value) {
-                    return Err(unsupported_value(kind));
+                    return Err(self.unsupported_value(kind));
                 }
                 self.charge_container(pairs.len())?;
                 let mut object = serde_json::Map::new();
@@ -289,13 +344,13 @@ impl JsonBudget {
                 }
                 Ok(Value::Object(object))
             }
-            _ => Err(unsupported_value(kind)),
+            _ => Err(self.unsupported_value(kind)),
         }
     }
 
-    async fn encode_reply(
+    async fn encode_json(
         &mut self,
-        value: &mut Value,
+        value: &Value,
         depth: usize,
     ) -> Result<MontyObject, ExecutionError> {
         self.check_value(depth).await?;
@@ -310,17 +365,14 @@ impl JsonBudget {
             }
             Value::Number(number) => {
                 self.charge_number(number)?;
-                host_number(number)?
+                host_number(number, self.mode)?
             }
-            Value::String(string) => {
-                self.check_string(string).await?;
-                MontyObject::string(mem::take(string))
-            }
+            Value::String(string) => MontyObject::string(self.copy_string(string).await?),
             Value::Array(items) => {
                 self.charge_container(items.len())?;
                 let mut array = Vec::new();
                 for item in items {
-                    array.push(Box::pin(self.encode_reply(item, depth + 1)).await?);
+                    array.push(Box::pin(self.encode_json(item, depth + 1)).await?);
                 }
                 MontyObject::list(array)
             }
@@ -330,13 +382,12 @@ impl JsonBudget {
                 for (key, item) in entries {
                     self.charge_key()?;
                     let key = self.copy_string(key).await?;
-                    let item = Box::pin(self.encode_reply(item, depth + 1)).await?;
+                    let item = Box::pin(self.encode_json(item, depth + 1)).await?;
                     pairs.push((MontyObject::string(key), item));
                 }
                 MontyObject::dict(pairs)
             }
         };
-        *value = Value::Null;
         Ok(converted)
     }
 
@@ -396,6 +447,18 @@ impl JsonBudget {
     fn charge_bytes(&mut self, bytes: usize) -> Result<(), ExecutionError> {
         charge(&mut self.bytes, bytes, FixtureLimit::ResultBytes)
     }
+
+    fn unsupported_value(&self, kind: &str) -> ExecutionError {
+        match self.mode {
+            ValueMode::Plain => {
+                format!("guest value of type {kind} is outside the plain-value contract")
+            }
+            ValueMode::FixtureCompatible => {
+                format!("guest result contains a value of type {kind} that cannot be represented as JSON")
+            }
+        }
+        .into()
+    }
 }
 
 fn bool_bytes(boolean: bool) -> usize {
@@ -417,9 +480,11 @@ fn guest_integer(value: ObjectRef<'_>) -> Result<Number, ExecutionError> {
     Err("guest integer is outside the JSON number range".into())
 }
 
-fn host_number(number: &Number) -> Result<MontyObject, ExecutionError> {
+fn host_number(number: &Number, mode: ValueMode) -> Result<MontyObject, ExecutionError> {
     if let Some(integer) = number.as_i64() {
         Ok(MontyObject::int(integer))
+    } else if mode == ValueMode::Plain {
+        Err("bound args numbers must be signed 64-bit integers".into())
     } else if let Some(integer) = number.as_u64() {
         Ok(MontyObject::bigint(integer.into()))
     } else if number.is_f64()
@@ -429,11 +494,6 @@ fn host_number(number: &Number) -> Result<MontyObject, ExecutionError> {
     } else {
         Err("operation reply contains an unsupported JSON number".into())
     }
-}
-
-fn unsupported_value(kind: &str) -> ExecutionError {
-    format!("guest result contains a value of type {kind} that cannot be represented as JSON")
-        .into()
 }
 
 fn dict_repr(value: ObjectRef<'_>) -> bool {

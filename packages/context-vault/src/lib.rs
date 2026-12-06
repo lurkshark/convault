@@ -10,6 +10,10 @@ use std::{
     time::Duration,
 };
 
+#[path = "internal/dispatch.rs"]
+mod dispatch;
+#[path = "internal/execute.rs"]
+mod execute;
 mod internal;
 #[path = "internal/limits.rs"]
 mod limits;
@@ -17,6 +21,186 @@ mod limits;
 mod operations;
 #[path = "internal/session.rs"]
 mod session;
+#[path = "internal/store.rs"]
+mod store;
+
+/// An open connection to a local context vault.
+pub struct VaultStore(store::Store);
+
+impl VaultStore {
+    /// Create a local vault, or reopen an existing vault without changing its identity.
+    /// Applies supported schema upgrades before returning.
+    pub fn initialize(vault: &Path) -> Result<Self, VaultError> {
+        store::Store::initialize(vault).map(Self)
+    }
+
+    /// Open an initialized local vault, applying supported schema upgrades.
+    /// This entry point requires an existing vault database.
+    pub fn open(vault: &Path) -> Result<Self, VaultError> {
+        store::Store::open(vault).map(Self)
+    }
+
+    /// Read durable vault metadata and the verified settings of this connection.
+    pub fn info(&self) -> Result<VaultInfo, VaultError> {
+        self.0.info()
+    }
+
+    /// Dispatch one named vault operation directly, with named plain JSON arguments.
+    ///
+    /// The actor and grants are host bindings. Domain outcomes use the same envelope
+    /// as checked ctx calls. An execution failure reports a host or commit failure.
+    pub fn dispatch(
+        &mut self,
+        operation: &str,
+        arguments: &serde_json::Value,
+        actor: &str,
+        grants: &[VaultGrant],
+    ) -> Result<serde_json::Value, ExecutionFailure> {
+        dispatch::run(&mut self.0, operation, arguments, actor, grants)
+    }
+
+    /// Execute a checked guest program with JSON args and host-bound authorization.
+    pub async fn execute(
+        &mut self,
+        worker: &Path,
+        source: &str,
+        args: &serde_json::Value,
+        options: ExecutionOptions<'_>,
+    ) -> ExecutionReport {
+        execute::run(&mut self.0, worker, source, args, options).await
+    }
+}
+
+/// Independent capabilities granted by the host for one execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum VaultGrant {
+    Read,
+    Work,
+    Policy,
+}
+
+/// Host bindings and limits for a checked vault execution.
+#[derive(Clone, Copy, Debug)]
+pub struct ExecutionOptions<'a> {
+    pub actor: &'a str,
+    pub grants: &'a [VaultGrant],
+    pub limits: FixtureLimits,
+    /// Optional fault at a matching mutation, selected by the host.
+    pub fault: Option<ExecutionFault<'a>>,
+}
+
+/// Host-side fault injection for capture recovery evals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ExecutionFault<'a> {
+    /// Roll back after staging all writes and before committing.
+    BeforeCommit { request_id: &'a str },
+    /// Commit the mutation and stop execution before acknowledging it.
+    AfterCommitBeforeReply { request_id: &'a str },
+}
+
+/// The bounded output and known mutation outcomes of a single execution.
+#[derive(Debug)]
+pub struct ExecutionReport {
+    pub execution_id: String,
+    pub prints: String,
+    pub receipts: Vec<MutationReceipt>,
+    pub unresolved_request_ids: Vec<String>,
+    /// A domain error envelope can be the value of a completed execution.
+    pub outcome: Result<serde_json::Value, ExecutionFailure>,
+}
+
+/// Metadata identifying an acknowledged successful mutation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MutationReceipt {
+    pub request_id: String,
+    pub operation: String,
+    pub replayed: bool,
+    pub changed: bool,
+    pub commit_seq: Option<u64>,
+}
+
+/// A checked execution that stopped without producing its final value.
+#[derive(Debug)]
+pub struct ExecutionFailure {
+    pub status: ExecutionFailureStatus,
+    pub code: String,
+    pub message: String,
+}
+
+/// What the host knows at the point where an execution stopped.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ExecutionFailureStatus {
+    /// The guest or execution host failed. Earlier receipts are still valid.
+    Failed,
+    /// The interrupted mutation is known to have made no commit.
+    NotCommitted,
+    /// The interrupted mutation was dispatched and needs recovery.
+    Unknown,
+}
+
+/// The durable identity and effective SQLite configuration of an open vault.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultInfo {
+    pub schema_version: u32,
+    pub vault_id: String,
+    pub instance_epoch: String,
+    pub sqlite_version: String,
+    pub connection: VaultConnectionSettings,
+}
+
+/// Verified settings read from the store's SQLite connection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VaultConnectionSettings {
+    pub journal_mode: String,
+    pub synchronous: String,
+    pub foreign_keys: bool,
+    pub busy_timeout_ms: u64,
+}
+
+/// A vault failure category suitable for matching without parsing a diagnostic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum VaultErrorKind {
+    /// The vault has not been initialized.
+    NotInitialized,
+    /// The database belongs to another application or has no vault marker.
+    UnrelatedDatabase,
+    /// The marked vault's schema version is unsupported.
+    UnsupportedSchema,
+    /// SQLite could not acquire a lock within the contention budget.
+    Busy,
+    /// Another vault failure.
+    Other,
+}
+
+/// Failure to create, open, or inspect a local vault.
+#[derive(Debug)]
+pub struct VaultError {
+    kind: VaultErrorKind,
+    source: Box<dyn Error + Send + Sync>,
+}
+
+impl VaultError {
+    /// Return the category of this failure.
+    pub fn kind(&self) -> VaultErrorKind {
+        self.kind
+    }
+}
+
+impl fmt::Display for VaultError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.source.fmt(f)
+    }
+}
+
+impl Error for VaultError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
 
 /// Failure to select a compatible worker or execute a fixture program.
 #[derive(Debug)]

@@ -3,12 +3,69 @@
 | Milestone | Status | Next dependency or first action |
 | --- | --- | --- |
 | M0. Rust and Monty | Passed | Typed callback, worker interruption and clean recovery verified on macOS arm64 |
-| M1. Durable vault core | Ready to start | Initialize and reopen the local vault |
-| M2. Safe worker coordination | Pending | Exact history, request receipts and atomic writes |
+| M1. Durable vault core | Passed | Replayed a lost capture, recovered exact history, and verified identity and revision races across processes |
+| M2. Safe worker coordination | Ready to start | Implement atomic Task claims against the durable vault |
 | M3. Recurring intake and planning | Pending | Work keys, claim ownership and explicit Goal completion |
 | M4. Files, scripts, and recovery | Pending | Stable operations, bounded batches and feed checkpoints |
 
 See the [roadmap](ROADMAP.md) for milestone assignments and the [handoff validation](handoff/reviews/VALIDATION.md) for the original fixture checks.
+
+## M1 gate
+
+On macOS arm64, separate `cv init` and `cv info` processes reported vault `0818a18bc93eab42f028b862d0537b8c`, epoch `08cef9a9d803d77facd10ba2da3a7556`, and schema 2 at initialization commit `195c2b5`. Both reported linked SQLite 3.54.1, WAL, FULL synchronization, foreign keys enabled and a 1,000 ms busy timeout. The binary uses rusqlite 0.43.0 and bundled libsqlite3-sys 0.40.0. SQLite documents the WAL-reset fix in 3.51.3 and later. [SQLite WAL-reset fix](https://sqlite.org/wal.html#walreset)
+
+The CV-007 evals raced three initializers, reopened persisted data, rejected foreign and unsupported databases, upgraded a v1 fixture and rolled back a failed migration. A separate connection held an exclusive lock until both the service and CLI returned BUSY, then a fresh open succeeded. [Initialization evals](packages/context-vault/tests/local_vault.rs)
+
+At capture commit `41fac82`, reopening that vault upgraded it to schema 3 and kept both identities. PID 76536 ran `handoff/examples/capture.py` as `ingest` with request `capture-1` and created `obs_a8c58b7e3700e33538f77d837d047a13@1`. PID 76539 retried the same request and received the original value and commit sequence 1 with `replayed=true`. PID 76542 independently read revision 1. After PID 79247 archived the Observation at revision 2, PID 79250 recovered the original body bytes `6f6e650d0ae99baa0a` at revision 1, including the CRLF and UTF-8 character.
+
+The CV-008/009 evals stopped the host after staging a transaction and again after committing before acknowledgment. They checked rollback, the unknown request ID, recovery through a separate CLI process, and earlier receipts on a subsequent guest exception or print-limit failure. The transaction-release eval paused delivery of a post-capture worker response while a second connection acquired a write transaction with zero busy timeout. [Capture and recovery evals](packages/context-vault/tests/durable_capture.rs)
+
+### Record and identity checks
+
+| Specs | Observed through separate processes |
+| --- | --- |
+| CV-010, CV-011 | The same vault upgraded to schema 4 at `6c7786c`. The reader resolved the original Observation, and five more `cv exec` processes created a Source, Concern, Assessment, Goal and Task linked through exact refs or current IDs as specified by kind. All six returned records validated against the 0.4 JSON schema. After editing the Goal to revision 2, a fresh reader reconstructed its revision 1 body. Separate evals exercised the guidance history and the same capability-denial matrix on checked callbacks and direct Rust dispatch. |
+| CV-011, CV-013 | On the final schema at `7d80cc0`, planner PIDs 30889 and 30890 returned the same `gol_3f544db8343666b14fcfe3c2a3a8ebb9@1`. Exactly one creation succeeded as new. Competing writer PIDs 30900 and 30899 produced one revision 2 and one `REVISION_CONFLICT`. Revision 1 still hashed to `020dbe239e26396719a4845a1c30f866aa0e05af1c8277e00fa71a3f4a7e4556`. A stale no-op failed. A valid no-op returned `changed=false` and null `commit_seq`. The synchronized evals also raced Task creation within one Goal and competing Goal intents. |
+| CV-012 | Adding a second Source to `obs_58c19fba8d24fb2341e0524094813a06@1` produced one `source_observation` event at sequence 9. Repeating the acquisition returned the same capture and a receipt with no new sequence. The second Source's item query found it. Changing selector or provider version created distinct captures. Conflicting versioned bytes returned `CAPTURE_CONFLICT` with the existing ref. With no provider version the byte hash distinguished LF from CRLF. |
+| CV-013 | Recreating a cancelled Goal with its original work key returned the same terminal record. Schema 5 also found the original schema 3 capture and the edited schema 4 Goal under new request IDs. An original request replay still returned revision 1, while business-key reuse returned current revision 2. |
+
+[Six-kind and grant evals](packages/context-vault/tests/versioned_records.rs) · [Process races](packages/context-vault/tests/support/identity_race.rs) · [Migration and historical receipts](packages/context-vault/tests/support/prior_identities.rs)
+
+### Final verification
+
+Schema 6 migrated the original vault's `ingest/capture-1` receipt to a 32-byte SHA-256 fingerprint. An independent calculation over the canonical JSON frame produced the stored digest `1efc3bac9ff61b5d05fb8932f80f29d1fd9d6de354cf203ea4aff5bbf811065e`. Fresh CLI processes replayed the original response and resolved the edited Goal. SQLite returned `ok` for the integrity check and zero foreign-key violations. CV-014 also covers rollback of a failed fingerprint migration. [Receipt fingerprint evals](packages/context-vault/tests/support/receipt_fingerprints.rs)
+
+At implementation commit `7d80cc0`, 84 workspace evals passed with zero skipped, including all 38 prior M0 evals. Formatting and Clippy passed. The README capture example returned the same value on both invocations. The M0 probe printed `"roundtrip-ok"`, and the archived Rust host passed its five original assertions against the matching worker. The archived handoff validator independently validated 12 fixture records, resolved 22 exact refs and ran 13 synthetic-host Monty sessions. [CLI example](README.md#capture-and-replay)
+
+Full `fireweed ci origin/main..HEAD` exited 0, including history checks, module evals, boundaries and doctor canaries. The queue was empty. Fireweed reported advisory length warnings for CV-007, CV-008, CV-012 and the module Decisions section. The archived changes record the fail-first results, audits and implementation runs. [Capture audit and recovery](changes/archive/0008-replay-durable-capture.md) · [Receipt migration and corrected ordering fixture](changes/archive/0011-fingerprint-request-receipts.md)
+
+Run the gate from the workspace root on the tested macOS arm64 host with Rust 1.98.0 and the Monty 1.7.0 executable identified in the M0 record.
+
+```sh
+export MONTY_BINARY=/Users/joel/.local/bin/monty
+cargo fetch --locked --offline
+cargo build --locked --offline --bin cv
+target/debug/cv probe "$MONTY_BINARY"
+cargo nextest run --offline --locked --workspace
+cargo fmt --all --check
+cargo clippy --all-targets --offline --locked -- -D warnings
+fireweed ci origin/main..HEAD
+fireweed status
+```
+
+The durability checks use local SQLite connections, fault injection and process restarts. Physical power loss and installed distribution on other platforms were outside this run. M2 adds claim ownership and Goal completion. M3 extends the bounded event reads with the full consumer feed and checkpoints, and M4 adds backup-before-migration and restore.
+
+### Pre-merge review
+
+The review found three cases where public reads or execution results disagreed with the handoff. Each fix went through a fail-first Fireweed eval, independent audit and implementation verification.
+
+| Spec | Regression and verification |
+| --- | --- |
+| CV-015 | A second Source could acquire an existing Observation, but link traversal omitted the acquisition. After the fix, independent CLI readers traversed the same edge outbound from the Source and inbound to the Observation. Both refs retained their acquisition-time revisions after a Source edit. Pagination covers the combined authored and acquisition links under both record and byte limits. [Acquisition link evals](packages/context-vault/tests/support/acquisition_links.rs) |
+| CV-016 | The product runner accepted floats and out-of-range integers in bound args, and coerced tuple results to lists. The checked CLI and Rust execution API now reject invalid inputs before guest effects and preserve earlier receipts on an invalid final value. Signed integer endpoints and nested plain values round-trip. The fixture API retains its existing conversions. [Execution value evals](packages/context-vault/tests/support/execution_values.rs) |
+| CV-017 | The unfiltered changes read returned cursors that a fresh caller could not use. The reader now reports the subscription and completion flag, holds the original high water on continuation and opens a fresh window on checkpoint resume. The evals exercise the prior token format, cross-process writes and invalid bindings. [Event pagination evals](packages/context-vault/tests/support/changes_pagination.rs) |
+
+At `55f77d2`, all 99 workspace evals passed with zero skipped. Formatting and Clippy passed. A separate CLI run traversed events 1–6 exactly once while event 7 was written, then read event 7 from the checkpoint. On the original M1 vault, two fresh CLI processes consumed a continuation and a checkpoint saved before the fix. Each resumed after sequence 1 and reached sequence 8.
 
 ## M0 gate
 

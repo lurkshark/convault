@@ -1,0 +1,185 @@
+use std::{
+    future::pending,
+    path::Path,
+    process,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use monty_types::{CallArgs, ExcType};
+use serde_json::Value;
+
+use crate::{
+    ExecutionFailure, ExecutionFailureStatus, ExecutionOptions, ExecutionReport, FixtureErrorKind,
+    MutationReceipt,
+    dispatch::{self, Operation, arguments},
+    internal::{self, Callback, GuestArgs, GuestModule, GuestProgram},
+    limits::{ExecutionError, operation_reply},
+    store::Store,
+};
+
+pub(super) async fn run(
+    store: &mut Store,
+    worker: &Path,
+    source: &str,
+    args: &Value,
+    options: ExecutionOptions<'_>,
+) -> ExecutionReport {
+    let mut report = ExecutionReport {
+        execution_id: execution_id(),
+        prints: String::new(),
+        receipts: Vec::new(),
+        unresolved_request_ids: Vec::new(),
+        outcome: Ok(Value::Null),
+    };
+    if let Err(error) = dispatch::validate_actor(options.actor) {
+        report.outcome = Err(error);
+        return report;
+    }
+
+    let mut dispatch = Dispatch {
+        store,
+        options,
+        receipts: &mut report.receipts,
+        stopped: None,
+    };
+    let result = internal::run_session(
+        worker,
+        GuestProgram {
+            source,
+            args: GuestArgs::Json(args),
+            type_check: true,
+        },
+        options.limits,
+        &mut dispatch,
+        Some(&mut report.prints),
+        (None, pending()),
+    )
+    .await;
+
+    // The session can reach its deadline during cleanup. Preserve the dispatch outcome.
+    if let Some(stopped) = dispatch.stopped {
+        report
+            .unresolved_request_ids
+            .extend(stopped.unresolved_request_id);
+        report.outcome = Err(stopped.failure);
+        return report;
+    }
+
+    report.outcome = result.map_err(|error| {
+        let code = match error.kind() {
+            FixtureErrorKind::Typing => "TYPING_ERROR",
+            FixtureErrorKind::Worker => "WORKER_ERROR",
+            FixtureErrorKind::Limit(_) => "BUDGET_EXCEEDED",
+            _ => "EXECUTION_ERROR",
+        };
+        // The worker's diagnostic can contain guest-computed strings.
+        let message = error.to_string();
+        failure(code, &message[..message.floor_char_boundary(4096)])
+    });
+    report
+}
+
+fn execution_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("exec-{}-{timestamp}-{sequence}", process::id())
+}
+
+fn failure(code: &str, message: &str) -> ExecutionFailure {
+    ExecutionFailure {
+        status: ExecutionFailureStatus::Failed,
+        code: code.into(),
+        message: message.into(),
+    }
+}
+
+struct StoppedMutation {
+    failure: ExecutionFailure,
+    unresolved_request_id: Option<String>,
+}
+
+struct Dispatch<'a> {
+    store: &'a mut Store,
+    options: ExecutionOptions<'a>,
+    receipts: &'a mut Vec<MutationReceipt>,
+    stopped: Option<StoppedMutation>,
+}
+
+impl GuestModule for Dispatch<'_> {
+    const STUB: &'static str = r#"
+from typing import Any
+
+def create_item(*, kind: str, title: str, body: str, fields: dict[str, Any], request_id: str, tags: list[str] | None = None, summary: str | None = None, state: str | None = None, work_key: str | None = None, related_to: list[str] | None = None) -> dict[str, Any]: ...
+def set_state(item_id: str, state: str, *, expected_revision: int, request_id: str, note: str = "", replacement_ref: dict[str, Any] | None = None, revoke_claim: bool = False, reconcile: bool = False) -> dict[str, Any]: ...
+def get_item(item_id: str, *, revision: int | None = None) -> dict[str, Any]: ...
+def lookup_work(kind: str, work_key: str, *, goal_id: str | None = None) -> dict[str, Any]: ...
+def revise_item(item_id: str, *, expected_revision: int, changes: dict[str, Any], request_id: str) -> dict[str, Any]: ...
+def list_items(*, filters: dict[str, Any] | None = None, limit: int = 50, cursor: str | None = None) -> dict[str, Any]: ...
+def list_links(item_id: str, *, direction: str = "both", limit: int = 50, cursor: str | None = None) -> dict[str, Any]: ...
+def read_guidance(*, revision: int | None = None) -> dict[str, Any]: ...
+def revise_guidance(*, expected_revision: int, body: str, request_id: str) -> dict[str, Any]: ...
+def get_receipt(request_id: str) -> dict[str, Any]: ...
+def changes(subscription: str, *, filters: dict[str, Any], cursor: str | None = None, after_seq: int = 0, limit: int = 50) -> dict[str, Any]: ...
+"#;
+
+    const FUNCTIONS: &'static [(&'static str, &'static str)] = &[
+        ("create_item", "vault.create_item"),
+        ("set_state", "vault.set_state"),
+        ("get_item", "vault.get_item"),
+        ("lookup_work", "vault.lookup_work"),
+        ("revise_item", "vault.revise_item"),
+        ("list_items", "vault.list_items"),
+        ("list_links", "vault.list_links"),
+        ("read_guidance", "vault.read_guidance"),
+        ("revise_guidance", "vault.revise_guidance"),
+        ("get_receipt", "vault.get_receipt"),
+        ("changes", "vault.changes"),
+    ];
+
+    async fn call(&mut self, name: &str, args: &CallArgs) -> Result<Callback, ExecutionError> {
+        let Some(operation) = name.strip_prefix("vault.").and_then(Operation::from_name) else {
+            return Ok(Callback::Unknown);
+        };
+        let reply = match arguments::decode(operation, args).await {
+            Err(error) => error.envelope(),
+            Ok(arguments) => {
+                let request_id = arguments
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                match dispatch::call(
+                    self.store,
+                    operation,
+                    arguments,
+                    self.options.actor,
+                    self.options.grants,
+                    self.options.fault,
+                ) {
+                    Ok((reply, receipt)) => {
+                        self.receipts.extend(receipt);
+                        reply
+                    }
+                    Err(failure) => {
+                        let unresolved_request_id = (failure.status
+                            == ExecutionFailureStatus::Unknown)
+                            .then_some(request_id)
+                            .flatten();
+                        self.stopped = Some(StoppedMutation {
+                            failure,
+                            unresolved_request_id,
+                        });
+                        return Err("execution stopped at a vault operation boundary".into());
+                    }
+                }
+            }
+        };
+        Ok(Callback::Reply(
+            operation_reply(Ok(reply), ExcType::ValueError).await?,
+        ))
+    }
+}
