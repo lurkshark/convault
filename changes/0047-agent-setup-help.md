@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: convault
-phase: audit
+phase: impl
 run: 20261206T222718-a70b4e667aaa89fc2506753f
 ---
 
@@ -40,10 +40,11 @@ The installed CLI MUST offer successful, offline help on stdout for its overview
 ## Decisions
 ## Audit
 
-- CV-051: "successful, offline help on stdout" — no eval asserts success with network access denied.
+No findings; checked CV-051
 ## Provenance
 
 - evals 2026-12-06T22:28:24.787117Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=225 failing=2 passing=223
 - audit 2026-12-06T22:30:10.770375Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-06T22:31:18.905775Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=226 failing=2 passing=223
+- audit 2026-12-06T22:31:48.661078Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
