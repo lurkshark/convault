@@ -19,8 +19,9 @@ See the [roadmap](ROADMAP.md) for milestone assignments and the [handoff validat
 a [sample configuration](packages/context-vault/src/internal/scheduled_coordination/fixture.json),
 and a [deterministic external runner demonstration](packages/context-vault/src/internal/scheduled_coordination/demo.py).
 The demo runs fresh `cv` processes with the matching Monty worker against a
-scratch vault. Later ticks reconstruct the coordinator from its on-disk
-journal. Agent judgments and provider replies are scripted fixtures.
+scratch vault. Each tick and the overlap contender run in independent
+coordinator processes. Later ticks recover from the on-disk journal. Agent
+judgments and provider replies are scripted fixtures.
 
 ### Runner invocation
 
@@ -43,8 +44,9 @@ fixture clock.
 | Tick | Coverage | Goal and Task outcomes | Continuation and recovery |
 | --- | --- | --- | --- |
 | 00:00 | `updates` partial. The earlier compatible `baseline` was complete at 23:59. | Created and completed `incident` in one follow-up after `verify` returned evidence. `joint-investigation` blocked. Two polls started. `external-delivery` still claimed. | Feed version 0 with one unfinished disposition. Goal and Concern pages remain. Deadline rejected another poll. `external-poll` reply unknown. Overlap coalesced with one outstanding allocation and zero new claims. |
-| 00:02 | Latest routine scan still partial. Direct provider lookup confirmed delivery separately. | One worker slot occupied at entry. Revoked the recovered live claim, cancelled `external-delivery` and completed `external`. Zero new polls. | Replayed the initial plan and original claim request, verified current ownership and observed one provider effect. Finished the pending page and advanced feed version to 1. Both sweeps reached their end. |
-| 00:04 | Latest routine scan still partial. | `time-review` came due and was explicitly superseded. `timed` became eligible and was left available at the fixture observation boundary. | The feed returned zero matching events and its semantic high water stayed at 30 from the end of the previous tick. The Concern sweep wrapped and began another rotation. |
+| 00:02 | Latest routine scan still partial. Direct provider lookup confirmed delivery separately. | One worker slot occupied at entry. Revoked the recovered live claim, cancelled `external-delivery` and completed `external`. Zero new polls. | Replayed the initial plan and original claim request, verified current ownership and observed one provider effect. Acknowledged the recovered page at version 1. Newer feed scope stayed pending. Both sweeps reached their end. |
+| 00:04 | Latest routine scan still partial. | Reviewed one newer heartbeat association and recorded a no-action disposition. | Checkpoint advanced to version 2 and the Concern sweep began another rotation. |
+| 00:06 | Latest routine scan still partial. | `time-review` came due and was explicitly superseded. `timed` became eligible and stayed available at the fixture observation boundary. | The feed returned zero matching events and its semantic high water stayed at 33 from the end of the previous tick. |
 
 ### Section 8 case evidence
 
@@ -57,13 +59,13 @@ fixture clock.
 | External resolution | The filtered listing was empty. A direct synthetic lookup returned a delivery receipt. The coordinator captured it, revoked and cancelled the outstanding work and completed the Goal against the exact capture. |
 | Unavailable or partial Source | The partial scan preserved the complete baseline and its acknowledged Source cursor. Independent planning continued. CV-043 also covered a later unavailable scan and an incompatible prior Source revision. |
 | New Source association for existing Observation | The event referenced the existing exact Observation. Reopening the unadvanced feed replayed the same plan receipt and retained one Goal and one Task. |
-| Deferred or timed work without new events | At 00:04 the semantic watermark was unchanged. The deferred review became due and the timed Task preview returned a candidate. |
+| Deferred or timed work without new events | At 00:06 the semantic watermark was unchanged. The deferred review became due and the timed Task preview returned a candidate. |
 | Repeated failure or missing capability | The missing-capability path recorded a blocking transition with a reason, unblock condition and recheck instruction, visible from Goal context. Its Task received no claim. |
 | Split worker capabilities | The verifier had backend access and the delivery worker had frontend access. Both live profiles independently got null previews for the joint Task. |
-| More than one page or budget | The first cycle surfaced both sweep continuations and left the feed checkpoint at version 0. Across the first two ticks the rotation covered every stable active Goal and Concern. The second feed disposition preceded the version 1 acknowledgement. |
+| More than one page or budget | The first cycle surfaced both sweep continuations and left the feed checkpoint at version 0. The first two ticks covered every stable active Goal and Concern. A fresh coordinator acknowledged the recovered page at version 1 and reported its newer scope as pending. The next tick disposed of the newer association and acknowledged version 2. |
 | Read-only brief | The demo checked token-free output, no receipts and independent-read consistency. CV-044/CV-045 verified authoritative or explicitly unknown counts and denied claim, mutation and checkpoint acknowledgement attempts. |
-| Next tick while workers run | The overlap probe failed to acquire planning ownership and left journal progress untouched. The next accepted pass still counted the existing live worker against capacity. CV-018 exercised the independent-process claim race and exact expiry. |
-| Deadline or uncertain outcome | A successful CLI poll reply was discarded at the runner boundary. At the deadline the runner submitted no further poll. The next tick reused the persisted actor and arguments, including the request ID, verified live ownership and resolved the synthetic provider effect. |
+| Next tick while workers run | A separate contender process failed to acquire planning ownership and left journal progress untouched. The next accepted pass still counted the existing live worker against capacity. CV-018 exercised the independent-process claim race and exact expiry. |
+| Deadline or uncertain outcome | A successful CLI poll reply was discarded at the runner boundary. At the deadline the runner submitted no further poll. A fresh coordinator looked up the receipt, reused the persisted actor, request ID and arguments, verified live ownership and resolved the synthetic provider effect. |
 
 The recipe reuses `coordinator.brief`, Source progress and scans, existing
 Concern reviews, `changes` and checkpoint CAS, the atomic plan example,
@@ -81,8 +83,10 @@ cargo-nextest 0.9.150, the new CV-047 eval failed against the placeholder
 before implementation. The deterministic demo produced byte-identical
 reports on two independent scratch-vault runs. `cv doctor` reported linked
 SQLite 3.54.1 and Monty 1.7.0. The focused nextest run passed 43 evals, and
-the Fireweed implementation gate passed all 221 evals. Full Fireweed CI,
-including the doctor canaries, passed on `63ba0f2` with the existing C17
+the Fireweed implementation gate passed all 221 evals. A
+[follow-up Fireweed change](changes/archive/0043-recover-coordination-feed-scope.md)
+added fail-first coverage for newer scope and fresh-process recovery. Full
+Fireweed CI, including the doctor canaries, passed on `f4dadfb` with the existing C17
 and C19 specification length warnings. Formatting, strict Clippy and the
 working diff whitespace check passed.
 
