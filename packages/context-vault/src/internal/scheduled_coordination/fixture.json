@@ -1,0 +1,15 @@
+{
+  "cadence_seconds": 120,
+  "max_cycle_seconds": 30,
+  "max_concurrent_workers": 2,
+  "max_tasks_started_per_cycle": 2,
+  "max_followup_rounds": 1,
+  "max_automatic_attempts_per_task": 2,
+  "sweep_batch_size": 2,
+  "feed_page_size": 50,
+  "max_feed_dispositions_per_cycle": 1,
+  "profiles": [
+    {"name": "verifier", "capabilities": ["verify", "backend"]},
+    {"name": "delivery", "capabilities": ["deliver", "frontend"]}
+  ]
+}
