@@ -19,6 +19,8 @@ mod capture;
 mod claims;
 #[path = "store/clock.rs"]
 mod clock;
+#[path = "store/context.rs"]
+mod context;
 #[path = "store/discovery.rs"]
 mod discovery;
 #[path = "store/records.rs"]

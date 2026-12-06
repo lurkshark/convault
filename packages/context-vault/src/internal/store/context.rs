@@ -1,0 +1,375 @@
+use std::collections::HashSet;
+
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{Value, json};
+
+use super::{
+    Store,
+    capture::{DomainError, item_ref, json_column, read_item},
+    records::{read_guidance, relationships},
+    vault_error,
+};
+use crate::{FixtureLimits, VaultError, VaultErrorKind};
+
+impl Store {
+    pub(crate) fn get_context(
+        &self,
+        task_id: &str,
+        max_bytes: u64,
+    ) -> Result<Result<Value, DomainError>, VaultError> {
+        // Leave space for the callback envelope in the checked runner.
+        let reply_overhead = json!({"ok": true, "receipt": null, "value": null})
+            .to_string()
+            .len()
+            - "null".len();
+        let limit = max_bytes
+            .min((FixtureLimits::default().max_result_bytes - reply_overhead) as u64)
+            as usize;
+        let tx = self.0.unchecked_transaction()?;
+        let snapshot_seq: i64 = tx.query_row(
+            "SELECT coalesce(max(seq), 0) FROM vault_events",
+            [],
+            |row| row.get(0),
+        )?;
+        let Some(task) = read_item(&tx, task_id, None)? else {
+            return Ok(Err(DomainError::not_found()));
+        };
+        let goal_id = stored_str(&task["fields"]["goal_id"]);
+        let goal = read_item(&tx, goal_id, None)?
+            .ok_or_else(|| vault_error(VaultErrorKind::Other, "owning Goal is missing"))?;
+        let guidance = read_guidance(&tx, None)?
+            .ok_or_else(|| vault_error(VaultErrorKind::Other, "vault guidance is missing"))?;
+        let vault_id = stored_str(&task["vault_id"]);
+        let claim_pins = claim_pins(&tx, vault_id, task_id)?;
+        let (attempt_count, evidence_count) = prior_counts(&tx, task_id)?;
+        let dependencies = stored_list(&task["fields"]["dependencies"]);
+        let mandatory = json!({
+            "snapshot_seq": snapshot_seq,
+            "subject_ref": item_ref(&task),
+            "guidance": guidance,
+            "claim_pins": claim_pins,
+            "prior_attempt_count": attempt_count,
+            "prior_attempts": [],
+            "dependency_results": [],
+            "items": [&task, &goal],
+            "included_refs": [item_ref(&task), item_ref(&goal)],
+            "next_due": task["fields"]["not_before"],
+            "omissions": [],
+            "budget_bytes": 0,
+        });
+        if with_usage_field(json_bytes(&mandatory)) > limit {
+            return Ok(Err(budget_exceeded()));
+        }
+
+        let assemble = |payload_limit| -> Result<Value, VaultError> {
+            let mut pack = Pack::new(
+                mandatory.clone(),
+                payload_limit,
+                Omissions {
+                    attempts: attempt_count,
+                    evidence: evidence_count,
+                    dependencies: dependencies.len() as u64,
+                    items: 0,
+                },
+            );
+            pack.read_prior_attempts(&tx, task_id)?;
+            pack.read_dependencies(&tx, dependencies)?;
+            pack.read_items(&tx, vault_id, &task, &goal)?;
+            Ok(pack.finish())
+        };
+        let mut value = assemble(limit)?;
+        if value["budget_bytes"].as_u64().expect("pack byte count") > limit as u64 {
+            // Allow for all four omission counters, even with 20-digit counts.
+            // Try the full budget first so a complete pack can fit exactly.
+            const OMISSION_RESERVE: usize = 256;
+            value = assemble(limit.saturating_sub(OMISSION_RESERVE))?;
+        }
+        tx.commit()?;
+        if value["budget_bytes"].as_u64().expect("pack byte count") > limit as u64 {
+            return Ok(Err(budget_exceeded()));
+        }
+        Ok(Ok(value))
+    }
+}
+
+fn claim_pins(db: &Connection, vault_id: &str, task_id: &str) -> Result<Option<Value>, VaultError> {
+    Ok(db
+        .query_row(
+            "SELECT task_revision, goal_id, goal_revision, guidance_revision
+             FROM task_attempts WHERE task_id = ?1 AND status = 'current'",
+            [task_id],
+            |row| {
+                Ok(json!({
+                    "task_ref": {
+                        "vault_id": vault_id, "id": task_id, "revision": row.get::<_, i64>(0)?,
+                    },
+                    "goal_ref": {
+                        "vault_id": vault_id, "id": row.get_ref(1)?.as_str()?,
+                        "revision": row.get::<_, i64>(2)?,
+                    },
+                    "guidance_revision": row.get::<_, i64>(3)?,
+                }))
+            },
+        )
+        .optional()?)
+}
+
+fn prior_counts(db: &Connection, task_id: &str) -> Result<(u64, u64), VaultError> {
+    Ok(db.query_row(
+        "SELECT count(*), coalesce(sum(
+             (SELECT count(*) FROM attempt_evidence WHERE attempt_id = attempt.attempt_id)
+         ), 0)
+         FROM task_attempts AS attempt WHERE task_id = ?1 AND status <> 'current'",
+        [task_id],
+        |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+    )?)
+}
+
+struct Pack {
+    value: Value,
+    payload_bytes: usize,
+    payload_limit: usize,
+    omitted: Omissions,
+}
+
+struct Omissions {
+    attempts: u64,
+    evidence: u64,
+    dependencies: u64,
+    items: u64,
+}
+
+impl Pack {
+    fn new(value: Value, payload_limit: usize, omitted: Omissions) -> Self {
+        Self {
+            payload_bytes: json_bytes(&value),
+            value,
+            payload_limit,
+            omitted,
+        }
+    }
+
+    fn charge(&mut self, bytes: usize) -> bool {
+        let total = self.payload_bytes + bytes;
+        if with_usage_field(total) > self.payload_limit {
+            return false;
+        }
+        self.payload_bytes = total;
+        true
+    }
+
+    fn push(&mut self, section: &str, entry: Value) -> bool {
+        let bytes = entry_bytes(&self.value[section], &entry);
+        if !self.charge(bytes) {
+            return false;
+        }
+        push_entry(&mut self.value[section], entry);
+        true
+    }
+
+    fn read_prior_attempts(&mut self, db: &Connection, task_id: &str) -> Result<(), VaultError> {
+        let mut attempts = db.prepare(
+            "SELECT attempt_id, attempt_number, owner, status, expires_at, closed_seq, close_note
+             FROM task_attempts WHERE task_id = ?1 AND status <> 'current'
+             ORDER BY attempt_number DESC",
+        )?;
+        let mut evidence = db.prepare(
+            "SELECT reported_at, note, evidence_refs, late FROM attempt_evidence
+             WHERE attempt_id = ?1 ORDER BY evidence_id",
+        )?;
+        let mut rows = attempts.query([task_id])?;
+        while let Some(row) = rows.next()? {
+            let attempt_id: String = row.get(0)?;
+            let owner: String = row.get(2)?;
+            let index = stored_list(&self.value["prior_attempts"]).len();
+            let attempt = json!({
+                "attempt_id": attempt_id, "attempt_number": row.get::<_, i64>(1)?,
+                "owner": owner, "status": row.get::<_, String>(3)?,
+                "expires_at": row.get::<_, String>(4)?,
+                "closed_seq": row.get::<_, Option<i64>>(5)?,
+                "close_note": row.get::<_, Option<String>>(6)?, "evidence": [],
+            });
+            if !self.push("prior_attempts", attempt) {
+                break;
+            }
+            self.omitted.attempts -= 1;
+            let mut reports = evidence.query([&attempt_id])?;
+            while let Some(report) = reports.next()? {
+                let entry = json!({
+                    "task_id": task_id, "attempt_id": attempt_id, "owner": owner,
+                    "reported_at": report.get::<_, String>(0)?, "note": report.get::<_, String>(1)?,
+                    "evidence_refs": json_column(report, 2)?, "late": report.get::<_, bool>(3)?,
+                });
+                let bytes = entry_bytes(&self.value["prior_attempts"][index]["evidence"], &entry);
+                if !self.charge(bytes) {
+                    break;
+                }
+                push_entry(&mut self.value["prior_attempts"][index]["evidence"], entry);
+                self.omitted.evidence -= 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_dependencies(
+        &mut self,
+        db: &Connection,
+        dependencies: &[Value],
+    ) -> Result<(), VaultError> {
+        let mut query = db.prepare(
+            "SELECT history.id, history.revision, history.item ->> '$.vault_id',
+                    history.item ->> '$.state', history.item -> '$.fields.result_refs'
+             FROM current_items AS current JOIN item_history AS history USING (id, revision)
+             WHERE current.id = ?1",
+        )?;
+        for dependency in dependencies {
+            let result = query.query_row([stored_str(dependency)], |row| {
+                let refs = match row.get_ref(4)? {
+                    rusqlite::types::ValueRef::Null => json!([]),
+                    _ => json_column(row, 4)?,
+                };
+                Ok(json!({
+                    "task_ref": {
+                        "id": row.get_ref(0)?.as_str()?, "revision": row.get::<_, i64>(1)?,
+                        "vault_id": row.get_ref(2)?.as_str()?,
+                    },
+                    "state": row.get_ref(3)?.as_str()?,
+                    "result_refs": refs,
+                }))
+            })?;
+            if self.push("dependency_results", result) {
+                self.omitted.dependencies -= 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn read_items(
+        &mut self,
+        db: &Connection,
+        vault_id: &str,
+        task: &Value,
+        goal: &Value,
+    ) -> Result<(), VaultError> {
+        // Give exact recovery evidence first choice of the remaining space.
+        let references: Vec<_> = stored_list(&self.value["prior_attempts"])
+            .iter()
+            .flat_map(|attempt| stored_list(&attempt["evidence"]))
+            .flat_map(|report| stored_list(&report["evidence_refs"]))
+            .chain(
+                stored_list(&self.value["dependency_results"])
+                    .iter()
+                    .flat_map(|dependency| stored_list(&dependency["result_refs"])),
+            )
+            .map(item_key)
+            .collect();
+        let mut seen = HashSet::from([item_key(task), item_key(goal)]);
+        for (id, revision) in references {
+            if seen.insert((id.clone(), revision)) {
+                let item = read_item(db, &id, Some(revision))?.ok_or_else(|| {
+                    vault_error(
+                        VaultErrorKind::Other,
+                        "context evidence revision is missing",
+                    )
+                })?;
+                self.push_item(item);
+            }
+        }
+        for item in [task, goal] {
+            for link in relationships(item) {
+                if let Ok(target) = link.resolve(db, vault_id)?
+                    && seen.insert(item_key(&target))
+                {
+                    self.push_item(target);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn push_item(&mut self, item: Value) {
+        let reference = item_ref(&item);
+        let bytes = entry_bytes(&self.value["items"], &item)
+            + entry_bytes(&self.value["included_refs"], &reference);
+        // A linked record can carry arbitrary nested Source/Concern scope.
+        // In worker.next the record starts at context.value.items[index].
+        let remaining_depth = FixtureLimits::default().max_result_depth - 4;
+        if fits_depth(&item, remaining_depth) && self.charge(bytes) {
+            push_entry(&mut self.value["items"], item);
+            push_entry(&mut self.value["included_refs"], reference);
+        } else {
+            self.omitted.items += 1;
+        }
+    }
+
+    fn finish(mut self) -> Value {
+        let omissions: Vec<_> = [
+            ("prior_attempts", self.omitted.attempts),
+            ("evidence", self.omitted.evidence),
+            ("dependency_results", self.omitted.dependencies),
+            ("items", self.omitted.items),
+        ]
+        .into_iter()
+        .filter(|&(_, count)| count > 0)
+        .map(|(section, count)| json!({"section": section, "count": count}))
+        .collect();
+        self.value["omissions"] = json!(omissions);
+        self.value["budget_bytes"] = json!(with_usage_field(json_bytes(&self.value)));
+        self.value
+    }
+}
+
+fn budget_exceeded() -> DomainError {
+    DomainError::new(
+        "BUDGET_EXCEEDED",
+        "mandatory Task context exceeds its byte budget",
+    )
+}
+
+fn item_key(item: &Value) -> (String, i64) {
+    (
+        stored_str(&item["id"]).into(),
+        item["revision"].as_i64().expect("stored item revision"),
+    )
+}
+
+fn stored_str(value: &Value) -> &str {
+    value.as_str().expect("stored string")
+}
+
+fn stored_list(value: &Value) -> &[Value] {
+    value.as_array().expect("stored list")
+}
+
+fn json_bytes(value: &Value) -> usize {
+    value.to_string().len()
+}
+
+fn entry_bytes(array: &Value, entry: &Value) -> usize {
+    json_bytes(entry) + usize::from(!stored_list(array).is_empty())
+}
+
+fn push_entry(array: &mut Value, entry: Value) {
+    array.as_array_mut().expect("context array").push(entry);
+}
+
+fn fits_depth(value: &Value, remaining: usize) -> bool {
+    let fits_child = |child: &Value| remaining > 0 && fits_depth(child, remaining - 1);
+    match value {
+        Value::Array(items) => items.iter().all(fits_child),
+        Value::Object(fields) => fields.values().all(fits_child),
+        _ => true,
+    }
+}
+
+fn with_usage_field(bytes_with_zero: usize) -> usize {
+    let mut bytes = bytes_with_zero;
+    loop {
+        // Replace the single digit in the placeholder with the size's own digits.
+        let updated = bytes_with_zero + bytes.ilog10() as usize;
+        if updated == bytes {
+            return bytes;
+        }
+        bytes = updated;
+    }
+}

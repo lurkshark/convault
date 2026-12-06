@@ -16,6 +16,7 @@ use context_vault::{
 use serde_json::{Value, json};
 
 const ROUNDTRIP: &str = include_str!("../../../../handoff/runtime/scripts/roundtrip.py");
+const WORKER_NEXT: &str = include_str!("execute/worker_next.py");
 
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn run() -> ExitCode {
@@ -31,7 +32,8 @@ pub(super) async fn run() -> ExitCode {
             }
             _ => usage(),
         },
-        Some("exec") => exec(argv).await,
+        Some("exec") => exec(argv, false).await,
+        Some("run") => exec(argv, true).await,
         _ => usage(),
     }
 }
@@ -99,8 +101,8 @@ fn vault_error_code(kind: VaultErrorKind) -> &'static str {
     }
 }
 
-async fn exec(argv: impl Iterator<Item = OsString>) -> ExitCode {
-    let report = match execute(argv).await {
+async fn exec(argv: impl Iterator<Item = OsString>, builtin: bool) -> ExitCode {
+    let report = match execute(argv, builtin).await {
         Ok(report) => report,
         Err(error) => ExecutionReport {
             execution_id: format!(
@@ -149,18 +151,24 @@ async fn exec(argv: impl Iterator<Item = OsString>) -> ExitCode {
 
 async fn execute(
     mut argv: impl Iterator<Item = OsString>,
+    builtin: bool,
 ) -> Result<ExecutionReport, ExecutionFailure> {
     let invalid = |message: &str| exec_failure("VALIDATION_ERROR", message);
     let mut flags = BTreeMap::new();
+    let mut worker_next = false;
     while let Some(flag) = argv.next() {
         let key = match flag.to_str() {
             Some("--vault") => "vault",
             Some("--actor") => "actor",
             Some("--allow") => "allow",
-            Some("--file") => "file",
+            Some("--file") if !builtin => "file",
             Some("--args") => "args",
             Some("--worker") => "worker",
-            _ => return Err(invalid("unknown cv exec option")),
+            Some("worker.next") if builtin && !worker_next => {
+                worker_next = true;
+                continue;
+            }
+            _ => return Err(invalid("unexpected execution option or program name")),
         };
         let value = argv
             .next()
@@ -168,6 +176,9 @@ async fn execute(
         if flags.insert(key, value).is_some() {
             return Err(invalid(&format!("duplicate --{key} option")));
         }
+    }
+    if builtin && !worker_next {
+        return Err(invalid("cv run requires the worker.next builtin"));
     }
     let required = |key: &str| {
         flags
@@ -184,6 +195,7 @@ async fn execute(
     let grants = allow
         .split(',')
         .filter(|_| !allow.is_empty())
+        .filter(|grant| !builtin || *grant != "policy")
         .map(|grant| match grant {
             "read" => Ok(VaultGrant::Read),
             "work" => Ok(VaultGrant::Work),
@@ -199,21 +211,40 @@ async fn execute(
         .or_else(|| env::var_os("MONTY_BINARY"))
         .ok_or_else(|| exec_failure("WORKER_ERROR", "set MONTY_BINARY or pass --worker"))?;
 
-    let limits = FixtureLimits::default();
-    let source = read_bounded(required("file")?, limits.max_source_bytes)?;
-    let source = String::from_utf8(source).map_err(|_| invalid("guest source must be UTF-8"))?;
+    let mut limits = FixtureLimits::default();
+    let file_source;
+    let source = if worker_next {
+        // The result wraps three independently bounded callback replies.
+        limits.max_result_bytes = 3 * limits.max_result_bytes + 1024;
+        WORKER_NEXT
+    } else {
+        let bytes = read_bounded(required("file")?, limits.max_source_bytes)?;
+        file_source =
+            String::from_utf8(bytes).map_err(|_| invalid("guest source must be UTF-8"))?;
+        &file_source
+    };
     // Leave space for whitespace in a formatted JSON file. The runner limits the compact value.
     let mut args = read_bounded(required("args")?, 1024 * 1024)?;
     normalize_integer_zero(&mut args);
     let args: Value = serde_json::from_slice(&args)
         .map_err(|error| invalid(&format!("invalid JSON args: {error}")))?;
+    if worker_next
+        && args.as_object().is_none_or(|args| {
+            args.keys()
+                .any(|key| !matches!(key.as_str(), "capabilities" | "request_id" | "max_bytes"))
+        })
+    {
+        return Err(invalid(
+            "worker.next expects an object with capabilities, request_id, and optional max_bytes",
+        ));
+    }
 
     let mut store = VaultStore::open(&vault)
         .map_err(|error| exec_failure(vault_error_code(error.kind()), error.to_string()))?;
     Ok(store
         .execute(
             Path::new(&worker),
-            &source,
+            source,
             &args,
             ExecutionOptions {
                 actor,
@@ -283,7 +314,7 @@ fn exec_failure(code: &str, message: impl Into<String>) -> ExecutionFailure {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]"
+        "Usage: cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run --vault DIR --actor ACTOR --allow read,work worker.next --args JSON_FILE [--worker /absolute/path]"
     );
     ExitCode::FAILURE
 }

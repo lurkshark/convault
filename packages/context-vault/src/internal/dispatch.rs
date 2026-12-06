@@ -79,6 +79,9 @@ pub(super) fn call(
             };
         }
         Call::GetItem { id, revision } => store.get_item(&id, revision),
+        Call::GetContext { task_id, max_bytes } => {
+            return queried(store.get_context(&task_id, max_bytes));
+        }
         Call::LookupWork {
             kind,
             work_key,
@@ -177,6 +180,7 @@ pub(super) enum Operation {
     SetState,
     ReviseItem,
     GetItem,
+    GetContext,
     LookupWork,
     ListItems,
     ListLinks,
@@ -200,6 +204,7 @@ impl Operation {
             "set_state" => Self::SetState,
             "revise_item" => Self::ReviseItem,
             "get_item" => Self::GetItem,
+            "get_context" => Self::GetContext,
             "lookup_work" => Self::LookupWork,
             "list_items" => Self::ListItems,
             "list_links" => Self::ListLinks,
@@ -252,6 +257,10 @@ enum Call {
     GetItem {
         id: String,
         revision: Option<i64>,
+    },
+    GetContext {
+        task_id: String,
+        max_bytes: u64,
     },
     LookupWork {
         kind: Kind,

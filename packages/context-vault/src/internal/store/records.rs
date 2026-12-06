@@ -631,7 +631,10 @@ fn next_revision(current: i64) -> Result<i64, VaultError> {
         .ok_or_else(|| vault_error(VaultErrorKind::Other, "revision overflow"))
 }
 
-fn read_guidance(db: &Connection, revision: Option<i64>) -> Result<Option<Value>, VaultError> {
+pub(super) fn read_guidance(
+    db: &Connection,
+    revision: Option<i64>,
+) -> Result<Option<Value>, VaultError> {
     Ok(db
         .query_row(
             "SELECT body, revision, updated_at, updated_by FROM guidance_history

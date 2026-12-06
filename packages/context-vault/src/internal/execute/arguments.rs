@@ -44,6 +44,7 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
             &["expected_revision", "changes", "request_id"],
         ),
         Operation::GetItem => (&["item_id"], &["revision"]),
+        Operation::GetContext => (&["item_id"], &["max_bytes"]),
         Operation::LookupWork => (&["kind", "work_key"], &["goal_id"]),
         Operation::ListItems => (&[], &["filters", "limit", "cursor"]),
         Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
@@ -200,6 +201,18 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             id: args.item_id()?,
             revision: args.revision()?,
         }),
+        Operation::GetContext => {
+            let task_id = args.item_id()?;
+            if Kind::from_id(&task_id) != Some(Kind::Task) {
+                return Err(invalid("expected a Task ID"));
+            }
+            let max_bytes = args.integer_or_default("max_bytes", 65_536)?;
+            Ok(Call::GetContext {
+                task_id,
+                max_bytes: u64::try_from(max_bytes)
+                    .map_err(|_| invalid("max_bytes must be nonnegative"))?,
+            })
+        }
         Operation::LookupWork => lookup_work(args),
         Operation::ListItems => Ok(Call::ListItems {
             filters: filters(args.take("filters"))?,

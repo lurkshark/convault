@@ -68,6 +68,9 @@ Concurrent CLI claimers MUST produce one current owner of an eligible Task. Peek
 ### CV-019
 Only the current owner and token strictly before expiry MUST be able to renew, release or complete. Explicit revocation closes the attempt atomically. A paused Goal prevents new claims and accepts an already owned result. Completion pins exact evidence, validates the expected Task revision and reports Goal definition and guidance changes without completing the Goal. An attempt owner can append attributed late evidence after replacement without regaining authority. Renewal leaves public revision and semantic feed unchanged.
 
+### CV-020
+A Task context pack MUST report one snapshot watermark, complete current guidance and the Task and Goal, claim-time refs, prior attempts and evidence, dependency results, exact selected references, budget usage and visible omissions. An impossible mandatory budget fails. worker.next MUST return executable work only after confirming live ownership and successfully reading context, preserving recovery information after failure. A replacement can find and reuse a simulated provider artifact from the prior marker and late evidence. The runner bounds attempts, backs off and blocks exhausted work.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -151,3 +154,19 @@ guidance flag compares the current and claim-time guidance revisions.
 - settle-worker-attempt: Evidence reports return `task_id`, `attempt_id`, `owner`, `note`,
 `evidence_refs`, and `late`. An actor other than the recorded owner receives
 `CLAIM_NOT_CURRENT`. An attempt outside the named Task returns `NOT_FOUND`.
+
+- recover-worker-context: `worker.next` accepts `max_bytes` in the JSON args file and defaults to 65,536. Changing this read budget on an otherwise identical poll replays the claim and reads fresh context.
+
+- recover-worker-context: The pack's `items` contains full records, including the current Task and Goal. `included_refs` lists the exact revisions of those records, while `claim_pins` carries the claim's `task_ref`, `goal_ref` and `guidance_revision`.
+
+- recover-worker-context: `prior_attempt_count` counts earlier attempts independently of how many the pack can include. `prior_attempts` groups attributed `evidence` under each attempt, and `dependency_results` entries carry `task_ref`, `state` and `result_refs`.
+
+- recover-worker-context: `budget_bytes` counts the compact UTF-8 JSON of the pack value, including its own field. Omissions aggregate counts by section, with `section: "items"` identifying omitted full records.
+
+- recover-worker-context: `claim_pins` comes from the open attempt, including an expired lease awaiting replacement, and is null when no attempt is open. Closed attempts appear newest first, with their evidence in report order.
+
+- recover-worker-context: Exact records referenced by included attempt evidence and dependency results take priority over other links directly from the Task and Goal. The Task's authored `not_before` supplies `next_due` when present.
+
+- recover-worker-context: Context is capped by the checked callback's reply budget, including space for the envelope. A linked record that would exceed the runner's nesting limit counts as an omitted item.
+
+- recover-worker-context: `worker.next` intersects the requested grants with read and work. It checks ownership again after a successful context read to detect lease expiry or revocation during retrieval.
