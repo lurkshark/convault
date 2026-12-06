@@ -450,3 +450,79 @@ fn test_cv_042_keeps_contained_links_and_rejects_other_input_targets() {
         assert_eq!(reply["error"]["code"], "VALIDATION_ERROR");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn test_cv_042_keeps_reads_bounded_while_the_selected_entry_changes() {
+    use std::{
+        os::unix::fs::symlink,
+        sync::{Barrier, atomic::AtomicBool},
+        thread,
+        time::Duration,
+    };
+
+    let case = Case::new();
+    let input = case.root.join("changing-root");
+    fs::create_dir(&input).unwrap();
+    fs::create_dir(input.join("directory")).unwrap();
+    fs::write(input.join("first.md"), "First local excerpt").unwrap();
+    fs::write(input.join("second.md"), "Second local excerpt").unwrap();
+    let selected = input.join("selected.md");
+    symlink("first.md", &selected).unwrap();
+
+    let start = Barrier::new(2);
+    let done = AtomicBool::new(false);
+    let changes = AtomicU64::new(0);
+    let replies = thread::scope(|threads| {
+        let writer = threads.spawn(|| {
+            start.wait();
+            for target in ["second.md", "directory", "first.md"].into_iter().cycle() {
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                let staging = input.join("next");
+                symlink(target, &staging).unwrap();
+                fs::rename(staging, &selected).unwrap();
+                changes.fetch_add(1, Ordering::Relaxed);
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        start.wait();
+        let replies: Vec<_> = (0..12).map(|request| {
+            case.command("ingest", "work",
+                &json!({"title":"Changing input", "request_id":format!("changing-{request}"), "fields":{}}))
+                .args(["--operation", "observation", "--root"])
+                .arg(&input)
+                .args(["--file", "selected.md"])
+                .output()
+        }).collect();
+        done.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+        replies
+    });
+
+    assert!(changes.load(Ordering::Relaxed) > 1);
+    for reply in replies {
+        let reply = reply.unwrap();
+        if reply.status.success() {
+            let value: Value = serde_json::from_slice(&reply.stdout).unwrap();
+            assert_eq!(value["ok"], true);
+            assert!(
+                matches!(
+                    value["value"]["item"]["body"].as_str(),
+                    Some("First local excerpt" | "Second local excerpt")
+                ),
+                "{value}"
+            );
+        } else {
+            let rejected: Value = serde_json::from_slice(&reply.stderr).unwrap();
+            assert!(
+                matches!(
+                    rejected["error"]["code"].as_str(),
+                    Some("VALIDATION_ERROR" | "IO_ERROR")
+                ),
+                "{rejected}"
+            );
+        }
+    }
+}
