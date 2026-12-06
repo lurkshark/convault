@@ -21,6 +21,8 @@ mod acquisition_links;
 mod capture_identity;
 #[path = "support/changes_pagination.rs"]
 mod changes_pagination;
+#[path = "support/checkpoint_filtered_changes.rs"]
+mod checkpoint_filtered_changes;
 #[path = "support/claim_eligible_work.rs"]
 mod claim_eligible_work;
 #[path = "support/concern_reviews.rs"]
