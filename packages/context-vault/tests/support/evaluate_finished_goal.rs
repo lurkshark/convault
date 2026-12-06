@@ -9,6 +9,98 @@ ctx.finish_goal(args["goal_id"], expected_revision=args["expected_revision"],
 "#;
 
 #[tokio::test]
+async fn test_cv_025_goal_completion_one_byte_over_leaves_exact_limit_retry_available() {
+    let case = initialized();
+    let guidance = case.read(READ_GUIDANCE, &json!({})).await;
+    let previous_goal = make_goal(&case, "previous-goal");
+    let note = format!("{}e", "é".repeat(16 * 1024));
+    let mut previous_args = finish_args(&previous_goal, &guidance, &note, json!([]));
+    previous_args["request_id"] = json!("previous-finish");
+    let invoke = |args: &Value| direct(&case, PLANNER, &[Work], "finish_goal", args);
+    let previous_completion = invoke(&previous_args);
+    let previous_done = success(&previous_completion);
+    let previous_body = previous_done["item"]["body"].as_str().unwrap();
+    let section = previous_body.strip_prefix(BODY).unwrap();
+    assert!(section.ends_with(&note));
+
+    let body = format!(
+        "{}{BODY}",
+        "g".repeat(ITEM_BODY_LIMIT - previous_body.len())
+    );
+    let mut create = goal_creation("boundary-goal", "boundary-goal");
+    create["body"] = json!(body);
+    let created = direct(&case, ACTOR, &[Work], "create_item", &create);
+    let goal = success(&created);
+    let task = make_task(&case, goal, "optional-task", json!({}), json!({}));
+    let cancelled = case
+        .transition(Work, &task, "cancelled", "cancel-optional")
+        .await;
+    let baseline = case.events().await;
+    let revision = goal["ref"]["revision"].as_u64().unwrap() + 1;
+
+    let longer_note = format!("{}é", note.strip_suffix('e').unwrap());
+    assert_eq!(
+        body.len() + section.len() + longer_note.len() - note.len(),
+        ITEM_BODY_LIMIT + 1
+    );
+    let mut args = finish_args(goal, &guidance, &longer_note, json!([cancelled["ref"]]));
+    let overflow = invoke(&args);
+    let accepted_bytes = overflow["value"]["item"]["body"].as_str().map(str::len);
+    assert_eq!(
+        overflow["error"]["code"].as_str(),
+        Some("VALIDATION_ERROR"),
+        "finish_goal must reject a canonical body one byte over the limit (accepted bytes: {accepted_bytes:?})"
+    );
+    assert_error(&overflow, "VALIDATION_ERROR");
+    assert_eq!(case.get(id(goal), None).await, item_value(goal));
+    assert_eq!(case.get(id(&task), None).await, cancelled);
+    assert_error(
+        &case
+            .call(
+                &[Read],
+                GET,
+                &json!({"item_id": id(goal), "revision": revision}),
+            )
+            .await,
+        "NOT_FOUND",
+    );
+    let absent = case.cli(PLANNER, &[Read, Work], RECEIPT, &args).await;
+    assert_error(&absent["value"], "NOT_FOUND");
+    assert_eq!(case.events().await, baseline);
+    let saved = case
+        .ok(PLANNER, &[Read, Work], RECEIPT, &previous_args)
+        .await;
+    assert_eq!(
+        saved,
+        json!({"value": previous_done, "receipt": previous_completion["receipt"]})
+    );
+    assert_eq!(
+        read_item_ref(&case, &previous_goal["ref"]).await,
+        item_value(&previous_goal)
+    );
+    assert_eq!(
+        read_item_ref(&case, &previous_done["ref"]).await,
+        item_value(previous_done)
+    );
+
+    args["completion_note"] = json!(note);
+    let retry = case.cli(PLANNER, &[Work], FINISH, &args).await;
+    let reply = &retry["value"];
+    let done = success(reply);
+    let stored = done["item"]["body"].as_str().unwrap();
+    assert_eq!(stored.len(), ITEM_BODY_LIMIT);
+    assert!(
+        stored.strip_prefix(&body) == Some(section),
+        "Goal body changed"
+    );
+    assert_eq!(retry["receipts"], json!([reply["receipt"]]));
+    assert_finished(&case, goal, &args, &baseline, reply).await;
+    let events = case.events().await;
+    assert_replay(&invoke(&args), reply);
+    assert_eq!(case.events().await, events);
+}
+
+#[tokio::test]
 async fn test_cv_021_checked_evaluation_requires_terminal_children_and_current_revisions() {
     let case = initialized();
     let goal = make_goal(&case, "check-release");

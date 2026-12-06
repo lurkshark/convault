@@ -26,6 +26,120 @@ const RESULT_NOTE: &str = "Confirmed the artifact.\r\n\n- Café receipt";
 const RELEASE_NOTE: &str = "Provider asked us to retry after approval.";
 
 #[tokio::test]
+async fn test_cv_025_task_result_one_byte_over_keeps_claim_available_for_exact_limit_retry() {
+    let case = initialized();
+    let (goal, previous_task) = work(&case);
+    let note = "Café result e";
+    let previous_claim = claim_at(&case, ACTOR, "previous-claim", START).await;
+    let mut previous_args = complete_args(&previous_claim, json!([]));
+    previous_args["result_note"] = json!(note);
+    let report = run_at(&case, ACTOR, &[Work], COMPLETE, &previous_args, START).await;
+    let previous_completion = &report["value"];
+    let previous_done = success(previous_completion);
+    let previous_body = previous_done["item"]["body"].as_str().unwrap();
+    let section = previous_body.strip_prefix(BODY).unwrap();
+    assert!(section.ends_with(note));
+
+    // Use the generated section's byte count without prescribing its Markdown layout.
+    let body = format!(
+        "{}{BODY}",
+        "t".repeat(ITEM_BODY_LIMIT - previous_body.len())
+    );
+    let task = make_task(
+        &case,
+        &goal,
+        "boundary-task",
+        json!({}),
+        json!({"body": body}),
+    );
+    let claim_args = poll("boundary-claim");
+    let report = run_at(&case, ACTOR, &[Work], CLAIM, &claim_args, START).await;
+    let claim = success(&report["value"]);
+    assert_eq!(claim["task_ref"]["id"], id(&task));
+    let saved_claim = case.call(&[Read, Work], RECEIPT, &claim_args).await;
+    assert_eq!(success(&saved_claim)["value"], *claim);
+    let claimed = claimed_record(claim);
+    let baseline = case.events().await;
+    let revision = claimed["ref"]["revision"].as_u64().unwrap() + 1;
+
+    let mut args = complete_args(claim, json!([previous_done["ref"]]));
+    args["request_id"] = json!("complete-at-limit");
+    // Replace one ASCII byte with a two-byte character while keeping the character count.
+    let longer_note = "Café result é";
+    assert_eq!(
+        body.len() + section.len() + longer_note.len() - note.len(),
+        ITEM_BODY_LIMIT + 1
+    );
+    args["result_note"] = json!(longer_note);
+    let overflow = run_at(&case, ACTOR, &[Work], COMPLETE, &args, BEFORE_EXPIRY).await;
+    let accepted_bytes = overflow["value"]["value"]["item"]["body"]
+        .as_str()
+        .map(str::len);
+    assert_eq!(
+        overflow["value"]["error"]["code"].as_str(),
+        Some("VALIDATION_ERROR"),
+        "complete_task must reject a canonical body one byte over the limit (accepted bytes: {accepted_bytes:?})"
+    );
+    rejected(&overflow, "VALIDATION_ERROR");
+    assert_eq!(overflow["unresolved_request_ids"], json!([]));
+    let status = read_at(&case, ACTOR, STATUS, &status_args(claim), BEFORE_EXPIRY).await;
+    assert_status(&status, claim, "current", true, "active", BEFORE_EXPIRY);
+    assert_eq!(case.get(id(&task), None).await, claimed);
+    assert_eq!(case.get(id(&goal), None).await, item_value(&goal));
+    assert_error(
+        &case
+            .call(
+                &[Read],
+                GET,
+                &json!({"item_id": id(&task), "revision": revision}),
+            )
+            .await,
+        "NOT_FOUND",
+    );
+    assert_error(&case.call(&[Read, Work], RECEIPT, &args).await, "NOT_FOUND");
+    assert_eq!(case.events().await, baseline);
+    assert_eq!(
+        case.call(&[Read, Work], RECEIPT, &claim_args).await,
+        saved_claim
+    );
+    assert_receipt_value(&case, previous_completion, &previous_args).await;
+    assert_eq!(
+        case.get(id(&previous_task), Some(1)).await,
+        item_value(&previous_task)
+    );
+    assert_eq!(case.get(id(&task), Some(1)).await, item_value(&task));
+
+    args["result_note"] = json!(note);
+    let retry = run_at(&case, ACTOR, &[Work], COMPLETE, &args, BEFORE_EXPIRY).await;
+    let reply = &retry["value"];
+    let done = success(reply);
+    let stored = done["item"]["body"].as_str().unwrap();
+    assert_eq!(stored.len(), ITEM_BODY_LIMIT);
+    assert!(
+        stored.strip_prefix(&body) == Some(section),
+        "Task body changed"
+    );
+    assert_eq!(done["item"]["state"], "done");
+    assert_eq!(done["ref"], exact(&task, revision));
+    assert_eq!(done["item"]["fields"]["result_refs"], args["result_refs"]);
+    assert_eq!(reply["receipt"]["operation"], "complete_task");
+    assert_eq!(reply["receipt"]["request_id"], args["request_id"]);
+    assert_eq!(reply["receipt"]["replayed"], false);
+    assert_eq!(retry["receipts"], json!([reply["receipt"]]));
+    assert_task_event(&case, &baseline, reply).await;
+    assert_eq!(case.get(id(&task), Some(revision)).await, item_value(done));
+    assert_eq!(read_item_ref(&case, &claim["task_ref"]).await, claimed);
+    let status = read_at(&case, ACTOR, STATUS, &status_args(claim), BEFORE_EXPIRY).await;
+    assert_status(&status, claim, "completed", true, "active", BEFORE_EXPIRY);
+    assert_receipt_value(&case, reply, &args).await;
+    let events = case.events().await;
+    let replay = run_at(&case, ACTOR, &[Work], COMPLETE, &args, EXPIRY).await;
+    assert_replay(&replay["value"], reply);
+    assert_eq!(replay["receipts"], json!([replay["value"]["receipt"]]));
+    assert_eq!(case.events().await, events);
+}
+
+#[tokio::test]
 async fn test_cv_019_requires_actor_token_and_unexpired_authority_for_each_settlement() {
     let case = initialized();
     let (goal, task) = work(&case);

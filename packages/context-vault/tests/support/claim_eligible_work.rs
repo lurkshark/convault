@@ -14,6 +14,7 @@ const START: &str = "2024-07-01T12:00:00Z";
 const BEFORE_EXPIRY: &str = "2024-07-01T12:00:59.999Z";
 const EXPIRY: &str = "2024-07-01T12:01:00Z";
 const NEXT_EXPIRY: &str = "2024-07-01T12:02:00Z";
+const ITEM_BODY_LIMIT: usize = 256 * 1024;
 const PEEK: &str =
     "ctx.peek_next_task(capabilities=args['capabilities'], goal_id=args.get('goal_id'))";
 const CLAIM: &str = r#"
