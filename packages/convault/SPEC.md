@@ -161,6 +161,9 @@ The latest `worker.next` MUST support the exact Task selector and preserve the l
 ### CV-050
 The scheduled coordination recipe MUST acknowledge newly scanned feed positions after durable disposition even when a completed filtered page has no matches. A poll with no additional scanned positions leaves the checkpoint version unchanged.
 
+### CV-051
+The installed CLI MUST offer successful, offline help on stdout for its overview, every operational command, an agent setup guide and a guest API reference, without requiring or opening a vault or resolving a worker. The setup guide MUST provide runnable scratch-vault instructions that verify the worker and read guidance with the read grant.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
