@@ -173,9 +173,12 @@ dependencies = [
 name = "context-vault"
 version = "0.1.0"
 dependencies = [
+ "cap-std",
+ "libc",
  "monty-pool",
  "monty-types",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
  "tokio",
