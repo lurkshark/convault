@@ -278,19 +278,23 @@ async fn test_cv_031_bounds_concern_context_with_visible_omissions_and_budget_er
     );
     assert_eq!(expanded["omissions"], json!([]));
 
-    let source = seed(
-        &case,
-        Policy,
-        "source",
-        "source",
-        source_fields(),
-        json!({}),
-    );
-    let source_query = json!({"item_id": id(&source), "max_bytes": INBOX_CONTEXT_BYTES});
-    assert_error(
-        &case.call(&[Read], CONTEXT, &source_query).await,
-        "VALIDATION_ERROR",
-    );
+    for record in [
+        &goal,
+        &seed(
+            &case,
+            Policy,
+            "source",
+            "source",
+            source_fields(),
+            json!({}),
+        ),
+    ] {
+        let query = json!({"item_id": id(record), "max_bytes": INBOX_CONTEXT_BYTES});
+        assert_error(
+            &case.call(&[Read], CONTEXT, &query).await,
+            "VALIDATION_ERROR",
+        );
+    }
 
     // The full current Concern alone now exceeds the builtin's budget.
     let oversized = edit(
