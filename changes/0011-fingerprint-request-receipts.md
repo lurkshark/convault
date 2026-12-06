@@ -1,4 +1,5 @@
 ---
+blocked: The CV-014 capability_hints fixture expects a different set order than the canonical serialization contract.
 module: context-vault
 phase: impl
 run: 20261205T235037-80ef594c1ab26cf92c638deb
@@ -54,3 +55,8 @@ Each successful mutation MUST persist its operation name and a fixed-size SHA-25
 ## Audit
 
 No findings; checked CV-014
+## Questions
+
+Can the eval phase update the `capability_hints` expectation to match the
+canonical serialized order?
+
