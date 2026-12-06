@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T155729-b611434766914e1b1dbd8144
 ---
 
 ## Motivation
@@ -28,7 +30,7 @@ not require a scheduler, model or external provider.
 
 ## Added
 
-### new:scheduled-coordination
+### CV-047
 The external coordination recipe MUST demonstrate bounded intake, planning, dispatch and evidence-based follow-up in one cycle, then resume unfinished scope and unknown mutations from runner state with the original request identity. Its report MUST distinguish observed outcomes, omissions, current waits and unresolved recovery.
 
 ## Modified
@@ -36,3 +38,7 @@ The external coordination recipe MUST demonstrate bounded intake, planning, disp
 ## Removed
 
 ## Decisions
+## Provenance
+
+- evals 2026-12-06T16:01:01.765555Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=221 failing=1 passing=220
+
