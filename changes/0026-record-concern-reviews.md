@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: audit
+phase: impl
 run: 20261206T041648-60c2bf9fcdcfca21f3949764
 ---
 
@@ -32,7 +32,11 @@ A planner MUST be able to record and retrieve immutable decisions scoped to the 
 - `NEXTEST_TEST_THREADS=4 fireweed verify record-concern-reviews` passed the fail-first gate with Monty 1.7.0. All 148 existing evals and the new Assessment lifecycle eval passed. Six CV-028 evals failed because review dispatch returned an unknown-operation error, checked Monty could not resolve `ctx.record_review`, or new Goal creation accepted a stale Concern ref.
 - The new cases exercise `VaultStore::dispatch` and checked `cv exec`. The existing public entry points suffice. Implementation can register the review operations in `src/internal/dispatch.rs` and `src/internal/execute.rs`, validate payloads in `src/internal/execute/arguments.rs`, and add review persistence and listing under `src/internal/store/` using the migration and receipt paths in `src/internal/store.rs` and `src/internal/store/capture.rs`. New-Goal validation belongs in `src/internal/store/records.rs` after existing work-key reuse.
 - The Rust boundary hook, `cargo fmt --all -- --check`, `cargo clippy --offline --workspace --all-targets -- -D warnings`, and `git diff --check` passed.
+## Audit
+
+No findings; checked CV-028
 ## Provenance
 
 - evals 2026-12-06T04:24:20.878962Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=155 failing=6 passing=149
+- audit 2026-12-06T04:24:47.325088Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
