@@ -71,6 +71,9 @@ Only the current owner and token strictly before expiry MUST be able to renew, r
 ### CV-020
 A Task context pack MUST report one snapshot watermark, complete current guidance and the Task and Goal, claim-time refs, prior attempts and evidence, dependency results, exact selected references, budget usage and visible omissions. An impossible mandatory budget fails. worker.next MUST return executable work only after confirming live ownership and successfully reading context, preserving recovery information after failure. A replacement can find and reuse a simulated provider artifact from the prior marker and late evidence. The runner bounds attempts, backs off and blocks exhausted work.
 
+### CV-021
+finish_goal MUST reject stale Goal or guidance revisions and unfinished children. The separate explicit evaluation of an active or paused Goal commits its completion note, exact evidence, evaluated pre-transition Goal and guidance revision. The terminal definition and evaluation stay frozen, new Tasks are refused, and matching retries recover the original result.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -170,3 +173,5 @@ guidance flag compares the current and claim-time guidance revisions.
 - recover-worker-context: Context is capped by the checked callback's reply budget, including space for the envelope. A linked record that would exceed the runner's nesting limit counts as an omitted item.
 
 - recover-worker-context: `worker.next` intersects the requested grants with read and work. It checks ownership again after a successful context read to detect lease expiry or revocation during retrieval.
+
+- evaluate-finished-goal: `finish_goal` reports `REVISION_CONFLICT` with `details.current_ref` for a stale Goal revision or `details.current_revision` for stale guidance. An ineligible Goal state or unfinished owned Tasks returns `VALIDATION_ERROR`.

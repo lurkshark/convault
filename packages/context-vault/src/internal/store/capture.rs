@@ -275,6 +275,13 @@ pub(crate) enum Mutation {
         result_note: String,
         result_refs: Value,
     },
+    FinishGoal {
+        goal_id: String,
+        expected_revision: i64,
+        expected_guidance_revision: i64,
+        completion_note: String,
+        result_refs: Value,
+    },
     ReportAttemptEvidence {
         task_id: String,
         attempt_id: String,
@@ -300,6 +307,7 @@ impl Mutation {
             Self::RenewClaim { .. } => "renew_claim",
             Self::ReleaseClaim { .. } => "release_claim",
             Self::CompleteTask { .. } => "complete_task",
+            Self::FinishGoal { .. } => "finish_goal",
             Self::ReportAttemptEvidence { .. } => "report_attempt_evidence",
         }
     }
@@ -383,6 +391,17 @@ impl Mutation {
                 "task_id": claim.task_id, "attempt_id": claim.attempt_id, "token": claim.token,
                 "expected_revision": expected_revision, "result_note": result_note,
                 "result_refs": result_refs,
+            }),
+            Self::FinishGoal {
+                goal_id,
+                expected_revision,
+                expected_guidance_revision,
+                completion_note,
+                result_refs,
+            } => json!({
+                "goal_id": goal_id, "expected_revision": expected_revision,
+                "expected_guidance_revision": expected_guidance_revision,
+                "completion_note": completion_note, "result_refs": result_refs,
             }),
             Self::ReportAttemptEvidence {
                 task_id,

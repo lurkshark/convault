@@ -220,6 +220,22 @@ impl Mutation {
                 &result_note,
                 result_refs,
             ),
+            Self::FinishGoal {
+                goal_id,
+                expected_revision,
+                expected_guidance_revision,
+                completion_note,
+                result_refs,
+            } => edit_current(tx, &goal_id, expected_revision, |goal| {
+                finish_goal(
+                    tx,
+                    actor,
+                    goal,
+                    expected_guidance_revision,
+                    &completion_note,
+                    result_refs,
+                )
+            }),
             Self::ReportAttemptEvidence {
                 task_id,
                 attempt_id,
@@ -533,20 +549,9 @@ fn set_state(
             "state transition is unavailable for this item",
         )));
     }
-    if kind == Kind::Goal && state == "cancelled" {
-        let unfinished: bool = tx.query_row(
-            "SELECT EXISTS (
-                SELECT 1 FROM current_items AS current
-                JOIN item_history AS history USING (id, revision)
-                WHERE json_extract(history.item, '$.fields.goal_id') = ?1
-                  AND json_extract(history.item, '$.state') NOT IN ('done', 'cancelled')
-            )",
-            [string(&item["id"])],
-            |row| row.get(0),
-        )?;
-        if unfinished {
-            return Ok(Err(DomainError::validation("Goal has unfinished Tasks")));
-        }
+    if kind == Kind::Goal && state == "cancelled" && has_unfinished_tasks(tx, string(&item["id"]))?
+    {
+        return Ok(Err(DomainError::validation("Goal has unfinished Tasks")));
     }
     if state == "superseded" {
         if replacement_ref.is_null()
@@ -579,6 +584,59 @@ fn set_state(
     }
     item["state"] = json!(state);
     update(tx, actor, item, "state_change")
+}
+
+fn has_unfinished_tasks(tx: &Transaction<'_>, goal_id: &str) -> Result<bool, VaultError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM current_items AS current
+            JOIN item_history AS history USING (id, revision)
+            WHERE json_extract(history.item, '$.fields.goal_id') = ?1
+              AND json_extract(history.item, '$.state') NOT IN ('done', 'cancelled')
+        )",
+        [goal_id],
+        |row| row.get(0),
+    )?)
+}
+
+fn finish_goal(
+    tx: &Transaction<'_>,
+    actor: &str,
+    mut goal: Value,
+    expected_guidance_revision: i64,
+    completion_note: &str,
+    result_refs: Value,
+) -> Staged {
+    let Some(guidance) = read_guidance(tx, None)? else {
+        return Err(vault_error(
+            VaultErrorKind::Other,
+            "vault guidance is missing",
+        ));
+    };
+    if guidance["revision"] != expected_guidance_revision {
+        return Ok(Err(DomainError::revision_conflict(
+            json!({"current_revision": guidance["revision"]}),
+        )));
+    }
+    if !matches!(string(&goal["state"]), "active" | "paused") {
+        return Ok(Err(DomainError::validation(
+            "only active or paused Goals can be completed",
+        )));
+    }
+    if has_unfinished_tasks(tx, string(&goal["id"]))? {
+        return Ok(Err(DomainError::validation("Goal has unfinished Tasks")));
+    }
+    if let Err(error) = validate_exact_refs(tx, string(&goal["vault_id"]), &result_refs)? {
+        return Ok(Err(error));
+    }
+
+    let body = string(&goal["body"]);
+    goal["body"] = json!(format!("{body}\n\n## Completion\n\n{completion_note}"));
+    goal["fields"]["evaluated_ref"] = item_ref(&goal);
+    goal["fields"]["guidance_revision"] = json!(expected_guidance_revision);
+    goal["fields"]["result_refs"] = result_refs;
+    goal["state"] = json!("done");
+    update(tx, actor, goal, "state_change")
 }
 
 fn update(tx: &Transaction<'_>, actor: &str, item: Value, change: &str) -> Staged {

@@ -192,6 +192,7 @@ pub(super) enum Operation {
     RenewClaim,
     ReleaseClaim,
     CompleteTask,
+    FinishGoal,
     ReportAttemptEvidence,
     GetReceipt,
     Changes,
@@ -216,6 +217,7 @@ impl Operation {
             "renew_claim" => Self::RenewClaim,
             "release_claim" => Self::ReleaseClaim,
             "complete_task" => Self::CompleteTask,
+            "finish_goal" => Self::FinishGoal,
             "report_attempt_evidence" => Self::ReportAttemptEvidence,
             "get_receipt" => Self::GetReceipt,
             "changes" => Self::Changes,
@@ -239,6 +241,7 @@ impl Operation {
             | Self::RenewClaim
             | Self::ReleaseClaim
             | Self::CompleteTask
+            | Self::FinishGoal
             | Self::ReportAttemptEvidence => return VaultGrant::Work,
             _ => return VaultGrant::Read,
         };

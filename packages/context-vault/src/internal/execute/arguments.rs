@@ -75,6 +75,16 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
                 "request_id",
             ],
         ),
+        Operation::FinishGoal => (
+            &["goal_id"],
+            &[
+                "expected_revision",
+                "expected_guidance_revision",
+                "completion_note",
+                "result_refs",
+                "request_id",
+            ],
+        ),
         Operation::ReportAttemptEvidence => (
             &["task_id"],
             &["attempt_id", "evidence_refs", "note", "request_id"],
@@ -258,6 +268,7 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         Operation::RenewClaim | Operation::ReleaseClaim | Operation::CompleteTask => {
             settle_attempt(operation, args)
         }
+        Operation::FinishGoal => finish_goal(args),
         Operation::ReportAttemptEvidence => Ok(Call::Mutate {
             request_id: args.required_string("request_id")?,
             mutation: Mutation::ReportAttemptEvidence {
@@ -347,6 +358,31 @@ fn settle_attempt(operation: Operation, mut args: Arguments) -> Result<Call, Dom
     Ok(Call::Mutate {
         request_id,
         mutation,
+    })
+}
+
+fn finish_goal(mut args: Arguments) -> Result<Call, DomainError> {
+    let goal_id = args.take("goal_id");
+    if !id_of_kind(&goal_id, Kind::Goal) {
+        return Err(invalid("expected a Goal ID"));
+    }
+    let completion_note = args.required_string("completion_note")?;
+    if completion_note.trim().is_empty() || completion_note.len() > MAX_AUTHORED_BODY_BYTES {
+        return Err(invalid(
+            "completion note must be nonblank and within the authored body limit",
+        ));
+    }
+    Ok(Call::Mutate {
+        request_id: args.required_string("request_id")?,
+        mutation: Mutation::FinishGoal {
+            goal_id: goal_id.as_str().expect("validated Goal ID").into(),
+            expected_revision: args.expected_revision()?,
+            expected_guidance_revision: positive_revision(
+                &args.take("expected_guidance_revision"),
+            )?,
+            completion_note,
+            result_refs: exact_refs(args.take("result_refs"), None)?,
+        },
     })
 }
 
