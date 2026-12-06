@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T190846-671ec7f1ee43e2bc55a7ce92
 ---
 
 ## Motivation
@@ -18,7 +20,7 @@ poll at the same semantic high water.
 
 ## Added
 
-### new:acknowledge-scanned-feed-tail
+### CV-050
 The scheduled coordination recipe MUST acknowledge newly scanned feed positions after durable disposition even when a completed filtered page has no matches. A poll with no additional scanned positions leaves the checkpoint version unchanged.
 
 ## Modified
@@ -26,3 +28,7 @@ The scheduled coordination recipe MUST acknowledge newly scanned feed positions 
 ## Removed
 
 ## Decisions
+## Provenance
+
+- evals 2026-12-06T19:09:51.029582Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=223 failing=1 passing=222
+

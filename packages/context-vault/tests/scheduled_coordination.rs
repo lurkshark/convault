@@ -3,7 +3,7 @@ use std::{path::Path, process::Command};
 use serde_json::{Value, json};
 
 #[test]
-fn test_cv_047_cv_049_bounded_coordination_and_restart() {
+fn test_cv_047_cv_049_cv_050_bounded_coordination_and_restart() {
     let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/internal/scheduled_coordination");
     let run = Command::new("python3")
         .arg("-IB")
@@ -56,7 +56,18 @@ fn test_cv_047_cv_049_bounded_coordination_and_restart() {
 
     let idle = &report["cycles"][3];
     assert_eq!(idle["feed"]["events"], 0);
-    assert_eq!(idle["feed"]["checkpoint_version"], 2);
+    assert_eq!(idle["feed"]["checkpoint_version"], 3);
+    assert_eq!(idle["continuations"]["feed"], false);
+    assert!(
+        idle["feed"]["semantic_high_water"].as_i64().unwrap()
+            > catch_up["feed"]["semantic_high_water"].as_i64().unwrap()
+    );
+    assert_eq!(idle["caught_up_feed"]["events"], 0);
+    assert_eq!(idle["caught_up_feed"]["checkpoint_version"], 3);
+    assert_eq!(
+        idle["caught_up_feed"]["semantic_high_water"],
+        idle["feed"]["semantic_high_water"]
+    );
     assert_eq!(
         catch_up["feed"]["semantic_high_water_at_end"],
         idle["feed"]["semantic_high_water"]
