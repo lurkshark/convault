@@ -1,5 +1,7 @@
 ---
 module: convault
+phase: audit
+run: 20261206T222718-a70b4e667aaa89fc2506753f
 ---
 
 ## Motivation
@@ -27,7 +29,7 @@ existing interface.
 
 ## Added
 
-### new:installed-help
+### CV-051
 The installed CLI MUST offer successful, offline help on stdout for its overview, every operational command, an agent setup guide and a guest API reference, without requiring or opening a vault or resolving a worker. The setup guide MUST provide runnable scratch-vault instructions that verify the worker and read guidance with the read grant.
 
 ## Modified
@@ -35,3 +37,7 @@ The installed CLI MUST offer successful, offline help on stdout for its overview
 ## Removed
 
 ## Decisions
+## Provenance
+
+- evals 2026-12-06T22:28:24.787117Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=225 failing=2 passing=223
+
