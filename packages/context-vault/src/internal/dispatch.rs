@@ -100,6 +100,20 @@ pub(super) fn call(
             return queried(store.list_links(&id, &direction, limit, cursor.as_deref()));
         }
         Call::ReadGuidance { revision } => store.read_guidance(revision),
+        Call::PeekNextTask {
+            capabilities,
+            goal_id,
+        } => {
+            return queried(
+                store
+                    .peek_next_task(&capabilities, goal_id.as_deref())
+                    .map(Ok),
+            );
+        }
+        Call::GetClaimStatus {
+            task_id,
+            attempt_id,
+        } => store.get_claim_status(&task_id, &attempt_id, actor),
         Call::GetReceipt { request_id } => match store.get_receipt(actor, &request_id) {
             Ok(Some(stored)) if !grants.contains(&stored.grant) => {
                 return Ok((denied().envelope(), None));
@@ -168,6 +182,9 @@ pub(super) enum Operation {
     ListLinks,
     ReadGuidance,
     ReviseGuidance,
+    PeekNextTask,
+    ClaimNextTask,
+    GetClaimStatus,
     GetReceipt,
     Changes,
 }
@@ -184,6 +201,9 @@ impl Operation {
             "list_links" => Self::ListLinks,
             "read_guidance" => Self::ReadGuidance,
             "revise_guidance" => Self::ReviseGuidance,
+            "peek_next_task" => Self::PeekNextTask,
+            "claim_next_task" => Self::ClaimNextTask,
+            "get_claim_status" => Self::GetClaimStatus,
             "get_receipt" => Self::GetReceipt,
             "changes" => Self::Changes,
             _ => return None,
@@ -202,6 +222,7 @@ impl Operation {
                 .and_then(Value::as_str)
                 .and_then(Kind::from_id),
             Self::ReviseGuidance => return VaultGrant::Policy,
+            Self::ClaimNextTask => return VaultGrant::Work,
             _ => return VaultGrant::Read,
         };
         match kind {
@@ -238,6 +259,14 @@ enum Call {
     },
     ReadGuidance {
         revision: Option<i64>,
+    },
+    PeekNextTask {
+        capabilities: Value,
+        goal_id: Option<String>,
+    },
+    GetClaimStatus {
+        task_id: String,
+        attempt_id: String,
     },
     GetReceipt {
         request_id: String,

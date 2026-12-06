@@ -7,7 +7,7 @@ use super::{
     capture::{
         DomainError, Mutation, associate_source, item_ref, json_column, read_item, timestamp,
     },
-    read_identity, vault_error,
+    claims, read_identity, vault_error,
 };
 use crate::{VaultError, VaultErrorKind};
 
@@ -187,12 +187,17 @@ impl Kind {
     }
 }
 
-type Staged = Result<Result<(Value, Option<i64>), DomainError>, VaultError>;
+pub(super) type Staged = Result<Result<(Value, Option<i64>), DomainError>, VaultError>;
 
 impl Mutation {
     pub(super) fn stage(self, tx: &Transaction<'_>, actor: &str) -> Staged {
         match self {
             Self::CreateItem { kind, intent } => create(tx, actor, kind, intent),
+            Self::ClaimNextTask {
+                capabilities,
+                goal_id,
+                lease_seconds,
+            } => claims::claim(tx, actor, &capabilities, goal_id.as_deref(), lease_seconds),
             Self::ReviseGuidance {
                 expected_revision,
                 body,
@@ -393,6 +398,16 @@ fn revise(
 ) -> Staged {
     let kind = item_kind(&item);
     let state = string(&item["state"]);
+    if kind == Kind::Task
+        && state == "claimed"
+        && changes
+            .keys()
+            .any(|key| !matches!(key.as_str(), "tags" | "related_to"))
+    {
+        return Ok(Err(DomainError::validation(
+            "claimed Tasks permit only tag and related_to edits",
+        )));
+    }
     if kind.is_work()
         && matches!(state, "done" | "cancelled")
         && changes
@@ -533,13 +548,23 @@ fn set_state(
     update(tx, actor, item, "state_change")
 }
 
-fn update(tx: &Transaction<'_>, actor: &str, mut item: Value, change: &str) -> Staged {
+fn update(tx: &Transaction<'_>, actor: &str, item: Value, change: &str) -> Staged {
+    let (value, seq) = update_at(tx, actor, item, change, &timestamp(tx)?)?;
+    Ok(Ok((value, Some(seq))))
+}
+
+pub(super) fn update_at(
+    tx: &Transaction<'_>,
+    actor: &str,
+    mut item: Value,
+    change: &str,
+    now: &str,
+) -> Result<(Value, i64), VaultError> {
     let revision = next_revision(item["revision"].as_i64().expect("stored item revision"))?;
     item["revision"] = json!(revision);
     item["updated_by"] = json!(actor);
-    item["updated_at"] = json!(timestamp(tx)?);
-    let (value, seq) = store_item(tx, item, change)?;
-    Ok(Ok((value, Some(seq))))
+    item["updated_at"] = json!(now);
+    store_item(tx, item, change)
 }
 
 fn store_item(tx: &Transaction<'_>, item: Value, change: &str) -> Result<(Value, i64), VaultError> {

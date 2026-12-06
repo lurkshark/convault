@@ -62,6 +62,9 @@ Product executions MUST reject floats and integers outside the signed 64-bit ran
 ### CV-017
 An unfiltered changes page MUST report its subscription, high_water, scanned_through and complete flag. A returned next_cursor resumes within the same high water. A checkpoint_cursor resumes after the last scanned sequence with a fresh high water. Reject invalid or mismatched cursors and a cursor combined with explicit after_seq. Fresh CLI processes can traverse every event once across pages despite intervening writes.
 
+### CV-018
+Concurrent CLI claimers MUST produce one current owner of an eligible Task. Peek and claim use the same eligibility and deterministic order. Same-Goal prerequisites must form a DAG and all be done. A claim pins the post-claim Task, preexisting Goal and guidance revision and freezes the Task definition. At exact expiry a successor may replace the attempt. Status distinguishes historical ownership from live authority. Receipt replay returns the original claim or empty poll. Public item history and status exclude tokens.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -125,3 +128,11 @@ Persist the 32 raw SHA-256 bytes as a SQLite BLOB.
 `not_before`, and absent state-change `replacement_ref` as JSON null in
 the digest input. Include the default empty note and false state-change flags,
 and include only supplied fields within revision patches.
+
+- claim-eligible-work: A nonempty peek returns `task`, `task_ref`, and `goal_ref` from the current
+snapshot. An empty peek returns null. Claim values add `owner` and the
+one-based `attempt_number` to the handoff's claim fields.
+
+- claim-eligible-work: For deterministic CLI tests, the host accepts an RFC 3339 UTC instant from
+the process environment as `CV_TEST_NOW`. Without an override, operations
+sample the system clock.

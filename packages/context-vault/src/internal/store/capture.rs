@@ -254,6 +254,11 @@ pub(crate) enum Mutation {
         expected_revision: i64,
         body: String,
     },
+    ClaimNextTask {
+        capabilities: Value,
+        goal_id: Option<String>,
+        lease_seconds: i64,
+    },
 }
 
 impl Mutation {
@@ -263,6 +268,7 @@ impl Mutation {
             Self::ReviseItem { .. } => "revise_item",
             Self::SetState { .. } => "set_state",
             Self::ReviseGuidance { .. } => "revise_guidance",
+            Self::ClaimNextTask { .. } => "claim_next_task",
         }
     }
 
@@ -313,6 +319,13 @@ impl Mutation {
                 expected_revision,
                 body,
             } => json!({"expected_revision": expected_revision, "body": body}),
+            Self::ClaimNextTask {
+                capabilities,
+                goal_id,
+                lease_seconds,
+            } => json!({
+                "capabilities": capabilities, "goal_id": goal_id, "lease_seconds": lease_seconds
+            }),
         }
     }
 

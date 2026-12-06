@@ -47,6 +47,12 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
         Operation::ReadGuidance => (&[], &["revision"]),
         Operation::ReviseGuidance => (&[], &["expected_revision", "body", "request_id"]),
+        Operation::PeekNextTask => (&[], &["capabilities", "goal_id"]),
+        Operation::ClaimNextTask => (
+            &[],
+            &["capabilities", "request_id", "goal_id", "lease_seconds"],
+        ),
+        Operation::GetClaimStatus => (&["task_id", "attempt_id"], &[]),
         Operation::GetReceipt => (&["request_id"], &[]),
         Operation::Changes => (
             &["subscription"],
@@ -206,11 +212,53 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
                 },
             })
         }
+        Operation::PeekNextTask | Operation::ClaimNextTask => select_task(operation, args),
+        Operation::GetClaimStatus => {
+            let task_id = args.take("task_id");
+            if !id_of_kind(&task_id, Kind::Task) {
+                return Err(invalid("expected a Task ID"));
+            }
+            Ok(Call::GetClaimStatus {
+                task_id: task_id.as_str().expect("validated Task ID").into(),
+                attempt_id: args.required_string("attempt_id")?,
+            })
+        }
         Operation::GetReceipt => Ok(Call::GetReceipt {
             request_id: args.required_string("request_id")?,
         }),
         Operation::Changes => changes(args),
     }
+}
+
+fn select_task(operation: Operation, mut args: Arguments) -> Result<Call, DomainError> {
+    let capabilities = canonical_set(args.take("capabilities"), 64, |entry| {
+        bounded_string(entry, 1, 256)
+    })?;
+    let goal_id = match args.take("goal_id") {
+        Value::Null => None,
+        goal_id if id_of_kind(&goal_id, Kind::Goal) => {
+            Some(goal_id.as_str().expect("validated Goal ID").into())
+        }
+        _ => return Err(invalid("expected a Goal ID")),
+    };
+    if matches!(operation, Operation::PeekNextTask) {
+        return Ok(Call::PeekNextTask {
+            capabilities,
+            goal_id,
+        });
+    }
+    let lease_seconds = args.integer_or_default("lease_seconds", 600)?;
+    if !(60..=3600).contains(&lease_seconds) {
+        return Err(invalid("lease_seconds must be from 60 to 3600"));
+    }
+    Ok(Call::Mutate {
+        request_id: args.required_string("request_id")?,
+        mutation: Mutation::ClaimNextTask {
+            capabilities,
+            goal_id,
+            lease_seconds,
+        },
+    })
 }
 
 pub(crate) fn parse_legacy_mutation(
@@ -695,7 +743,7 @@ fn is_item_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn is_utc_timestamp(value: &str) -> bool {
+pub(crate) fn is_utc_timestamp(value: &str) -> bool {
     let Some(timestamp) = value
         .strip_suffix(['Z', 'z'])
         .or_else(|| value.strip_suffix("+00:00"))
