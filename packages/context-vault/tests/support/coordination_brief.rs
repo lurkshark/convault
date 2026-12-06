@@ -177,6 +177,9 @@ async fn test_cv_045_cli_pages_exact_coordination_facts_and_evaluates_profiles_i
     let next_concerns = &next_concerns["value"]["concerns"];
     assert_eq!(next_concerns["items"].as_array().unwrap().len(), 1);
     assert_eq!(next_concerns["next_cursor"], Value::Null);
+    for stream in initial["sources"]["items"].as_array().unwrap() {
+        assert_eq!(stream["checked_at"], "2030-01-01T00:00:00Z");
+    }
     let selected_concern = initial["concerns"]["items"]
         .as_array()
         .unwrap()
@@ -220,6 +223,7 @@ async fn test_cv_045_cli_pages_exact_coordination_facts_and_evaluates_profiles_i
     ] {
         for item in page["goals"]["items"].as_array().unwrap() {
             assert!(examined.insert(item["ref"]["id"].as_str().unwrap()));
+            assert_eq!(item["checked_at"], "2030-01-01T00:00:00Z");
             if item["ref"] == goal["ref"] {
                 let work = page["work"]["items"]
                     .as_array()
@@ -239,6 +243,10 @@ async fn test_cv_045_cli_pages_exact_coordination_facts_and_evaluates_profiles_i
     assert_eq!(work["peeks"][0]["candidate"], Value::Null);
     assert_eq!(work["peeks"][1]["profile"], "publish-only");
     assert_eq!(work["peeks"][1]["candidate"], Value::Null);
+    for index in [0, 1] {
+        assert_eq!(work["peeks"][index]["checked_at"], "2030-01-01T00:00:00Z");
+        assert_eq!(work["peeks"][index]["goal_ref"], goal["ref"]);
+    }
     assert_eq!(work["peeks"][2]["candidate"]["task_ref"], task["ref"]);
     assert_eq!(work["peeks"][2]["checked_at"], "2030-01-01T00:00:00Z");
     assert_eq!(work["waiting"], json!([blocked["ref"], waiting["ref"]]));
