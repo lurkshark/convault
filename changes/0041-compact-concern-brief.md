@@ -1,0 +1,22 @@
+---
+module: context-vault
+---
+
+## Motivation
+
+Section 6 of the scheduled coordination addendum requires useful existing Goal links and check times for bounded reads. The brief can lose a linked Goal when its Markdown body exceeds the Concern context budget. A failed Source read also needs to stay distinguishable from a completed check.
+
+## Interface
+
+Expose an opt-in summary on get_context for a Concern. It carries the current exact Concern ref, title, summary, state, snapshot watermark, host check time and compact current linked Goal refs and states. Reuse the relation rules of the existing Concern context. Summary metadata and links fit the requested byte budget, with an explicit omitted-link count if necessary and BUDGET_EXCEEDED when mandatory metadata cannot fit. The ordinary context response remains available for inspection. The saved brief uses the summary and exposes its check time per Concern. The Sources section uses the most recent successful stream check time, or null when no stream in the page was checked successfully.
+
+## Added
+
+### new:compact-concern-brief
+A coordination brief MUST expose bounded, exact Concern–Goal links independently of authored body sizes and distinguish check times from unexamined scope.
+
+## Modified
+
+## Removed
+
+## Decisions
