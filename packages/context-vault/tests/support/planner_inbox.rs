@@ -175,6 +175,62 @@ async fn test_cv_031_preserves_read_errors_and_requires_read_authority_and_a_wor
     assert_eq!(case.events().await, baseline);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn test_cv_031_host_denies_work_and_policy_writes_in_the_reserved_invocation() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let case = initialized();
+    let args = inbox_args(id(&concern(&case)));
+    acknowledge_current_window(&case, &args);
+    observation(&case, "control-input", json!(["intake"]));
+
+    // Run the same checked mutation fixture with ordinary cv exec first so a
+    // malformed callback cannot account for a denial in the reserved invocation.
+    let worker_path = case.root.join("write-probe");
+    symlink(worker(), worker_path.with_extension("real")).unwrap();
+    fs::write(&worker_path, include_str!("planner_inbox_write_probe.py")).unwrap();
+    fs::set_permissions(&worker_path, fs::Permissions::from_mode(0o700)).unwrap();
+    let grants = &[Read, Work, Policy];
+    let control = execution_report(
+        timeout(
+            PROCESS_BUDGET,
+            case.command(ACTOR, grants, "None", &args, &worker_path)
+                .output(),
+        )
+        .await
+        .expect("bounded write control")
+        .expect("start write control"),
+    );
+    assert_eq!(control["status"], "completed", "{control}");
+    assert_eq!(success(&control["value"]["work"])["version"], 2);
+    assert_eq!(success(&control["value"]["policy"])["revision"], 2);
+
+    observation(&case, "unacknowledged-input", json!(["intake"]));
+    let saved = read(&case, "get_checkpoint", &scope(&args));
+    let guidance = read(&case, "read_guidance", &json!({}));
+    let feed = case.events().await;
+    let denied = run_inbox(&case, "read,work,policy", &args, &worker_path).await;
+    assert_eq!(denied["status"], "completed", "{denied}");
+    assert_eq!(denied["value"]["checkpoint"], saved);
+    for (grant, request_id) in [("work", "probe-checkpoint"), ("policy", "probe-guidance")] {
+        assert_error(&denied["value"][grant], "CAPABILITY_DENIED");
+        assert_error(
+            &direct(
+                &case,
+                EDITOR,
+                grants,
+                "get_receipt",
+                &json!({"request_id": request_id}),
+            ),
+            "NOT_FOUND",
+        );
+    }
+    assert_eq!(read(&case, "get_checkpoint", &scope(&args)), saved);
+    assert_eq!(read(&case, "read_guidance", &json!({})), guidance);
+    assert_eq!(case.events().await, feed);
+}
+
 #[tokio::test]
 async fn test_cv_031_bounds_concern_context_with_visible_omissions_and_budget_errors() {
     let case = initialized();
