@@ -310,7 +310,7 @@ fireweed status
 ```
 
 For Linux arm64, build [the verification image](evidence/m4-linux.Dockerfile)
-with `docker build --platform linux/arm64 -t kaj-m4-release-arm64 -f
+with `docker build --platform linux/arm64 -t convault-m4-release-arm64 -f
 evidence/m4-linux.Dockerfile evidence`. Run the same source installer and
 scenario inside the container against a native M3 reference binary. Run
 `MONTY_BINARY=/tmp/cv-release/bin/monty cargo test --locked --offline

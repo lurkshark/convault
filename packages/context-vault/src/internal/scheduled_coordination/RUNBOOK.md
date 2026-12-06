@@ -170,13 +170,13 @@ within its allocation and retry budget.
 
 ## Deterministic invocation
 
-From the repository root, build `cv` and select a matching Monty worker.
+Install `cv` and its matching worker using the
+[installation guide](../../../../../README.md#install-the-cli-and-worker).
+With `cv` and `python3` on `PATH`, run the fixture from the checkout root.
 
 ```sh
-cargo build --locked --offline -p context-vault --bin cv
 recipe=packages/context-vault/src/internal/scheduled_coordination
-MONTY_BINARY=/absolute/path/to/monty \
-  python3 -IB "$recipe/demo.py" "$PWD/target/debug/cv" "$recipe/fixture.json"
+python3 -IB "$recipe/demo.py" "$(command -v cv)" "$recipe/fixture.json"
 ```
 
 On macOS or Linux, the fixture creates a temporary vault and runner journal
