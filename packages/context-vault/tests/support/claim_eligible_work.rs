@@ -2,6 +2,8 @@ use rusqlite::{Connection, params};
 
 use super::{work_identity::goal_creation, *};
 
+#[path = "recover_worker_context.rs"]
+mod recover_worker_context;
 #[path = "settle_worker_attempt.rs"]
 mod settle_worker_attempt;
 
