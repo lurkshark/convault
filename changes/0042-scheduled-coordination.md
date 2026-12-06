@@ -1,0 +1,38 @@
+---
+module: context-vault
+---
+
+## Motivation
+
+An operator needs to progress work from intake to a reviewed outcome during
+one bounded invocation and resume unfinished work on a later tick. Sections
+2 through 5 and 8 of the scheduled coordination addendum assign this
+workflow to an external runner.
+
+## Interface
+
+Ship a portable coordinator prompt and worker instructions with a sample
+runner configuration. The external runner owns per-vault planning
+exclusion, worker allocations and recovery. It uses ordinary CLI grants
+and the existing Source, brief, feed, review, claim and receipt contracts.
+
+A standalone fixture invocation accepts the built cv executable and the
+sample configuration. It uses a scratch vault, a controlled clock and
+scripted agent decisions and provider outcomes, and emits a JSON run report.
+It demonstrates an initial Task and evidence-driven Goal completion in one
+cycle, continuation across ticks, and recovery after losing a claim reply.
+The report identifies coverage, Goal and Task outcomes, omissions,
+continuations and unresolved effects. Worker tokens and opaque continuation
+values stay private. The demonstration exercises the actual CLI and does
+not require a scheduler, model or external provider.
+
+## Added
+
+### new:scheduled-coordination
+The external coordination recipe MUST demonstrate bounded intake, planning, dispatch and evidence-based follow-up in one cycle, then resume unfinished scope and unknown mutations from runner state with the original request identity. Its report MUST distinguish observed outcomes, omissions, current waits and unresolved recovery.
+
+## Modified
+
+## Removed
+
+## Decisions
