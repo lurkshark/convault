@@ -62,6 +62,33 @@ Product executions MUST reject floats and integers outside the signed 64-bit ran
 ### CV-017
 An unfiltered changes page MUST report its subscription, high_water, scanned_through and complete flag. A returned next_cursor resumes within the same high water. A checkpoint_cursor resumes after the last scanned sequence with a fresh high water. Reject invalid or mismatched cursors and a cursor combined with explicit after_seq. Fresh CLI processes can traverse every event once across pages despite intervening writes.
 
+### CV-018
+Concurrent CLI claimers MUST produce one current owner of an eligible Task. Peek and claim use the same eligibility and deterministic order. Same-Goal prerequisites must form a DAG and all be done. A claim pins the post-claim Task, preexisting Goal and guidance revision and freezes the Task definition. At exact expiry a successor may replace the attempt. Status distinguishes historical ownership from live authority. Receipt replay returns the original claim or empty poll. Public item history and status exclude tokens.
+
+### CV-019
+Only the current owner and token strictly before expiry MUST be able to renew, release or complete. Explicit revocation closes the attempt atomically. A paused Goal prevents new claims and accepts an already owned result. Completion pins exact evidence, validates the expected Task revision and reports Goal definition and guidance changes without completing the Goal. An attempt owner can append attributed late evidence after replacement without regaining authority. Renewal leaves public revision and semantic feed unchanged.
+
+### CV-020
+A Task context pack MUST report one snapshot watermark, complete current guidance and the Task and Goal, claim-time refs, prior attempts and evidence, dependency results, exact selected references, budget usage and visible omissions. An impossible mandatory budget fails. worker.next MUST return executable work only after confirming live ownership and successfully reading context, preserving recovery information after failure. A replacement can find and reuse a simulated provider artifact from the prior marker and late evidence. The runner bounds attempts, backs off and blocks exhausted work.
+
+### CV-021
+finish_goal MUST reject stale Goal or guidance revisions and unfinished children. The separate explicit evaluation of an active or paused Goal commits its completion note, exact evidence, evaluated pre-transition Goal and guidance revision. The terminal definition and evaluation stay frozen, new Tasks are refused, and matching retries recover the original result.
+
+### CV-022
+Each prior attempt returned in a Task context pack MUST identify its own exact post-claim Task, preexisting Goal and guidance revision. A successor can use these references to reconstruct the context under which its predecessor acted after the current Goal and guidance have changed. Prior attempt entries remain token-free and subject to the pack's byte budget.
+
+### CV-023
+A Task context pack MUST expose evidence of its open attempt in the same snapshot as prior attempts. A worker replaying a current poll can recover its recorded provider marker from the exact evidence. Respect the pack budget, account for omissions, and exclude tokens. Settlement or replacement moves that evidence into the owning historical attempt without duplication.
+
+### CV-024
+Task context MUST fit the smaller of the requested byte budget and 256 KiB, including budget and omission metadata. Both the service and worker.next must visibly omit optional records or report BUDGET_EXCEEDED when mandatory content exceeds that ceiling.
+
+### CV-025
+Completing a Task or Goal MUST enforce the 256 KiB UTF-8 limit on the resulting canonical body, including its generated heading. A body exactly at the limit succeeds. Overflow returns VALIDATION_ERROR and leaves state, claim, history, feed and receipt untouched.
+
+### CV-026
+A new worker coordination mutation MUST only commit if its successful response and receipt lookup fit the fixed host callback byte budget. Oversized serialized replies return BUDGET_EXCEEDED before committing any effects. A smaller valid retry can commit and recover its exact result. Previously stored receipts retain their original values.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -125,3 +152,43 @@ Persist the 32 raw SHA-256 bytes as a SQLite BLOB.
 `not_before`, and absent state-change `replacement_ref` as JSON null in
 the digest input. Include the default empty note and false state-change flags,
 and include only supplied fields within revision patches.
+
+- claim-eligible-work: A nonempty peek returns `task`, `task_ref`, and `goal_ref` from the current
+snapshot. An empty peek returns null. Claim values add `owner` and the
+one-based `attempt_number` to the handoff's claim fields.
+
+- claim-eligible-work: For deterministic CLI tests, the host accepts an RFC 3339 UTC instant from
+the process environment as `CV_TEST_NOW`. Without an override, operations
+sample the system clock.
+
+- settle-worker-attempt: Renewal returns the new `expires_at`. Release returns the revised `item`
+and exact `ref` with the original `note`. Release notes must be nonblank
+and at most 2,048 UTF-8 bytes.
+
+- settle-worker-attempt: Completion returns `goal_state`, `definition_changed`, and
+`guidance_changed` alongside the completed item and its exact ref. The
+guidance flag compares the current and claim-time guidance revisions.
+
+- settle-worker-attempt: Evidence reports return `task_id`, `attempt_id`, `owner`, `note`,
+`evidence_refs`, and `late`. An actor other than the recorded owner receives
+`CLAIM_NOT_CURRENT`. An attempt outside the named Task returns `NOT_FOUND`.
+
+- recover-worker-context: `worker.next` accepts `max_bytes` in the JSON args file and defaults to 65,536. Changing this read budget on an otherwise identical poll replays the claim and reads fresh context.
+
+- recover-worker-context: The pack's `items` contains full records, including the current Task and Goal. `included_refs` lists the exact revisions of those records, while `claim_pins` carries the claim's `task_ref`, `goal_ref` and `guidance_revision`.
+
+- recover-worker-context: `prior_attempt_count` counts earlier attempts independently of how many the pack can include. `prior_attempts` groups attributed `evidence` under each attempt, and `dependency_results` entries carry `task_ref`, `state` and `result_refs`.
+
+- recover-worker-context: `budget_bytes` counts the compact UTF-8 JSON of the pack value, including its own field. Omissions aggregate counts by section, with `section: "items"` identifying omitted full records.
+
+- recover-worker-context: `claim_pins` comes from the open attempt, including an expired lease awaiting replacement, and is null when no attempt is open. Closed attempts appear newest first, with their evidence in report order.
+
+- recover-worker-context: Exact records referenced by included attempt evidence and dependency results take priority over other links directly from the Task and Goal. The Task's authored `not_before` supplies `next_due` when present.
+
+- recover-worker-context: Context is capped by the checked callback's reply budget, including space for the envelope. A linked record that would exceed the runner's nesting limit counts as an omitted item.
+
+- recover-worker-context: `worker.next` intersects the requested grants with read and work. It checks ownership again after a successful context read to detect lease expiry or revocation during retrieval.
+
+- evaluate-finished-goal: `finish_goal` reports `REVISION_CONFLICT` with `details.current_ref` for a stale Goal revision or `details.current_revision` for stale guidance. An ineligible Goal state or unfinished owned Tasks returns `VALIDATION_ERROR`.
+
+- recover-open-attempt-evidence: Use `attempt_number` and `evidence` in `open_attempt`, matching the fields on prior attempt entries. Use the same evidence report shape and report order for open and prior attempts.

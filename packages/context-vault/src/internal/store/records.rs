@@ -7,9 +7,9 @@ use super::{
     capture::{
         DomainError, Mutation, associate_source, item_ref, json_column, read_item, timestamp,
     },
-    read_identity, vault_error,
+    claims, read_identity, vault_error,
 };
-use crate::{VaultError, VaultErrorKind};
+use crate::{VaultError, VaultErrorKind, dispatch::arguments::item_body_fits};
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
     tx.execute_batch(
@@ -187,12 +187,61 @@ impl Kind {
     }
 }
 
-type Staged = Result<Result<(Value, Option<i64>), DomainError>, VaultError>;
+pub(super) type Staged = Result<Result<(Value, Option<i64>), DomainError>, VaultError>;
 
 impl Mutation {
     pub(super) fn stage(self, tx: &Transaction<'_>, actor: &str) -> Staged {
         match self {
             Self::CreateItem { kind, intent } => create(tx, actor, kind, intent),
+            Self::ClaimNextTask {
+                capabilities,
+                goal_id,
+                lease_seconds,
+            } => claims::claim(tx, actor, &capabilities, goal_id.as_deref(), lease_seconds),
+            Self::RenewClaim {
+                claim,
+                lease_seconds,
+            } => claims::renew(tx, actor, &claim, lease_seconds),
+            Self::ReleaseClaim {
+                claim,
+                disposition,
+                note,
+            } => claims::release(tx, actor, &claim, &disposition, &note),
+            Self::CompleteTask {
+                claim,
+                expected_revision,
+                result_note,
+                result_refs,
+            } => claims::complete(
+                tx,
+                actor,
+                &claim,
+                expected_revision,
+                &result_note,
+                result_refs,
+            ),
+            Self::FinishGoal {
+                goal_id,
+                expected_revision,
+                expected_guidance_revision,
+                completion_note,
+                result_refs,
+            } => edit_current(tx, &goal_id, expected_revision, |goal| {
+                finish_goal(
+                    tx,
+                    actor,
+                    goal,
+                    expected_guidance_revision,
+                    &completion_note,
+                    result_refs,
+                )
+            }),
+            Self::ReportAttemptEvidence {
+                task_id,
+                attempt_id,
+                evidence_refs,
+                note,
+            } => claims::report_evidence(tx, actor, &task_id, &attempt_id, &evidence_refs, &note),
             Self::ReviseGuidance {
                 expected_revision,
                 body,
@@ -208,16 +257,21 @@ impl Mutation {
                 id,
                 expected_revision,
                 state,
+                note,
                 replacement_ref,
-                ..
+                revoke_claim,
             } => edit_current(tx, &id, expected_revision, |item| {
-                set_state(tx, actor, item, &state, replacement_ref)
+                if revoke_claim {
+                    claims::revoke(tx, actor, item, &state, &note)
+                } else {
+                    set_state(tx, actor, item, &state, replacement_ref)
+                }
             }),
         }
     }
 }
 
-fn edit_current(
+pub(super) fn edit_current(
     tx: &Transaction<'_>,
     id: &str,
     expected_revision: i64,
@@ -393,6 +447,16 @@ fn revise(
 ) -> Staged {
     let kind = item_kind(&item);
     let state = string(&item["state"]);
+    if kind == Kind::Task
+        && state == "claimed"
+        && changes
+            .keys()
+            .any(|key| !matches!(key.as_str(), "tags" | "related_to"))
+    {
+        return Ok(Err(DomainError::validation(
+            "claimed Tasks permit only tag and related_to edits",
+        )));
+    }
     if kind.is_work()
         && matches!(state, "done" | "cancelled")
         && changes
@@ -485,20 +549,9 @@ fn set_state(
             "state transition is unavailable for this item",
         )));
     }
-    if kind == Kind::Goal && state == "cancelled" {
-        let unfinished: bool = tx.query_row(
-            "SELECT EXISTS (
-                SELECT 1 FROM current_items AS current
-                JOIN item_history AS history USING (id, revision)
-                WHERE json_extract(history.item, '$.fields.goal_id') = ?1
-                  AND json_extract(history.item, '$.state') NOT IN ('done', 'cancelled')
-            )",
-            [string(&item["id"])],
-            |row| row.get(0),
-        )?;
-        if unfinished {
-            return Ok(Err(DomainError::validation("Goal has unfinished Tasks")));
-        }
+    if kind == Kind::Goal && state == "cancelled" && has_unfinished_tasks(tx, string(&item["id"]))?
+    {
+        return Ok(Err(DomainError::validation("Goal has unfinished Tasks")));
     }
     if state == "superseded" {
         if replacement_ref.is_null()
@@ -533,13 +586,94 @@ fn set_state(
     update(tx, actor, item, "state_change")
 }
 
-fn update(tx: &Transaction<'_>, actor: &str, mut item: Value, change: &str) -> Staged {
+fn has_unfinished_tasks(tx: &Transaction<'_>, goal_id: &str) -> Result<bool, VaultError> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM current_items AS current
+            JOIN item_history AS history USING (id, revision)
+            WHERE json_extract(history.item, '$.fields.goal_id') = ?1
+              AND json_extract(history.item, '$.state') NOT IN ('done', 'cancelled')
+        )",
+        [goal_id],
+        |row| row.get(0),
+    )?)
+}
+
+fn finish_goal(
+    tx: &Transaction<'_>,
+    actor: &str,
+    mut goal: Value,
+    expected_guidance_revision: i64,
+    completion_note: &str,
+    result_refs: Value,
+) -> Staged {
+    let Some(guidance) = read_guidance(tx, None)? else {
+        return Err(vault_error(
+            VaultErrorKind::Other,
+            "vault guidance is missing",
+        ));
+    };
+    if guidance["revision"] != expected_guidance_revision {
+        return Ok(Err(DomainError::revision_conflict(
+            json!({"current_revision": guidance["revision"]}),
+        )));
+    }
+    if !matches!(string(&goal["state"]), "active" | "paused") {
+        return Ok(Err(DomainError::validation(
+            "only active or paused Goals can be completed",
+        )));
+    }
+    if has_unfinished_tasks(tx, string(&goal["id"]))? {
+        return Ok(Err(DomainError::validation("Goal has unfinished Tasks")));
+    }
+    if let Err(error) = validate_exact_refs(tx, string(&goal["vault_id"]), &result_refs)? {
+        return Ok(Err(error));
+    }
+
+    let body = match completed_body(&goal, "Completion", completion_note) {
+        Ok(body) => body,
+        Err(error) => return Ok(Err(error)),
+    };
+    goal["body"] = body;
+    goal["fields"]["evaluated_ref"] = item_ref(&goal);
+    goal["fields"]["guidance_revision"] = json!(expected_guidance_revision);
+    goal["fields"]["result_refs"] = result_refs;
+    goal["state"] = json!("done");
+    update(tx, actor, goal, "state_change")
+}
+
+pub(super) fn completed_body(
+    item: &Value,
+    heading: &str,
+    note: &str,
+) -> Result<Value, DomainError> {
+    let original = string(&item["body"]);
+    let body = format!("{original}\n\n## {heading}\n\n{note}");
+    if !item_body_fits(&body) {
+        return Err(DomainError::validation(
+            "completed item body exceeds 256 KiB",
+        ));
+    }
+    Ok(Value::String(body))
+}
+
+fn update(tx: &Transaction<'_>, actor: &str, item: Value, change: &str) -> Staged {
+    let (value, seq) = update_at(tx, actor, item, change, &timestamp(tx)?)?;
+    Ok(Ok((value, Some(seq))))
+}
+
+pub(super) fn update_at(
+    tx: &Transaction<'_>,
+    actor: &str,
+    mut item: Value,
+    change: &str,
+    now: &str,
+) -> Result<(Value, i64), VaultError> {
     let revision = next_revision(item["revision"].as_i64().expect("stored item revision"))?;
     item["revision"] = json!(revision);
     item["updated_by"] = json!(actor);
-    item["updated_at"] = json!(timestamp(tx)?);
-    let (value, seq) = store_item(tx, item, change)?;
-    Ok(Ok((value, Some(seq))))
+    item["updated_at"] = json!(now);
+    store_item(tx, item, change)
 }
 
 fn store_item(tx: &Transaction<'_>, item: Value, change: &str) -> Result<(Value, i64), VaultError> {
@@ -573,7 +707,10 @@ fn next_revision(current: i64) -> Result<i64, VaultError> {
         .ok_or_else(|| vault_error(VaultErrorKind::Other, "revision overflow"))
 }
 
-fn read_guidance(db: &Connection, revision: Option<i64>) -> Result<Option<Value>, VaultError> {
+pub(super) fn read_guidance(
+    db: &Connection,
+    revision: Option<i64>,
+) -> Result<Option<Value>, VaultError> {
     Ok(db
         .query_row(
             "SELECT body, revision, updated_at, updated_by FROM guidance_history
@@ -670,6 +807,24 @@ impl Relationship<'_> {
         }
         Ok(Ok(target))
     }
+}
+
+pub(super) fn validate_exact_refs(
+    db: &Connection,
+    vault_id: &str,
+    refs: &Value,
+) -> Result<Result<(), DomainError>, VaultError> {
+    for target in refs.as_array().expect("validated exact ref list") {
+        let relation = Relationship {
+            name: "evidence",
+            target,
+            kind: None,
+        };
+        if let Err(error) = relation.resolve(db, vault_id)? {
+            return Ok(Err(error));
+        }
+    }
+    Ok(Ok(()))
 }
 
 pub(super) fn relationships(item: &Value) -> Vec<Relationship<'_>> {

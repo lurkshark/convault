@@ -21,6 +21,8 @@ mod acquisition_links;
 mod capture_identity;
 #[path = "support/changes_pagination.rs"]
 mod changes_pagination;
+#[path = "support/claim_eligible_work.rs"]
+mod claim_eligible_work;
 #[cfg(unix)]
 #[path = "support/identity_race.rs"]
 mod identity_race;

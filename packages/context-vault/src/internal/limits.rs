@@ -11,6 +11,7 @@ use crate::{FixtureError, FixtureErrorKind, FixtureLimit, FixtureLimits, interna
 const MAX_CONVERSION_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONVERSION_DEPTH: usize = 127;
 const HOST_WORK_BATCH: usize = 16 * 1024;
+const MAX_CALLBACK_REPLY_BYTES: usize = 1024 * 1024;
 
 pub(super) type ExecutionError = Box<dyn Error + Send + Sync>;
 
@@ -215,11 +216,24 @@ impl CallBudget {
     }
 }
 
+pub(super) fn callback_reply_fits(value: &Value) -> bool {
+    serde_json::to_vec(value)
+        .expect("a JSON value serializes to compact JSON")
+        .len()
+        <= MAX_CALLBACK_REPLY_BYTES
+}
+
 pub(super) async fn operation_reply(
     result: Result<Value, String>,
     error_kind: ExcType,
 ) -> Result<ResumeValue, ExecutionError> {
-    let mut budget = JsonBudget::new(FixtureLimits::default(), ValueMode::FixtureCompatible);
+    let mut budget = JsonBudget::new(
+        FixtureLimits {
+            max_result_bytes: MAX_CALLBACK_REPLY_BYTES,
+            ..FixtureLimits::default()
+        },
+        ValueMode::FixtureCompatible,
+    );
     match result {
         Ok(value) => {
             let reply = OwnedReply(value);

@@ -11,7 +11,8 @@ use super::{
 };
 use crate::{
     ExecutionFault, MutationReceipt, VaultError, VaultErrorKind, VaultGrant,
-    dispatch::arguments::parse_legacy_mutation,
+    dispatch::{arguments::parse_legacy_mutation, read_envelope},
+    limits::callback_reply_fits,
 };
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
@@ -247,22 +248,84 @@ pub(crate) enum Mutation {
         id: String,
         expected_revision: i64,
         state: String,
-        note: Value,
+        note: String,
         replacement_ref: Value,
+        revoke_claim: bool,
     },
     ReviseGuidance {
         expected_revision: i64,
         body: String,
     },
+    ClaimNextTask {
+        capabilities: Value,
+        goal_id: Option<String>,
+        lease_seconds: i64,
+    },
+    RenewClaim {
+        claim: ClaimAuthority,
+        lease_seconds: i64,
+    },
+    ReleaseClaim {
+        claim: ClaimAuthority,
+        disposition: String,
+        note: String,
+    },
+    CompleteTask {
+        claim: ClaimAuthority,
+        expected_revision: i64,
+        result_note: String,
+        result_refs: Value,
+    },
+    FinishGoal {
+        goal_id: String,
+        expected_revision: i64,
+        expected_guidance_revision: i64,
+        completion_note: String,
+        result_refs: Value,
+    },
+    ReportAttemptEvidence {
+        task_id: String,
+        attempt_id: String,
+        evidence_refs: Value,
+        note: String,
+    },
+}
+
+pub(crate) struct ClaimAuthority {
+    pub task_id: String,
+    pub attempt_id: String,
+    pub token: String,
 }
 
 impl Mutation {
+    fn is_worker_coordination(&self) -> bool {
+        matches!(
+            self,
+            Self::ClaimNextTask { .. }
+                | Self::RenewClaim { .. }
+                | Self::ReleaseClaim { .. }
+                | Self::SetState {
+                    revoke_claim: true,
+                    ..
+                }
+                | Self::ReportAttemptEvidence { .. }
+                | Self::CompleteTask { .. }
+                | Self::FinishGoal { .. }
+        )
+    }
+
     fn operation(&self) -> &'static str {
         match self {
             Self::CreateItem { .. } => "create_item",
             Self::ReviseItem { .. } => "revise_item",
             Self::SetState { .. } => "set_state",
             Self::ReviseGuidance { .. } => "revise_guidance",
+            Self::ClaimNextTask { .. } => "claim_next_task",
+            Self::RenewClaim { .. } => "renew_claim",
+            Self::ReleaseClaim { .. } => "release_claim",
+            Self::CompleteTask { .. } => "complete_task",
+            Self::FinishGoal { .. } => "finish_goal",
+            Self::ReportAttemptEvidence { .. } => "report_attempt_evidence",
         }
     }
 
@@ -304,15 +367,68 @@ impl Mutation {
                 state,
                 note,
                 replacement_ref,
+                revoke_claim,
             } => json!({
                 "item_id": id, "expected_revision": expected_revision, "state": state,
                 "note": note, "replacement_ref": replacement_ref,
-                "revoke_claim": false, "reconcile": false,
+                "revoke_claim": revoke_claim, "reconcile": false,
             }),
             Self::ReviseGuidance {
                 expected_revision,
                 body,
             } => json!({"expected_revision": expected_revision, "body": body}),
+            Self::ClaimNextTask {
+                capabilities,
+                goal_id,
+                lease_seconds,
+            } => json!({
+                "capabilities": capabilities, "goal_id": goal_id, "lease_seconds": lease_seconds
+            }),
+            Self::RenewClaim {
+                claim,
+                lease_seconds,
+            } => json!({
+                "task_id": claim.task_id, "attempt_id": claim.attempt_id, "token": claim.token,
+                "lease_seconds": lease_seconds,
+            }),
+            Self::ReleaseClaim {
+                claim,
+                disposition,
+                note,
+            } => json!({
+                "task_id": claim.task_id, "attempt_id": claim.attempt_id, "token": claim.token,
+                "disposition": disposition, "note": note,
+            }),
+            Self::CompleteTask {
+                claim,
+                expected_revision,
+                result_note,
+                result_refs,
+            } => json!({
+                "task_id": claim.task_id, "attempt_id": claim.attempt_id, "token": claim.token,
+                "expected_revision": expected_revision, "result_note": result_note,
+                "result_refs": result_refs,
+            }),
+            Self::FinishGoal {
+                goal_id,
+                expected_revision,
+                expected_guidance_revision,
+                completion_note,
+                result_refs,
+            } => json!({
+                "goal_id": goal_id, "expected_revision": expected_revision,
+                "expected_guidance_revision": expected_guidance_revision,
+                "completion_note": completion_note, "result_refs": result_refs,
+            }),
+            Self::ReportAttemptEvidence {
+                task_id,
+                attempt_id,
+                evidence_refs,
+                note,
+            } => json!({
+                "task_id": task_id, "attempt_id": attempt_id, "evidence_refs": evidence_refs,
+                "note": note,
+            }),
         }
     }
 
@@ -546,10 +662,32 @@ impl Store {
             return Ok(result);
         }
 
+        let check_reply_budget = mutation.is_worker_coordination();
         let (value, seq) = match mutation.stage(&tx, actor)? {
             Ok(staged) => staged,
             Err(error) => return Ok(MutationResult::Rejected(error)),
         };
+        let stored = StoredReceipt {
+            value,
+            grant,
+            receipt: MutationReceipt {
+                request_id: request_id.into(),
+                operation: operation.into(),
+                replayed: false,
+                changed: seq.is_some(),
+                commit_seq: seq.map(|seq| seq as u64),
+            },
+        };
+        if check_reply_budget
+            && !(callback_reply_fits(&stored.envelope())
+                && callback_reply_fits(&read_envelope(stored.as_value())))
+        {
+            tx.rollback()?;
+            return Ok(MutationResult::Rejected(DomainError::new(
+                "BUDGET_EXCEEDED",
+                "mutation or receipt lookup reply exceeds the host callback byte budget",
+            )));
+        }
         tx.execute(
             "INSERT INTO mutation_receipts (actor, request_id, operation, fingerprint, value, commit_seq, grant)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -558,7 +696,7 @@ impl Store {
                 request_id,
                 operation,
                 fingerprint,
-                value.to_string(),
+                stored.value.to_string(),
                 seq,
                 if grant == VaultGrant::Policy { "policy" } else { "work" },
             ],
@@ -586,17 +724,7 @@ impl Store {
                 "mutation reply was lost after dispatch".into(),
             ));
         }
-        Ok(MutationResult::Success(StoredReceipt {
-            value,
-            grant,
-            receipt: MutationReceipt {
-                request_id: request_id.into(),
-                operation: operation.into(),
-                replayed: false,
-                changed: seq.is_some(),
-                commit_seq: seq.map(|seq| seq as u64),
-            },
-        }))
+        Ok(MutationResult::Success(stored))
     }
 }
 

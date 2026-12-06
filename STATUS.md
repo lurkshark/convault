@@ -4,11 +4,52 @@
 | --- | --- | --- |
 | M0. Rust and Monty | Passed | Typed callback, worker interruption and clean recovery verified on macOS arm64 |
 | M1. Durable vault core | Passed | Replayed a lost capture, recovered exact history, and verified identity and revision races across processes |
-| M2. Safe worker coordination | Ready to start | Implement atomic Task claims against the durable vault |
-| M3. Recurring intake and planning | Pending | Work keys, claim ownership and explicit Goal completion |
+| M2. Safe worker coordination | Passed | Raced CLI claims, recovered an interrupted draft, and evaluated its Goal against exact evidence |
+| M3. Recurring intake and planning | Ready to start | Implement Source scan progress and Concern review against the durable work lifecycle |
 | M4. Files, scripts, and recovery | Pending | Stable operations, bounded batches and feed checkpoints |
 
 See the [roadmap](ROADMAP.md) for milestone assignments and the [handoff validation](handoff/reviews/VALIDATION.md) for the original fixture checks.
+
+## M2 gate
+
+Two independent CLI workers raced for one eligible Task. The winner recorded a
+draft marker before its provider committed the draft and lost the reply. At
+exact lease expiry, the successor recovered the same draft from the marker
+and late evidence. It reconstructed the first worker's Task, Goal and guidance
+after all three references had advanced. The Goal stayed paused until a
+planner evaluated the verified draft and pinned the evidence.
+
+| Specs | Observed result |
+| --- | --- |
+| CV-018 | One live claim at the callback barrier. An empty poll and a replaced claim both replayed their original receipts. [Race results](evidence/m2-interrupted-action.md#claim-race) |
+| CV-019, CV-020, CV-022 | The old owner could report the late URL. Its completion failed. The successor found one provider draft and recovered from an impossible context budget with the same claim. [Recovery, exact history and retry results](evidence/m2-interrupted-action.md#recovery) |
+| CV-021 | Stale Goal and guidance versions each failed. The accepted terminal Goal pinned its pre-transition revision, guidance, completed Task and the original late Observation. [Goal evaluation results](evidence/m2-interrupted-action.md#goal-evaluation) |
+
+The M2 review added CV-023 through CV-026. A restarting worker recovered
+its open attempt’s exact evidence. Boundary checks confirmed that a failed
+context read preserved the claim and an oversized completion preserved
+the work for retry. [Review results](evidence/m2-interrupted-action.md#review-checks)
+
+A schema 6 vault created with the M1 binary retained its vault ID, epoch, exact
+Task and original creation receipt after upgrade to schema 7. The worker then
+claimed that Task. After upgrade to schema 8, the same worker renewed and
+released its claim. [Claim and migration change](changes/archive/0015-claim-eligible-work.md) · [Settlement change](changes/archive/0016-settle-worker-attempt.md)
+
+All 142 workspace evals passed with zero skipped on macOS 26.5.1 arm64,
+Rust 1.98.0, Monty 1.7.0 and SQLite 3.54.1. This includes all 99 M0/M1
+evals. Formatting, strict Clippy and full Fireweed CI passed, including
+boundaries, commit history and doctor canaries. The Fireweed queue was empty. Fireweed reported advisory length warnings for
+four spec clauses and the Decisions section. The archived handoff validator also ran 13 fresh Monty sessions against its
+synthetic host.
+
+```sh
+export MONTY_BINARY=/Users/joel/.local/bin/monty
+cargo nextest run --locked --offline --workspace
+cargo fmt --all --check
+cargo clippy --all-targets --offline --locked -- -D warnings
+fireweed ci origin/main..HEAD
+fireweed status
+```
 
 ## M1 gate
 
