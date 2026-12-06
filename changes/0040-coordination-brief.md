@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T102922-dcb5084926ac84465f8f4f15
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Reserve and publish coordinator.brief at application revision 1 through the save
 
 ## Added
 
-### new:coordination-brief
+### CV-045
 The saved coordinator.brief MUST report bounded, independently resumable guidance, Source, Goal, Concern and per-profile work facts via existing vault reads. The brief cannot claim, mutate or acknowledge and MUST surface omissions, capacity failure and the check time of its constituent reads.
 
 ## Modified
@@ -20,3 +22,7 @@ The saved coordinator.brief MUST report bounded, independently resumable guidanc
 ## Removed
 
 ## Decisions
+## Provenance
+
+- evals 2026-12-06T10:30:21.690693Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=218 failing=4 passing=214
+

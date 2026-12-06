@@ -29,6 +29,8 @@ mod checkpoint_filtered_changes;
 mod claim_eligible_work;
 #[path = "support/concern_reviews.rs"]
 mod concern_reviews;
+#[path = "support/coordination_brief.rs"]
+mod coordination_brief;
 #[path = "support/goal_coordination_context.rs"]
 mod goal_coordination_context;
 #[cfg(unix)]

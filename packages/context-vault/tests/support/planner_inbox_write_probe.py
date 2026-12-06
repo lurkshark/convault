@@ -11,9 +11,9 @@ from pathlib import Path
 PROBE = b'''
 import ctx
 
-consumer = args["consumer"]
-filters = args["filters"]
-processor = args["processor_version"]
+consumer = args.get("consumer", "brief-ceiling")
+filters = args.get("filters", {})
+processor = args.get("processor_version", "m5")
 saved = ctx.get_checkpoint(consumer, filters=filters, processor_version=processor)
 page = ctx.changes(consumer, filters=filters, cursor=saved["value"]["cursor"])
 guidance = ctx.read_guidance()["value"]
@@ -26,7 +26,10 @@ policy = ctx.revise_guidance(
     expected_revision=guidance["revision"],
     body="Synthetic guidance " + str(guidance["revision"]), request_id="probe-guidance",
 )
-{"checkpoint": saved, "work": work, "policy": policy}
+result = {"checkpoint": saved, "work": work, "policy": policy}
+if "consumer" not in args:
+    result["claim"] = ctx.claim_next_task(capabilities=[], request_id="probe-claim")
+result
 '''
 
 
