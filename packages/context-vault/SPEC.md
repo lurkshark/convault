@@ -104,6 +104,39 @@ apply_batch MUST atomically commit its allowed commands and one outer receipt or
 ### CV-031
 planner.inbox MUST return a bounded change page from the stored consumer position, current Concern and guidance and relevant review/work context. Running it never acknowledges or mutates progress and cannot exceed read authority.
 
+### CV-032
+Read-authorized file views MUST expose stable item paths, exact historical revisions, one canonical body, and bounded directory discovery with continuation. Invalid or foreign paths and references fail with no filesystem access or mutation, and rendering excludes live ownership secrets.
+
+### CV-033
+Read-authorized lexical search MUST return bounded current exact references and excerpts, support kind filtering and disclose truncated excerpts and additional results.
+
+### CV-034
+Saved scripts MUST have immutable source revisions, compare-and-swap edits, reserved builtins, bounded discovery, and a declaration of capabilities no greater than those of the work-authorized save invocation.
+
+### CV-035
+An explicit named invocation MUST resolve one revision, report it after resolution, validate bound args, and run in the ordinary fresh session with the intersection of caller grants and script ceiling. Catalog reads and saves do not execute source.
+
+### CV-036
+Knowledge export MUST publish a bounded manifest and readable files from one committed watermark with origin, hashes and exact-reference coverage. Missing historical references remain visible with their exact revisions. Files exclude operational secrets.
+
+### CV-037
+Ingestion MUST accept only explicit bounded local content mappings through normal authorization and validators. Imported text confers no local identity, revision, workflow state, policy authority or automatic execution.
+
+### CV-038
+Backup MUST preserve committed WAL state in a new validated SQLite artifact. An existing supported vault MUST get an independently readable prior-schema backup before migration.
+
+### CV-039
+Quiesced restore MUST publish a new instance epoch for the same vault identity, retain historical state and receipts, invalidate old ownership and feed cursors, and pause every unfinished Goal and block every unfinished Task with inspectable recovery metadata.
+
+### CV-040
+Work-authorized reconciliation MUST separately clear a restored Goal or Task hold only with the current revision and a nonempty note. Ordinary edits and state changes cannot bypass holds. Resume and cancellation obey current dependency and terminal rules.
+
+### CV-041
+An installed CLI MUST resolve a matching Monty worker in documented precedence order from explicit absolute paths or a colocated executable, and report linked SQLite, worker identity and actionable startup failures.
+
+### CV-042
+Transfer commands MUST reject duplicate JSON argument members without publishing a pack or changing local records. Ingestion MUST open and read a regular file confined to the selected root.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -243,3 +276,51 @@ guidance flag compares the current and claim-time guidance revisions.
 - read-planner-inbox: Concern context returns current Goals and Tasks linked through Goal motivation, `related_to`, or recorded review decisions, and includes the Tasks owned by those Goals. Earlier Concern revisions still establish a link to the current Concern by identity.
 
 - retain-batch-receipt-ranges: Rust exposes the range through `MutationReceipt::seq_range() -> Option<SequenceRange>` with inclusive `first` and `last` fields. The accessor returns `None` for standalone mutations and batches that emit no events.
+
+- virtual-file-reads: `read_text` accepts a path or ItemRef as its `path` argument and returns `path`, `revision`, `text`, `truncated`, and `next_cursor`. Resume with the same target and the cursor, which can identify a UTF-8 position within a long line. The line range starts at 1 and applies to the rendered document.
+
+- virtual-file-reads: Render item and guidance metadata as a JSON object between two `---` lines, followed immediately by the canonical body. ItemRef reads report the same historical path as the corresponding explicit history read.
+
+- virtual-file-reads: `list_paths` returns absolute strings in `paths`. The root pattern includes the root index and guidance, and the root index links to guidance and the six kind indexes, which link to current item paths.
+
+- virtual-file-reads: `search_text` accepts the kind in `filters.kind` and returns `items` with `ref`, `excerpt`, and `excerpt_truncated` per hit. Excerpts are contiguous text of at most 1,024 UTF-8 bytes from the matching title or body.
+
+- virtual-file-reads: Directory and search pages expose `truncated` and nullable `next_cursor`, with search cursors scoped to the query and kind filter.
+
+- virtual-file-reads: Malformed arguments, mismatched cursors and foreign refs return `VALIDATION_ERROR`. Unknown well-formed targets and missing revisions return `NOT_FOUND`.
+
+- virtual-file-reads: A text cursor pins the item or guidance revision from its first slice. Generated indexes report `revision: null` and read current directory membership on each page.
+
+- virtual-file-reads: A text cursor supplies the starting position, so an explicit `start_line` with a cursor is invalid. Slice limits must be positive, and a byte budget too small for the next whole UTF-8 character returns `BUDGET_EXCEEDED`.
+
+- virtual-file-reads: Lexical matching is case-sensitive. Search returns one hit per item in item ID order and takes the excerpt from the title when both the title and body match.
+
+- save-and-run-scripts: Script aliases begin with an ASCII lowercase letter and contain at most 64 bytes of ASCII lowercase letters, digits, dots, hyphens, and underscores. `worker.next` and `planner.inbox` are read-only catalog entries at application revision 1, and saving either alias returns `VALIDATION_ERROR`.
+
+- save-and-run-scripts: `save_script` uses the ordinary actor-scoped `request_id` receipt contract, with `max_capabilities` treated as a set. A stale save returns `REVISION_CONFLICT` with `details.current_revision` (zero for an absent alias), and missing definitions or revisions return `NOT_FOUND`.
+
+- save-and-run-scripts: `list_scripts` uses the ordinary bounded `{items, next_cursor, truncated}` page with a default limit of 50 and a maximum of 200 entries. Each entry exposes the current definition, and a page including its callback envelope fits within 1 MiB of compact JSON.
+
+- save-and-run-scripts: The virtual file adapter lists `/scripts/index.md` and `/scripts/<alias>.py` under `/scripts/*` and links the scripts index from `/index.md`. A source path returns the exact Python text and its revision through the ordinary `read_text` slice envelope.
+
+- save-and-run-scripts: A supplied `args_schema` must be a JSON Schema object with root `type: "object"`, at most 8 KiB in compact UTF-8 JSON and at most eight nested schema levels below the root. Each schema node has one `type` from `null`, `boolean`, `integer` (signed 64-bit), `string`, `array`, or `object`. Object nodes may use `properties` (named child schemas), `required` (distinct declared names), and boolean `additionalProperties` (default true). Array nodes use `items` (one child schema). Reject every other keyword or shape at save with `VALIDATION_ERROR`.
+
+- save-and-run-scripts: An omitted or null schema accepts the same plain bound values as inline execution. A schema mismatch returns `VALIDATION_ERROR` before Python starts.
+
+- save-and-run-scripts: A resolved `cv run` reports top-level `alias` and `revision`, including after argument validation, worker selection, typing, or guest failure. An unresolved alias or revision returns `NOT_FOUND` without reporting a resolved revision.
+
+- exchange-markdown-knowledge: The export request accepts `items`, `history_budget`, optional `guidance_revision` and optional `scripts` with alias and exact revision. Exported Markdown uses the same frontmatter as virtual reads. References omitted by the expansion budget are named in the manifest and in the referring document's generated metadata.
+
+- exchange-markdown-knowledge: Ingestion treats the selected file as literal UTF-8 and supplies its body or code to the selected ordinary operation. Ingestion rejects a caller-supplied body, code or kind. Creation by ingestion creates an ordinary local record in its default state. Input paths are relative to the selected root and pass containment checks before reading.
+
+- exchange-markdown-knowledge: The pack is an application profile named `context-vault-markdown` at version 1. Its manifest names the origin vault and snapshot epoch, export time, watermark, exact selection, file paths with SHA-256, and exact-reference resolution. A limit or missing selection does not publish the destination. Select up to 64 item refs and 16 script revisions, with up to 128 additional historical items and up to 8 MiB total pack bytes.
+
+- restore-and-reconcile-vaults: Reserve new output paths without replacing existing artifacts. A migration snapshot is named `vault.pre-migration-v<schema>.sqlite3` with a numeric suffix when preserving earlier artifacts.
+
+- restore-and-reconcile-vaults: Publish each restored Goal and Task's new state with a host-owned `recovery` object containing its prior state and snapshot origin. It carries `required: true` until explicit reconciliation. A successful reconciliation retains the reason, note, actor and time, and sets `required: false` in a new revision.
+
+- restore-and-reconcile-vaults: An ordinary state change on held work that would change its state returns `RECOVERY_REQUIRED`. A reconciled Task remains blocked until its chosen disposition permits eligibility. The old claim receipt can replay with its original token while live renewal fails and the attempt is reported revoked.
+
+- install-matching-worker: Use `cv doctor [--worker /absolute/path]` without a vault. It reports the CLI version, build target, linked SQLite version and verified worker path, version and SHA-256. Missing worker and incompatible version diagnostics use `WORKER_NOT_FOUND` and `WORKER_MISMATCH` respectively.
+
+- install-matching-worker: The POSIX source installer takes a fresh prefix and optionally an absolute native worker path. Its default worker comes from the pinned platform wheel. Build the CLI with the workspace lockfile and place it with the verified worker under the prefix's `bin` directory.

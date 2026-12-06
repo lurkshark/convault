@@ -453,7 +453,8 @@ fn eligible_task(
            AND (?2 IS NULL OR owner.id = ?2)
            AND goal.item ->> '$.kind' = 'goal'
            AND goal.item ->> '$.state' = 'active'
-           AND goal.item ->> '$.recovery' IS NULL AND task.item ->> '$.recovery' IS NULL
+           AND (goal.item ->> '$.recovery' IS NULL OR json_type(goal.item, '$.recovery.required') = 'false')
+           AND (task.item ->> '$.recovery' IS NULL OR json_type(task.item, '$.recovery.required') = 'false')
            AND (
                (task.item ->> '$.state' = 'ready' AND attempt.attempt_id IS NULL)
                OR

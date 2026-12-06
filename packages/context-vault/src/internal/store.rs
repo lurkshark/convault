@@ -24,12 +24,20 @@ mod clock;
 mod context;
 #[path = "store/discovery.rs"]
 mod discovery;
+#[path = "store/files.rs"]
+pub(super) mod files;
+#[path = "store/knowledge_snapshot.rs"]
+mod knowledge_snapshot;
 #[path = "store/records.rs"]
 mod records;
+#[path = "store/recovery.rs"]
+mod recovery;
 #[path = "store/reviews.rs"]
 mod reviews;
 #[path = "store/scans.rs"]
 mod scans;
+#[path = "store/scripts.rs"]
+pub(super) mod scripts;
 
 pub(super) use capture::{ClaimAuthority, DomainError, Mutation, MutationRequest, MutationResult};
 pub(super) use changes::CheckpointDefinition;
@@ -37,7 +45,7 @@ pub(super) use records::Kind;
 
 const DATABASE_FILE: &str = "vault.sqlite3";
 const APPLICATION_ID: i32 = 0x4356_4c54;
-const SCHEMA_VERSION: u32 = 12;
+const SCHEMA_VERSION: u32 = 13;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_BUSY_TIMEOUT_MS: u32 = 5_000;
 
@@ -77,7 +85,11 @@ impl Store {
         if version < SCHEMA_VERSION {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another process may have upgraded the database while acquiring the lock.
-            migrate(&tx, supported_schema(&tx)?)?;
+            let current = supported_schema(&tx)?;
+            if current < SCHEMA_VERSION {
+                recovery::prior_schema_backup(path, current)?;
+                migrate(&tx, current)?;
+            }
             read_identity(&tx)?;
             tx.commit()?;
         } else {
@@ -147,10 +159,24 @@ fn create_database(vault: &Path, path: &Path) -> Result<(), VaultError> {
     }
 }
 
-struct StagingDirectory(PathBuf);
+pub(crate) struct StagingDirectory(PathBuf);
 
 impl StagingDirectory {
-    fn new(vault: &Path) -> io::Result<Self> {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn publish_directory(&self, destination: &Path) -> io::Result<()> {
+        // Reserve the path with create_dir so a concurrent publisher cannot overwrite it.
+        fs::create_dir(destination)?;
+        if let Err(error) = fs::rename(&self.0, destination) {
+            let _ = fs::remove_dir(destination);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn new(vault: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -348,6 +374,10 @@ fn migrate(tx: &rusqlite::Transaction<'_>, version: u32) -> Result<(), VaultErro
     if version < 12 {
         capture::migrate_batch_receipts(tx)?;
         tx.pragma_update(None, "user_version", 12)?;
+    }
+    if version < 13 {
+        scripts::migrate(tx)?;
+        tx.pragma_update(None, "user_version", 13)?;
     }
     Ok(())
 }

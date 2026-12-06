@@ -3,7 +3,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::File,
-    io::{self, Read},
+    io::Read,
     path::{self, Path},
     process::{self, ExitCode},
     time::{SystemTime, UNIX_EPOCH},
@@ -15,35 +15,23 @@ use context_vault::{
 };
 use serde_json::{Value, json};
 
+#[path = "execute/script_schema.rs"]
+mod script_schema;
+
+#[path = "probe/admin.rs"]
+mod admin;
+#[path = "probe/delivery.rs"]
+mod delivery;
+#[path = "probe/transfer.rs"]
+mod transfer;
+
 const ROUNDTRIP: &str = include_str!("../../../../handoff/runtime/scripts/roundtrip.py");
-
-#[derive(Clone, Copy)]
-enum Builtin {
-    WorkerNext,
-    PlannerInbox,
-}
-
-impl Builtin {
-    fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "worker.next" => Some(Self::WorkerNext),
-            "planner.inbox" => Some(Self::PlannerInbox),
-            _ => None,
-        }
-    }
-
-    fn allows(self, grant: VaultGrant) -> bool {
-        match self {
-            Self::WorkerNext => matches!(grant, VaultGrant::Read | VaultGrant::Work),
-            Self::PlannerInbox => grant == VaultGrant::Read,
-        }
-    }
-}
 
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn run() -> ExitCode {
     let mut argv = env::args_os().skip(1);
     match argv.next().as_deref().and_then(OsStr::to_str) {
+        Some("doctor") => delivery::doctor(argv).await,
         Some("probe") => match (argv.next(), argv.next()) {
             (Some(worker), None) => probe(Path::new(&worker)).await,
             _ => usage(),
@@ -54,6 +42,8 @@ pub(super) async fn run() -> ExitCode {
             }
             _ => usage(),
         },
+        Some(command @ ("backup" | "restore")) => admin::run(command, argv),
+        Some(command @ ("export" | "ingest")) => transfer::run(command, argv),
         Some("exec") => exec(argv, false).await,
         Some("run") => exec(argv, true).await,
         _ => usage(),
@@ -123,8 +113,9 @@ fn vault_error_code(kind: VaultErrorKind) -> &'static str {
     }
 }
 
-async fn exec(argv: impl Iterator<Item = OsString>, builtin: bool) -> ExitCode {
-    let report = match execute(argv, builtin).await {
+async fn exec(argv: impl Iterator<Item = OsString>, named: bool) -> ExitCode {
+    let mut resolved = None;
+    let report = match execute(argv, named, &mut resolved).await {
         Ok(report) => report,
         Err(error) => ExecutionReport {
             execution_id: format!(
@@ -157,6 +148,10 @@ async fn exec(argv: impl Iterator<Item = OsString>, builtin: bool) -> ExitCode {
         }).collect::<Vec<_>>(),
         "unresolved_request_ids": report.unresolved_request_ids,
     });
+    if let Some((alias, revision)) = resolved {
+        output["alias"] = json!(alias);
+        output["revision"] = json!(revision);
+    }
     let status = match report.outcome {
         Ok(value) => {
             output["status"] = json!("completed");
@@ -179,24 +174,23 @@ async fn exec(argv: impl Iterator<Item = OsString>, builtin: bool) -> ExitCode {
 
 async fn execute(
     mut argv: impl Iterator<Item = OsString>,
-    builtin: bool,
+    named: bool,
+    resolved: &mut Option<(String, i64)>,
 ) -> Result<ExecutionReport, ExecutionFailure> {
     let invalid = |message: &str| exec_failure("VALIDATION_ERROR", message);
     let mut flags = BTreeMap::new();
-    let mut program = None;
+    let mut alias = None;
     while let Some(flag) = argv.next() {
         let key = match flag.to_str() {
             Some("--vault") => "vault",
             Some("--actor") => "actor",
             Some("--allow") => "allow",
-            Some("--file") if !builtin => "file",
+            Some("--file") if !named => "file",
+            Some("--revision") if named => "revision",
             Some("--args") => "args",
             Some("--worker") => "worker",
-            Some(name) if builtin && program.is_none() => {
-                program = Some(
-                    Builtin::from_name(name)
-                        .ok_or_else(|| invalid("unexpected execution option or program name"))?,
-                );
+            Some(name) if named && alias.is_none() && !name.starts_with('-') => {
+                alias = Some(name.to_owned());
                 continue;
             }
             _ => return Err(invalid("unexpected execution option or program name")),
@@ -208,8 +202,8 @@ async fn execute(
             return Err(invalid(&format!("duplicate --{key} option")));
         }
     }
-    if builtin && program.is_none() {
-        return Err(invalid("cv run requires a builtin name"));
+    if named && alias.is_none() {
+        return Err(invalid("cv run requires a script alias"));
     }
     let required = |key: &str| {
         flags
@@ -226,76 +220,80 @@ async fn execute(
     let mut grants = allow
         .split(',')
         .filter(|_| !allow.is_empty())
-        .map(|grant| match grant {
-            "read" => Ok(VaultGrant::Read),
-            "work" => Ok(VaultGrant::Work),
-            "policy" => Ok(VaultGrant::Policy),
-            _ => Err(invalid("unknown grant in --allow")),
-        })
+        .map(|grant| grant_named(grant).ok_or_else(|| invalid("unknown grant in --allow")))
         .collect::<Result<Vec<_>, _>>()?;
-    grants.retain(|&grant| program.is_none_or(|program| program.allows(grant)));
     let vault = path::absolute(required("vault")?)
         .map_err(|error| exec_failure("IO_ERROR", error.to_string()))?;
-    let worker = flags
-        .get("worker")
-        .cloned()
-        .or_else(|| env::var_os("MONTY_BINARY"))
-        .ok_or_else(|| exec_failure("WORKER_ERROR", "set MONTY_BINARY or pass --worker"))?;
+    let open_store = || {
+        VaultStore::open(&vault)
+            .map_err(|error| exec_failure(vault_error_code(error.kind()), error.to_string()))
+    };
 
     let mut limits = FixtureLimits::default();
-    let file_source;
-    let source = match program {
-        // Each builtin returns several independently bounded callback replies.
-        Some(Builtin::WorkerNext) => {
-            limits.max_result_bytes = 3 * limits.max_result_bytes + 1024;
-            include_str!("execute/worker_next.py")
-        }
-        Some(Builtin::PlannerInbox) => {
-            limits.max_result_bytes = 4 * limits.max_result_bytes + 1024;
-            include_str!("execute/planner_inbox.py")
-        }
-        None => {
-            let bytes = read_bounded(required("file")?, limits.max_source_bytes)?;
-            file_source =
-                String::from_utf8(bytes).map_err(|_| invalid("guest source must be UTF-8"))?;
-            &file_source
-        }
+    let args_file = || required("args").and_then(|file| read_args(file));
+    let worker_path = || {
+        delivery::worker_path(flags.get("worker")).map_err(|mut error| {
+            // Keep the execution envelope's startup code stable. Doctor
+            // exposes the finer distinction for installation diagnostics.
+            error.code = "WORKER_ERROR".into();
+            error
+        })
     };
-    // Leave space for whitespace in a formatted JSON file. The runner limits the compact value.
-    let mut args = read_bounded(required("args")?, 1024 * 1024)?;
-    normalize_integer_zero(&mut args);
-    let args: Value = serde_json::from_slice(&args)
-        .map_err(|error| invalid(&format!("invalid JSON args: {error}")))?;
-    match program {
-        Some(Builtin::WorkerNext)
-            if args.as_object().is_none_or(|args| {
-                args.keys()
-                    .any(|key| !matches!(key.as_str(), "capabilities" | "request_id" | "max_bytes"))
-            }) =>
-        {
-            return Err(invalid(
-                "worker.next expects an object with capabilities, request_id, and optional max_bytes",
-            ));
-        }
-        Some(Builtin::PlannerInbox)
-            if args.as_object().is_none_or(|args| {
-                let fields = ["consumer", "processor_version", "filters", "concern_id"];
-                args.len() != fields.len() || !fields.iter().all(|key| args.contains_key(*key))
-            }) =>
-        {
-            return Err(invalid(
-                "planner.inbox expects an object with consumer, processor_version, filters, and concern_id",
-            ));
-        }
-        _ => {}
-    }
 
-    let mut store = VaultStore::open(&vault)
-        .map_err(|error| exec_failure(vault_error_code(error.kind()), error.to_string()))?;
+    let (mut store, worker, source, args) = if let Some(alias) = alias {
+        let revision = flags
+            .get("revision")
+            .map(|value| {
+                value
+                    .to_str()
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .filter(|revision| *revision > 0)
+                    .ok_or_else(|| invalid("--revision must be a positive integer"))
+            })
+            .transpose()?;
+        let mut store = open_store()?;
+        let definition = resolve_script(&mut store, actor, &alias, revision)?;
+        *resolved = Some((
+            alias.clone(),
+            definition["revision"].as_i64().expect("script revision"),
+        ));
+        let ceiling = definition["max_capabilities"]
+            .as_array()
+            .expect("script capability ceiling");
+        grants.retain(|grant| {
+            ceiling
+                .iter()
+                .any(|name| name.as_str().and_then(grant_named).as_ref() == Some(grant))
+        });
+
+        let args = args_file()?;
+        if !script_schema::validate(&definition["args_schema"], Some(&args)) {
+            return Err(invalid("bound args do not match the saved script schema"));
+        }
+        validate_builtin_args(&alias, &args)?;
+        // Builtins combine several independently bounded callback replies.
+        match alias.as_str() {
+            "worker.next" => limits.max_result_bytes = 3 * limits.max_result_bytes + 1024,
+            "planner.inbox" => limits.max_result_bytes = 4 * limits.max_result_bytes + 1024,
+            _ => {}
+        }
+        let source = definition["code"]
+            .as_str()
+            .expect("script source")
+            .to_owned();
+        (store, worker_path()?, source, args)
+    } else {
+        let worker = worker_path()?;
+        let bytes = read_bounded(required("file")?, limits.max_source_bytes)?;
+        let source = String::from_utf8(bytes).map_err(|_| invalid("guest source must be UTF-8"))?;
+        let args = args_file()?;
+        (open_store()?, worker, source, args)
+    };
+
     Ok(store
         .execute(
             Path::new(&worker),
-            source,
+            &source,
             &args,
             ExecutionOptions {
                 actor,
@@ -305,6 +303,105 @@ async fn execute(
             },
         )
         .await)
+}
+
+fn grant_named(name: &str) -> Option<VaultGrant> {
+    match name {
+        "read" => Some(VaultGrant::Read),
+        "work" => Some(VaultGrant::Work),
+        "policy" => Some(VaultGrant::Policy),
+        _ => None,
+    }
+}
+
+fn resolve_script(
+    store: &mut VaultStore,
+    actor: &str,
+    alias: &str,
+    revision: Option<i64>,
+) -> Result<Value, ExecutionFailure> {
+    // This host lookup selects the program. Guest callbacks use the caller's
+    // grants intersected with the resolved ceiling.
+    let mut reply = store.dispatch(
+        "read_script",
+        &json!({"alias": alias, "revision": revision}),
+        actor,
+        &[VaultGrant::Read],
+    )?;
+    if reply["ok"] == true {
+        Ok(reply["value"].take())
+    } else {
+        let error = &reply["error"];
+        Err(exec_failure(
+            error["code"].as_str().expect("domain error code"),
+            error["message"].as_str().expect("domain error message"),
+        ))
+    }
+}
+
+fn read_args(file: &OsStr) -> Result<Value, ExecutionFailure> {
+    // Leave space for whitespace in a formatted JSON file. The runner limits the compact value.
+    let mut args = read_bounded(file, 1024 * 1024)?;
+    normalize_integer_zero(&mut args);
+    serde_json::from_slice(&args)
+        .map_err(|error| exec_failure("VALIDATION_ERROR", format!("invalid JSON args: {error}")))
+}
+
+fn validate_builtin_args(alias: &str, args: &Value) -> Result<(), ExecutionFailure> {
+    let message = match alias {
+        "worker.next"
+            if args.as_object().is_none_or(|args| {
+                args.keys()
+                    .any(|key| !matches!(key.as_str(), "capabilities" | "request_id" | "max_bytes"))
+            }) =>
+        {
+            "worker.next expects an object with capabilities, request_id, and optional max_bytes"
+        }
+        "planner.inbox"
+            if args.as_object().is_none_or(|args| {
+                let fields = ["consumer", "processor_version", "filters", "concern_id"];
+                args.len() != fields.len() || !fields.iter().all(|key| args.contains_key(*key))
+            }) =>
+        {
+            "planner.inbox expects an object with consumer, processor_version, filters, and concern_id"
+        }
+        _ => return Ok(()),
+    };
+    Err(exec_failure("VALIDATION_ERROR", message))
+}
+
+fn parse_flags<'a>(
+    mut argv: impl Iterator<Item = OsString>,
+    allowed: &'a [&'a str],
+) -> Result<BTreeMap<&'a str, OsString>, ExecutionFailure> {
+    let mut flags = BTreeMap::new();
+    while let Some(flag) = argv.next() {
+        let key = allowed
+            .iter()
+            .copied()
+            .find(|key| flag == *key)
+            .ok_or_else(|| exec_failure("VALIDATION_ERROR", "unexpected command option"))?;
+        let value = argv
+            .next()
+            .ok_or_else(|| exec_failure("VALIDATION_ERROR", format!("missing value for {key}")))?;
+        if flags.insert(key, value).is_some() {
+            return Err(exec_failure(
+                "VALIDATION_ERROR",
+                format!("duplicate {key} option"),
+            ));
+        }
+    }
+    Ok(flags)
+}
+
+fn flag_value<'a>(
+    flags: &'a BTreeMap<&str, OsString>,
+    name: &str,
+) -> Result<&'a OsStr, ExecutionFailure> {
+    flags
+        .get(name)
+        .map(OsString::as_os_str)
+        .ok_or_else(|| exec_failure("VALIDATION_ERROR", format!("missing {name} option")))
 }
 
 fn normalize_integer_zero(json: &mut [u8]) {
@@ -337,19 +434,25 @@ fn normalize_integer_zero(json: &mut [u8]) {
 
 fn read_bounded(file: &OsStr, max_bytes: usize) -> Result<Vec<u8>, ExecutionFailure> {
     let file = Path::new(file);
-    let read = || -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        File::open(file)?
-            .take((max_bytes + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    let bytes =
-        read().map_err(|error| exec_failure("IO_ERROR", format!("{}: {error}", file.display())))?;
+    let input = File::open(file)
+        .map_err(|error| exec_failure("IO_ERROR", format!("{}: {error}", file.display())))?;
+    read_bounded_from(input, file, max_bytes)
+}
+
+fn read_bounded_from(
+    input: impl Read,
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ExecutionFailure> {
+    let mut bytes = Vec::new();
+    input
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| exec_failure("IO_ERROR", format!("{}: {error}", path.display())))?;
     if bytes.len() > max_bytes {
         return Err(exec_failure(
             "BUDGET_EXCEEDED",
-            format!("{} exceeds its byte budget", file.display()),
+            format!("{} exceeds its byte budget", path.display()),
         ));
     }
     Ok(bytes)
@@ -365,7 +468,7 @@ fn exec_failure(code: &str, message: impl Into<String>) -> ExecutionFailure {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run --vault DIR --actor ACTOR --allow read,work worker.next --args JSON_FILE [--worker /absolute/path]\n       cv run --vault DIR --actor ACTOR --allow read planner.inbox --args JSON_FILE [--worker /absolute/path]"
+        "Usage: cv doctor [--worker /absolute/path]\n       cv backup --vault DIR --output FILE\n       cv restore --vault NEW_DIR --from FILE\n       cv export --vault DIR --actor ACTOR --allow read --args JSON --output NEW_DIR\n       cv ingest --vault DIR --actor ACTOR --allow GRANTS --root DIR --file RELATIVE --operation MODE --args JSON\n       cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run ALIAS --vault DIR --actor ACTOR --allow GRANTS --args JSON_FILE [--revision REVISION] [--worker /absolute/path]"
     );
     ExitCode::FAILURE
 }

@@ -1,0 +1,122 @@
+{
+  "files": {
+    "claimed_history_bytes": 773,
+    "traversal_error": "VALIDATION_ERROR"
+  },
+  "guest_examples": 5,
+  "install": {
+    "cv_sha256": "6284d3e8cb612f53c43985f6bc89356173e3ac4eceb4933e5a8b1c4b6878e9f6",
+    "doctor": {
+      "cli_version": "0.1.0",
+      "sqlite_version": "3.54.1",
+      "target": "aarch64-apple-darwin",
+      "worker": {
+        "path": "/private/tmp/kaj-m4-release/review-macos/install/bin/monty",
+        "sha256": "b3d4f60e0c1211e003d685c527c6b341baac8a209462f1bdfbb3e180644b8718",
+        "version": "monty-runtime 1.7.0"
+      }
+    },
+    "mismatch": "WORKER_MISMATCH",
+    "missing": "WORKER_NOT_FOUND",
+    "worker_sha256": "b3d4f60e0c1211e003d685c527c6b341baac8a209462f1bdfbb3e180644b8718"
+  },
+  "measurements": {
+    "markdown": {
+      "bound_args_bytes": 61,
+      "guest_source_bytes": 39,
+      "max_ms": 30.93,
+      "median_ms": 24.62,
+      "output_bytes": 1132,
+      "reply_json_bytes": 996,
+      "samples": 15
+    },
+    "planner_context_json_bytes": 3155,
+    "typed": {
+      "bound_args_bytes": 63,
+      "guest_source_bytes": 68,
+      "max_ms": 31.07,
+      "median_ms": 25.38,
+      "output_bytes": 1039,
+      "reply_json_bytes": 903,
+      "samples": 15
+    },
+    "worker_context_json_bytes": 4605
+  },
+  "migration": {
+    "backup_sha256": "e092c41dc0d507025cf698db1aa453a7f4b42f23e12d9a8a341e8694705ed1ea",
+    "prior_schema": 12,
+    "recovered_ref": {
+      "id": "obs_850c28d768ee3b7f525aa67c7be224f9",
+      "revision": 1,
+      "vault_id": "45a411e3d7a6ffab0a88221646a8d99f"
+    },
+    "upgraded_schema": 13
+  },
+  "restored": {
+    "backup_sha256": "39672728f9a4f2569f79045e27234255cda21382bf1a0ed68b0baf2c6bffc996",
+    "cancelled_task": "tsk_482e3ebf62a93f73a3457d2f701cf795",
+    "committed_wal_bytes_at_backup": 70072,
+    "held_states": {
+      "gol_84ca3f15c11a74a25bd1c2becb09bb0b": "paused",
+      "tsk_482e3ebf62a93f73a3457d2f701cf795": "blocked",
+      "tsk_c74e6c4ca34fd97a32fa94017d4d2b5c": "blocked"
+    },
+    "old_cursor_error": "VALIDATION_ERROR",
+    "old_owner_status": "current",
+    "old_token_error": "CLAIM_NOT_CURRENT",
+    "ordinary_resume_error": "RECOVERY_REQUIRED",
+    "original_epoch": "2789fbec67584d8249993eb1c7a3f94c",
+    "provider": {
+      "tsk_482e3ebf62a93f73a3457d2f701cf795": {
+        "marker": "draft-web-42",
+        "url": "https://provider.invalid/drafts/42"
+      },
+      "tsk_c74e6c4ca34fd97a32fa94017d4d2b5c": {
+        "marker": "draft-web-43",
+        "url": "https://provider.invalid/drafts/43"
+      }
+    },
+    "restored_epoch": "d6d39e7f181ca43b4238ad816ed93fa6",
+    "resumed_task": "tsk_c74e6c4ca34fd97a32fa94017d4d2b5c",
+    "vault_id": "1f6113963e6623ee475793a769b6e145"
+  },
+  "scripts": {
+    "alias": "evidence.compare",
+    "current_revision": 2,
+    "grant_error": "CAPABILITY_DENIED",
+    "pinned_revision": 1,
+    "schema_error": "VALIDATION_ERROR",
+    "stale_error": "REVISION_CONFLICT"
+  },
+  "transfer": {
+    "adopted_ref": {
+      "id": "src_6078fdd675e22aeed835d97c8181c352",
+      "revision": 1,
+      "vault_id": "aec3a62eace9b2ff0fa4abeba9d0d057"
+    },
+    "assessment_ref": {
+      "id": "asm_5e15a06414a1536d0dc1920d17083fe3",
+      "revision": 1,
+      "vault_id": "aec3a62eace9b2ff0fa4abeba9d0d057"
+    },
+    "expanded_watermark": 9,
+    "files": 2,
+    "foreign_basis_error": "VALIDATION_ERROR",
+    "imported_ref": {
+      "id": "obs_837ed6a2324bc78e8159451f4bebc966",
+      "revision": 1,
+      "vault_id": "aec3a62eace9b2ff0fa4abeba9d0d057"
+    },
+    "ingested_script_revision": 1,
+    "manifest_sha256": "3c9dece1b5e87d7d04349ee47c781bbb7a3bdf2dd475a0a49a32fb72001328fa",
+    "pack_bytes": 2367,
+    "policy_error": "CAPABILITY_DENIED",
+    "resolved_ref": {
+      "id": "obs_69b0dc53029a4ee5ef6d15ffbb2a55ce",
+      "revision": 1,
+      "vault_id": "1f6113963e6623ee475793a769b6e145"
+    },
+    "symlink_error": "VALIDATION_ERROR",
+    "traversal_error": "VALIDATION_ERROR"
+  }
+}

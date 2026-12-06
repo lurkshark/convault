@@ -38,6 +38,8 @@ mod planner_inbox;
 mod prior_identities;
 #[path = "support/receipt_fingerprints.rs"]
 mod receipt_fingerprints;
+#[path = "support/saved_scripts.rs"]
+mod saved_scripts;
 #[path = "support/source_scans.rs"]
 mod source_scans;
 #[path = "support/version_three.rs"]
@@ -46,6 +48,8 @@ mod version_three;
 mod versioned_items;
 #[path = "support/versioned_revisions.rs"]
 mod versioned_revisions;
+#[path = "support/virtual_file_reads.rs"]
+mod virtual_file_reads;
 #[path = "support/work_identity.rs"]
 mod work_identity;
 

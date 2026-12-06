@@ -270,10 +270,15 @@ pub(crate) enum Mutation {
         note: String,
         replacement_ref: Value,
         revoke_claim: bool,
+        reconcile: bool,
     },
     ReviseGuidance {
         expected_revision: i64,
         body: String,
+    },
+    SaveScript {
+        expected_revision: i64,
+        definition: Value,
     },
     ClaimNextTask {
         capabilities: Value,
@@ -345,6 +350,7 @@ impl Mutation {
                 | Self::RecordScan { .. }
                 | Self::RecordReview { .. }
                 | Self::PutCheckpoint { .. }
+                | Self::SaveScript { .. }
         )
     }
 
@@ -354,6 +360,7 @@ impl Mutation {
             Self::ReviseItem { .. } => "revise_item",
             Self::SetState { .. } => "set_state",
             Self::ReviseGuidance { .. } => "revise_guidance",
+            Self::SaveScript { .. } => "save_script",
             Self::ClaimNextTask { .. } => "claim_next_task",
             Self::RenewClaim { .. } => "renew_claim",
             Self::ReleaseClaim { .. } => "release_claim",
@@ -405,15 +412,24 @@ impl Mutation {
                 note,
                 replacement_ref,
                 revoke_claim,
+                reconcile,
             } => json!({
                 "item_id": id, "expected_revision": expected_revision, "state": state,
                 "note": note, "replacement_ref": replacement_ref,
-                "revoke_claim": revoke_claim, "reconcile": false,
+                "revoke_claim": revoke_claim, "reconcile": reconcile,
             }),
             Self::ReviseGuidance {
                 expected_revision,
                 body,
             } => json!({"expected_revision": expected_revision, "body": body}),
+            Self::SaveScript {
+                expected_revision,
+                definition,
+            } => {
+                let mut arguments = definition.clone();
+                arguments["expected_revision"] = json!(expected_revision);
+                arguments
+            }
             Self::ClaimNextTask {
                 capabilities,
                 goal_id,

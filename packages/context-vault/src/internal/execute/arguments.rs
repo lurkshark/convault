@@ -4,13 +4,15 @@ use serde_json::{Map, Value, json};
 use crate::{
     FixtureErrorKind, FixtureLimit, FixtureLimits,
     limits::{CallBudget, ExecutionError, execution_error_kind},
-    store::{CheckpointDefinition, ClaimAuthority, DomainError, Kind, Mutation},
+    store::{CheckpointDefinition, ClaimAuthority, DomainError, Kind, Mutation, scripts},
 };
 
-use super::{Call, Operation};
+use super::{Call, Directory, Operation, ReadTarget, TextSlice};
 
 #[path = "batch.rs"]
 mod batch;
+#[path = "script_schema.rs"]
+mod script_schema;
 pub(super) use batch::validate_input as validate_batch_input;
 pub(crate) use batch::{Batch, charge_result as charge_batch_result};
 
@@ -55,6 +57,25 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::ListItems => (&[], &["filters", "limit", "cursor"]),
         Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
         Operation::ReadGuidance => (&[], &["revision"]),
+        Operation::SaveScript => (
+            &["alias"],
+            &[
+                "expected_revision",
+                "description",
+                "code",
+                "max_capabilities",
+                "request_id",
+                "args_schema",
+            ],
+        ),
+        Operation::ReadScript => (&["alias"], &["revision"]),
+        Operation::ListScripts => (&[], &["limit", "cursor"]),
+        Operation::ReadText => (
+            &["path"],
+            &["start_line", "max_lines", "max_bytes", "cursor"],
+        ),
+        Operation::ListPaths => (&["pattern"], &["limit", "cursor"]),
+        Operation::SearchText => (&["query"], &["filters", "limit", "cursor"]),
         Operation::ReviseGuidance => (&[], &["expected_revision", "body", "request_id"]),
         Operation::PeekNextTask => (&[], &["capabilities", "goal_id"]),
         Operation::ClaimNextTask => (
@@ -315,6 +336,28 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         Operation::ReadGuidance => Ok(Call::ReadGuidance {
             revision: args.revision()?,
         }),
+        Operation::ReadScript => Ok(Call::ReadScript {
+            alias: args.script_alias()?,
+            revision: args.revision()?,
+        }),
+        Operation::ListScripts => Ok(Call::ListScripts {
+            limit: args.page_limit()?,
+            cursor: args.cursor()?,
+        }),
+        Operation::ReadText => read_text(args),
+        Operation::ListPaths => {
+            let pattern = args.0.remove("pattern").unwrap_or_else(|| json!("/*"));
+            Ok(Call::ListPaths {
+                directory: Directory::parse(
+                    pattern
+                        .as_str()
+                        .ok_or_else(|| invalid("expected a virtual directory pattern"))?,
+                )?,
+                limit: args.page_limit()?,
+                cursor: args.cursor()?,
+            })
+        }
+        Operation::SearchText => search_text(args),
         Operation::PeekNextTask => {
             let (capabilities, goal_id) = task_selection(&mut args)?;
             Ok(Call::PeekNextTask {
@@ -342,11 +385,60 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
     }
 }
 
+fn read_text(mut args: Arguments) -> Result<Call, DomainError> {
+    let target = match args.take("path") {
+        Value::String(path) => ReadTarget::parse(&path)?,
+        reference => {
+            exact_ref(&reference, None)?;
+            ReadTarget::History {
+                id: reference["id"].as_str().expect("validated item ID").into(),
+                revision: positive_revision(&reference["revision"])?,
+                vault_id: reference["vault_id"].as_str().map(str::to_owned),
+            }
+        }
+    };
+    let cursor = args.cursor()?;
+    if cursor.is_some() && args.0.contains_key("start_line") {
+        return Err(invalid("cursor and start_line are mutually exclusive"));
+    }
+    Ok(Call::ReadText {
+        target,
+        slice: TextSlice {
+            start_line: args.positive_integer("start_line", 1)?,
+            max_lines: args.positive_integer("max_lines", 200)?,
+            max_bytes: args.positive_integer("max_bytes", 32_768)?,
+            cursor,
+        },
+    })
+}
+
+fn search_text(mut args: Arguments) -> Result<Call, DomainError> {
+    let kind = match args.take("filters") {
+        Value::Null => None,
+        Value::Object(filters) if filters.is_empty() => None,
+        Value::Object(filters) if filters.len() == 1 => Some(
+            filters
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(Kind::from_name)
+                .ok_or_else(|| invalid("invalid search kind filter"))?,
+        ),
+        _ => return Err(invalid("search filters may specify only kind")),
+    };
+    Ok(Call::SearchText {
+        query: args.required_string("query")?,
+        kind,
+        limit: args.page_limit()?,
+        cursor: args.cursor()?,
+    })
+}
+
 fn parse_mutation(operation: Operation, mut args: Arguments) -> Result<Mutation, DomainError> {
     match operation {
         Operation::CreateItem => create(args),
         Operation::SetState => set_state(args),
         Operation::ReviseItem => revise(args),
+        Operation::SaveScript => save_script(args),
         Operation::ReviseGuidance => {
             let Value::String(body) = args.take("body") else {
                 return Err(invalid("guidance body must be a string"));
@@ -382,6 +474,43 @@ fn parse_mutation(operation: Operation, mut args: Arguments) -> Result<Mutation,
         Operation::PutCheckpoint => put_checkpoint(args),
         _ => Err(invalid("expected a mutation operation")),
     }
+}
+
+fn save_script(mut args: Arguments) -> Result<Mutation, DomainError> {
+    let alias = args.script_alias()?;
+    if scripts::is_reserved(&alias) {
+        return Err(invalid("builtin script aliases are reserved"));
+    }
+    let expected_revision = args
+        .take("expected_revision")
+        .as_i64()
+        .filter(|revision| *revision >= 0)
+        .ok_or_else(|| invalid("expected_revision must be a nonnegative integer"))?;
+    let Value::String(description) = args.take("description") else {
+        return Err(invalid("script description must be a string"));
+    };
+    let Value::String(code) = args.take("code") else {
+        return Err(invalid("script code must be a string"));
+    };
+    if code.len() > FixtureLimits::default().max_source_bytes {
+        return Err(invalid("script source exceeds 64 KiB"));
+    }
+    let max_capabilities = canonical_set(args.take("max_capabilities"), 3, |value| {
+        value.as_str().and_then(scripts::grant_named).is_some()
+    })?;
+    let args_schema = args.take("args_schema");
+    if !script_schema::validate(&args_schema, None) {
+        return Err(invalid(
+            "args_schema must use the supported object schema subset within 8 KiB and eight levels",
+        ));
+    }
+    Ok(Mutation::SaveScript {
+        expected_revision,
+        definition: json!({
+            "alias": alias, "description": description, "code": code,
+            "max_capabilities": max_capabilities, "args_schema": args_schema,
+        }),
+    })
 }
 
 fn get_source_progress(args: Arguments) -> Result<Call, DomainError> {
@@ -710,6 +839,14 @@ impl Arguments {
         Ok(id.as_str().expect("validated Task ID").into())
     }
 
+    fn script_alias(&mut self) -> Result<String, DomainError> {
+        let alias = self.required_string("alias")?;
+        if !scripts::valid_alias(&alias) {
+            return Err(invalid("invalid script alias"));
+        }
+        Ok(alias)
+    }
+
     fn revision(&mut self) -> Result<Option<i64>, DomainError> {
         match self.take("revision") {
             Value::Null => Ok(None),
@@ -734,6 +871,14 @@ impl Arguments {
             return Err(invalid("lease_seconds must be from 60 to 3600"));
         }
         Ok(lease_seconds)
+    }
+
+    fn positive_integer(&mut self, key: &str, default: i64) -> Result<i64, DomainError> {
+        let integer = self.integer_or_default(key, default)?;
+        if integer <= 0 {
+            return Err(invalid("text slice limits and start_line must be positive"));
+        }
+        Ok(integer)
     }
 
     fn page_limit(&mut self) -> Result<usize, DomainError> {
@@ -844,9 +989,16 @@ fn set_state(mut args: Arguments) -> Result<Mutation, DomainError> {
     let Value::Bool(revoke_claim) = args.0.remove("revoke_claim").unwrap_or(json!(false)) else {
         return Err(invalid("revoke_claim must be a boolean"));
     };
+    let Value::Bool(reconcile) = args.0.remove("reconcile").unwrap_or(json!(false)) else {
+        return Err(invalid("reconcile must be a boolean"));
+    };
     if (revoke_claim
         && (kind != Kind::Task || !matches!(state.as_str(), "ready" | "blocked" | "cancelled")))
-        || args.0.remove("reconcile").unwrap_or(json!(false)) != false
+        || (reconcile
+            && (revoke_claim
+                || !matches!(kind, Kind::Goal | Kind::Task)
+                || note.trim().is_empty()
+                || note.len() > 4096))
     {
         return Err(invalid("invalid state change options"));
     }
@@ -866,6 +1018,7 @@ fn set_state(mut args: Arguments) -> Result<Mutation, DomainError> {
         note,
         replacement_ref,
         revoke_claim,
+        reconcile,
     })
 }
 
@@ -1139,7 +1292,7 @@ fn nonempty_string(value: &Value) -> bool {
     value.as_str().is_some_and(|text| !text.is_empty())
 }
 
-fn is_item_id(id: &str) -> bool {
+pub(crate) fn is_item_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() > 4
         && bytes[..3].iter().all(u8::is_ascii_lowercase)

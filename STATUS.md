@@ -6,9 +6,159 @@
 | M1. Durable vault core | Passed | Replayed a lost capture, recovered exact history, and verified identity and revision races across processes |
 | M2. Safe worker coordination | Passed | Raced CLI claims, recovered an interrupted draft, and evaluated its Goal against exact evidence |
 | M3. Recurring intake and planning | Passed | Recovered intake and feed positions and completed both synthetic CLI scenarios |
-| M4. Files, scripts, and recovery | Ready to start | Add bounded file views and saved scripts to the stable operations |
+| M4. Files, scripts, and recovery | Passed | Verified clean arm64 installations, deliberate transfer and restored-vault reconciliation |
 
 See the [roadmap](ROADMAP.md) for milestone assignments and the [handoff validation](handoff/reviews/VALIDATION.md) for the original fixture checks.
+
+## M4 gate
+
+The release build at `c48d76e200743f823ad483ba43990ee39323a7e5` passed
+the chapter 7 checks with the matching Monty 1.7.0 worker. Both clean source installations ran all five supplied
+guest examples, both builtins and the files, scripts, transfer and recovery
+scenarios from outside the checkout. The fixture represented the provider
+with synthetic draft records. [Installed scenario](evidence/m4_scenarios.py)
+
+| Platform | Linked runtime | Results |
+| --- | --- | --- |
+| macOS 26.5.1 (25F80), Darwin 25.5.0 arm64 | Rust/Cargo 1.98.0, aarch64-apple-darwin, SQLite 3.54.1, Monty 1.7.0 | 212 evals passed, 0 skipped. Installed guest, transfer, restore, Sentry, support and checkpoint scenarios passed. [Recorded M4 run](evidence/m4-macos-arm64.json) |
+| Debian 12.15, Linux 6.8.0-100-generic aarch64 in Colima, glibc 2.36 | Rust/Cargo 1.98.0, aarch64-unknown-linux-gnu, SQLite 3.54.1, Monty 1.7.0 | 212 release-profile evals passed, 0 ignored. The same installed scenarios passed. [Recorded M4 run](evidence/m4-linux-arm64.json) |
+
+The linked SQLite is from rusqlite 0.43.0 and libsqlite3-sys 0.40.0.
+Both worker executables match the pinned platform wheel RECORD. The
+Monty host crates and worker package are version 1.7.0 from upstream
+`46a2daa8a6273216bd3969d23576bfcfa998b460`. Python 3.12.9 on macOS and
+3.11.2 on Debian ran the release scenarios.
+
+### Chapter 7 results
+
+| Chapter 7 check | Verification |
+| --- | --- |
+| Creation, history, work keys and revision conflicts | [M1 process checks](#m1-gate) and the workspace evals passed on both targets. |
+| Observation identity, scans, reviews, Assessment provenance and change feed | The installed CLI passed the [M3 Sentry, support and checkpoint scenarios](#m3-gate), plus the workspace evals. |
+| Atomicity, policy separation, failure and uncertainty | [M1 and M3 rollback checks](#m1-gate) and ordinary, batch, script and ingestion grant checks passed. |
+| Claims, pause, terminal transitions, dependencies, late evidence and exact context | [M2 interrupted external-action scenario](#m2-gate) and retained process evals passed with the matching worker. |
+| Resource budgets | Checked-worker evals rejected excessive source, bound values, output, calls and computation. Process barriers exercised transaction and reply boundaries. |
+| File views | Stable paths, exact revisions, UTF-8 pagination, bounded literal excerpts, traversal denial and token redaction passed. [CV-032 and CV-033](changes/archive/0032-virtual-file-reads.md) |
+| Saved scripts | The installed CLI ran revisions 1 and 2, rejected stale CAS and invalid bound args, and denied mutation under a read ceiling. Evals verified fresh globals, fixed resolution during a concurrent save and both builtins. [CV-034 and CV-035](changes/archive/0033-save-and-run-scripts.md) |
+| Export and ingestion | Packs resolved an exact Observation after its current state changed and named omissions with zero expansion. A foreign Task became attributed local Observation content. Root traversal, escaping symlinks, foreign Assessment basis and work-only Source adoption failed. The saved Python source produced its mutation only on explicit invocation. [CV-036 and CV-037](changes/archive/0034-exchange-markdown-knowledge.md) |
+| Transfer validation review | Duplicate arguments fail before publication or mutation. Ingestion retains its selected directory while opening files and rejects out-of-root and nonregular targets. [CV-042](changes/archive/0037-validate-transfer-inputs.md) |
+| Backup, migration and restore | A committed WAL snapshot preceded the simulated drafts. Restore held ready and claimed work, invalidated old ownership and cursors, and required separate Goal and Task decisions. [CV-038 through CV-040](changes/archive/0035-restore-and-reconcile-vaults.md) |
+| Packaging | Both clean installs ran outside the checkout with the colocated worker. Missing and mismatched workers produced distinct doctor diagnostics. Each unpacked release archive matched its installed worker hash and returned `"roundtrip-ok"`. [CV-041](changes/archive/0036-install-matching-worker.md) |
+
+### Recovery run
+
+In both installed runs, a separate connection held a read transaction
+while the source vault committed the ready Task and the consumer
+checkpoint. The WAL held 70,072 bytes on macOS and 70,072 on Debian
+when each snapshot ran. After backup, a source worker claimed the Task
+that was previously ready. The fixture then created separate provider
+drafts for the ready-at-cutoff Task and the already claimed Task.
+
+Restore preserved the vault ID and historical claim receipt. It changed
+the epoch, cleared the checkpoint and exposed a paused Goal and two
+blocked Tasks with their original states. The old cursor returned
+`VALIDATION_ERROR` and the old token returned `CLAIM_NOT_CURRENT`.
+The original vault still recognized its claim. After checking the
+provider markers, a planner reconciled the Goal, cancelled one Task and
+explicitly resumed the other to review its existing draft. Claiming
+started only after the Goal and the selected Task were reconciled.
+
+Both installations upgraded a populated M3 vault from schema 12 to 13,
+replayed the original capture receipt, and verified the prior-schema
+backup with SQLite integrity and foreign-key checks.
+
+### Measurements
+
+Each row has 15 fresh installed CLI and worker invocations against the
+same exact Observation. Latency includes process startup, the version
+probe, checking, the query and response transfer. Response sizes are
+compact UTF-8 JSON for the callback and emitted bytes for the CLI report.
+
+| Platform and lookup | Guest source / bound args | Callback / CLI response | Median / max latency |
+| --- | ---: | ---: | ---: |
+| macOS typed | 68 / 63 B | 903 / 1039 B | 25.38 / 31.07 ms |
+| macOS markdown | 39 / 61 B | 996 / 1132 B | 24.62 / 30.93 ms |
+| Debian typed | 68 / 63 B | 903 / 1037 B | 20.34 / 20.93 ms |
+| Debian markdown | 39 / 61 B | 996 / 1130 B | 18.66 / 20.50 ms |
+
+Planner and worker context JSON measured 3,155 and 4,605 bytes on both
+targets. The platform runs shared the Apple host, with Debian in a
+container. The size-boundary evals and installed responses fit the
+existing defaults. The measurements cover this fixture and hardware.
+
+### Artifact SHA-256
+
+| Artifact | macOS arm64 | Debian arm64 |
+| --- | --- | --- |
+| Release tar.gz | `92f46c47ca1d2c70dab4a6d8080e541a0dfd0a8e6e6fd47e7faf863c75241d41` | `90cabc60ad83846df58e53d4bef50603fbb392fcaae04022ccff4b377d1653fb` |
+| Installed cv | `6284d3e8cb612f53c43985f6bc89356173e3ac4eceb4933e5a8b1c4b6878e9f6` | `9e890d56476c5c2a43433acb514db671f00381c15694f04cedfce49a04e4f1ec` |
+| Installed monty | `b3d4f60e0c1211e003d685c527c6b341baac8a209462f1bdfbb3e180644b8718` | `1233dffa47442b2bcb85415a5e682d7a596b6ab72fc65ba09398f6dbf3aed5fb` |
+| Monty 1.7.0 wheel | `206a7533bdb1743f6ac1d55dd608dbaca509da7d0c865a9ebc0ea3244d2ca112` | `061c3fc7a3a66726571b467c76aca4b0994b075332d6ce3915e6f79739df3580` |
+
+The workspace lockfile SHA-256 is `7d13ded089f44959f3a0dd9dbd2d86ef8ed13eda9dca5b6c914496b5aaf38e3a`.
+The archives include both executables and the Context Vault and Monty licenses.
+
+### Release commands
+
+From the current checkout, use the locked Rust 1.98.0 toolchain, Fireweed
+0.3.1, cargo-nextest 0.9.150, uv 0.13.13 and Python 3.11 or later.
+For the populated-vault migration check, build the M3 CLI from
+`fb54009` in a separate tree on the same target and set `m3_cli` to that
+executable's absolute path.
+
+```sh
+cargo fetch --locked
+release_dir=$(mktemp -d)
+sh packages/context-vault/src/internal/install.sh "$release_dir/install"
+python3 -IB evidence/m4_scenarios.py "$release_dir/install/bin/cv" "$m3_cli"
+COPYFILE_DISABLE=1 tar -C "$release_dir/install" -czf "$release_dir/cv-macos-arm64.tar.gz" bin
+shasum -a 256 "$release_dir/cv-macos-arm64.tar.gz" \
+  "$release_dir/install/bin/cv" "$release_dir/install/bin/monty"
+export MONTY_BINARY="$release_dir/install/bin/monty"
+cargo fmt --all --check
+cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+cargo nextest run --locked --offline --workspace -j 2
+NEXTEST_TEST_THREADS=2 CARGO_TARGET_DIR="$PWD/target" fireweed ci origin/main..HEAD
+fireweed status
+```
+
+For Linux arm64, build [the verification image](evidence/m4-linux.Dockerfile)
+with `docker build --platform linux/arm64 -t kaj-m4-release-arm64 -f
+evidence/m4-linux.Dockerfile evidence`. Run the same source installer and
+scenario inside the container against a native M3 reference binary. Run
+`MONTY_BINARY=/tmp/cv-release/bin/monty cargo test --locked --offline
+--release --workspace -- --test-threads=2` after install. The Linux artifact
+was written with `tar -C /tmp/cv-release -czf /tmp/cv-linux-arm64.tar.gz bin`
+and hashed with `sha256sum`.
+
+To rerun the installed Sentry and support scenarios, copy the checkout's
+fixtures and `evidence/m3_scenarios.py` into a scratch tree. Link
+`target/debug/cv` in that tree to the installed binary, set `MONTY_BINARY`
+to the installed worker, and run `python3 -IB evidence/m3_scenarios.py`
+from the scratch tree. The evidence uses synthetic provider content.
+
+Formatting, strict Clippy and full Fireweed CI passed. Fireweed checked
+commit history, module evals, boundaries and doctor canaries. The queue
+was empty. The advisory warnings cover older spec clause lengths and
+the cumulative Decisions section. The original M0 scaffold passed
+five assertions and the archived handoff validator checked 12 fixture
+records, resolved 22 exact refs and ran 13 synthetic-host Monty sessions.
+
+### Remaining limitations
+
+- This release was verified on macOS arm64 and Debian Linux arm64. Source
+  installation needs the locked Rust build and a matching native wheel
+  or an explicitly supplied worker.
+- File search uses a case-sensitive literal phrase over current item
+  titles and bodies. Directory and search pages reflect current state
+  as each page is read. Exact document continuations pin the revision.
+- Packs use the application-owned Markdown profile and one bounded
+  selection per pack. Ingestion processes one explicitly selected file
+  using the local operation and grants. Foreign work enters as evidence.
+- Recovery restores to a fresh directory and saves the pre-migration
+  database. Consumers start at fresh cursors. Operators reconcile provider
+  state per Task and Goal. The release exercised process and synthetic
+  provider recovery.
 
 ## M3 gate
 

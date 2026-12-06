@@ -15,16 +15,22 @@ mod dispatch;
 #[path = "internal/execute.rs"]
 mod execute;
 mod internal;
+#[path = "internal/knowledge.rs"]
+mod knowledge;
 #[path = "internal/limits.rs"]
 mod limits;
 #[path = "internal/operations.rs"]
 mod operations;
 #[path = "internal/receipt.rs"]
 mod receipt;
+#[path = "internal/recovery_api.rs"]
+mod recovery_api;
 #[path = "internal/session.rs"]
 mod session;
 #[path = "internal/store.rs"]
 mod store;
+#[path = "internal/worker_check.rs"]
+mod worker_check;
 
 pub use receipt::MutationReceipt;
 
@@ -49,6 +55,16 @@ impl VaultStore {
         self.0.info()
     }
 
+    /// Back up the committed SQLite snapshot to a new file.
+    pub fn backup(&self, output: &Path) -> Result<(), VaultError> {
+        recovery_api::backup(&self.0, output)
+    }
+
+    /// Restore a snapshot to a new vault directory and rotate its epoch.
+    pub fn restore(vault: &Path, input: &Path) -> Result<Self, VaultError> {
+        recovery_api::restore(vault, input).map(Self)
+    }
+
     /// Dispatch one named vault operation directly, with named plain JSON arguments.
     ///
     /// The actor and grants are host bindings. Domain outcomes use the same envelope
@@ -61,6 +77,17 @@ impl VaultStore {
         grants: &[VaultGrant],
     ) -> Result<serde_json::Value, ExecutionFailure> {
         dispatch::run(&mut self.0, operation, arguments, actor, grants)
+    }
+
+    /// Export a bounded selection of exact revisions as a new Markdown pack.
+    pub fn export_knowledge(
+        &self,
+        selection: &serde_json::Value,
+        output: &Path,
+        actor: &str,
+        grants: &[VaultGrant],
+    ) -> Result<serde_json::Value, ExecutionFailure> {
+        knowledge::export(&self.0, selection, output, actor, grants)
     }
 
     /// Execute a checked guest program with JSON args and host-bound authorization.
@@ -404,4 +431,14 @@ pub async fn run_fixture_interruptible(
         interrupt,
     )
     .await
+}
+
+/// Verify an absolute path to the compatible Monty worker and report its version.
+pub async fn verify_worker(worker: &Path) -> io::Result<String> {
+    worker_check::verify_worker(worker).await
+}
+
+/// Report the version of the linked SQLite engine.
+pub fn linked_sqlite_version() -> &'static str {
+    rusqlite::version()
 }
