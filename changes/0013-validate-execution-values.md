@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T002110-5be42e220ddb4b79e00ee808
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Use the chapter 3 plain-value contract consistently in VaultStore::execute and c
 
 ## Added
 
-### new:product-plain-values
+### CV-016
 Product executions MUST reject floats and integers outside the signed 64-bit range in bound args before any guest effects. Final values MUST contain only null, booleans, signed 64-bit integers, strings, lists and string-keyed objects at every level. Reject an unsupported result with a failed execution report that preserves earlier committed receipts. Valid nested values and both integer endpoints round-trip exactly.
 
 ## Modified
@@ -20,3 +22,26 @@ Product executions MUST reject floats and integers outside the signed 64-bit ran
 ## Removed
 
 ## Decisions
+
+## Notes
+
+- `fireweed verify validate-execution-values` passed the fail-first gate with
+  Monty 1.7.0. The full nextest run had 88 passes and six CV-016 failures. All
+  87 existing evals passed, including fixture conversion and interruption
+  coverage. The new nested round-trip eval passed with both signed endpoints
+  and the Rust byte and depth budgets set to the exact sizes.
+- The Rust API accepted the `1.0` binding and the CLI accepted a nested
+  `9223372036854775808` binding. Both programs printed and committed an
+  Observation. The Rust API also returned nested float and oversized integer
+  results after a commit. Both entry points converted a returned tuple to a
+  list and reported success after a commit.
+- `packages/context-vault/src/internal/limits.rs` and
+  `packages/context-vault/src/internal.rs` are implementation-writable for
+  enforcing the product value contract during input and result conversion
+  within the existing budgets and checkout deadline.
+  `packages/context-vault/src/internal/execute.rs` is implementation-writable
+  for reporting failures with accumulated prints and receipts.
+## Provenance
+
+- evals 2026-12-06T00:24:47.905892Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=94 failing=6 passing=88
+

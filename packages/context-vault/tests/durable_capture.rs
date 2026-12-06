@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
 
+#[path = "support/execution_values.rs"]
+mod execution_values;
+
 const ACTOR: &str = "capture-agent";
 const REQUEST: &str = "capture-01";
 const TITLE: &str = "Café incident";
@@ -845,6 +848,16 @@ impl CaptureCase {
 
     fn command(&self, actor: &str, grants: &str, file: &Path, args: &Value) -> Command {
         let args_file = self.write_file("json", serde_json::to_vec(args).unwrap());
+        self.command_with_args_file(actor, grants, file, &args_file)
+    }
+
+    fn command_with_args_file(
+        &self,
+        actor: &str,
+        grants: &str,
+        file: &Path,
+        args_file: &Path,
+    ) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_cv"));
         command
             .env("MONTY_BINARY", &self.worker)
