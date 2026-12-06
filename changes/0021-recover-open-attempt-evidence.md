@@ -1,0 +1,22 @@
+---
+module: context-vault
+---
+
+## Motivation
+
+A worker can record a provider marker, lose its acknowledgement and restart before lease expiry. In the M2 CLI review, replaying its poll returned executable work but no record of that marker. The worker needs its existing intent and evidence to look up the draft before deciding whether to create one.
+
+## Interface
+
+Extend the Task get_context snapshot with an open_attempt entry containing attempt_id, number, attributed owner, expires_at and its evidence reports (with exact refs) when open. This covers an expired attempt awaiting replacement. Return null when there is no open attempt. Keep claim_pins and prior_attempt_count meanings intact. Include referenced evidence records within the existing budget and aggregate counts for omissions, including any omitted open-attempt evidence. Prefer recovery evidence in the pack over ordinary linked items. After replacement or settlement the same reports belong to their historical attempt exactly once. Keep every pack token-free. Demonstrate a fresh worker.next replay recovers its own pending marker and exact Observation revision while the same lease is current, even after the Observation is edited. Also check a small budget and transition to prior history.
+
+## Added
+
+### new:open-attempt-evidence
+A Task context pack MUST expose evidence of its open attempt in the same snapshot as prior attempts. A worker replaying a current poll can recover its recorded provider marker from the exact evidence. Respect the pack budget, account for omissions, and exclude tokens. Settlement or replacement moves that evidence into the owning historical attempt without duplication.
+
+## Modified
+
+## Removed
+
+## Decisions
