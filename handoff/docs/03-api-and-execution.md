@@ -1,20 +1,20 @@
 # 03 — API and execution contract
 
-This is the proposed first-release public contract. Function declarations live in contracts/context_api.pyi; shapes and operation semantics below complete that declaration. The runtime scaffold demonstrates the Monty boundary only and does not implement this API.
+The guest declarations live in [contracts/context_api.pyi](../contracts/context_api.pyi). The shapes and operation semantics below complete those declarations. The repository's [usage guide](../../README.md) shows complete workflows with the installed CLI.
 
 ## 1. CLI and capability boundary
 
-Use a single CLI, provisionally named **cv**. Resolve the selected vault to an absolute local database path before execution. An invocation is bound to exactly one vault and cannot switch vaults from guest code.
+Use **cv** with the selected local vault. An invocation is bound to one vault for its entire execution. The examples assume that `plan.py` and its argument file, a worker poll argument file, and an export selection file are available locally.
 
     cv init --vault ./busywork
     cv exec --vault ./busywork --actor planner --allow read,work --args args.json --file plan.py
     cv run --vault ./busywork --actor worker-a --allow read,work worker.next --args claim.json
-    cv inspect --vault ./busywork --path /guidance.md
-    cv export --vault ./busywork --output ./knowledge-pack
+    cv info --vault ./busywork
+    cv export --vault ./busywork --actor reader --allow read --args selection.json --output ./knowledge-pack
     cv backup --vault ./busywork --output ./backup.sqlite
-    cv restore --vault ./busywork --from ./backup.sqlite
+    cv restore --vault ./busywork-restored --from ./backup.sqlite
 
-Names are a proposed UX, not implemented commands. Configuration authoring uses an invocation with policy capability. Administrative init/backup/restore run outside Monty. No permanent daemon is required.
+`cv info` reports vault identity and database settings. Read guidance Markdown from a checked guest with `ctx.read_text("/guidance.md")` and the read grant. Configuration authoring uses the policy grant. Init, info, backup and restore run outside Monty. Restore requires a new destination.
 
 All guest programs receive a JSON-like **args** value, and import the host module **ctx**. Capabilities come from the trusted invocation:
 
@@ -107,6 +107,8 @@ finish_goal accepts only active or paused Goals, requires exact expected Goal re
 
 peek_next_task is advisory. claim_next_task atomically reserves eligible work and returns null when no task qualifies. Eligibility and deterministic order are specified in chapter 04. Worker capability hints are declared skills/tool availability, not a grant of permission.
 
+For an allocation, pass `task_ref` to claim only that exact local Task revision. Ordinary eligibility and an optional `goal_id` both apply. A stale, missing or ineligible selection returns an empty poll without falling through to another Task. Malformed and foreign refs fail validation. Use the original selector when replaying a request.
+
 The claim value includes Task, exact Goal ref, attempt ID, owner token, expires_at, and pinned guidance version. A successful replay returns the historical attempt. Always call get_claim_status before presenting it as executable. The builtin worker.next performs this check and returns recovery_required for an expired/replaced claim.
 
 renew_claim, release_claim, and complete_task require current ownership and an unexpired deadline. release_claim chooses ready or blocked and records a bounded reason in attempt history. get_claim_status discloses status without the secret token. report_attempt_evidence appends exact evidence refs to an attempt owned by the caller, including after expiry/replacement; late evidence never changes Task state or extends a lease.
@@ -141,7 +143,7 @@ The CLI run command validates arguments, intersects the script ceiling with invo
 
 The saved-script catalog includes three builtins.
 
-- **worker.next**: claim, verify current ownership, and return bounded context or explicit recovery information.
+- **worker.next**: claim, verify current ownership, and return bounded context or explicit recovery information. Revision 2 accepts an optional `task_ref` in the poll arguments. Revision 1 accepts the original unscoped arguments.
 - **planner.inbox**: retrieve a bounded change page, current Concern/guidance, and relevant existing review/work context without acknowledging progress.
 - **coordinator.brief** composes bounded Source coverage, Goal work, and Concern and review reads with a read ceiling. See [its arguments and response](08-coordination-brief.md).
 

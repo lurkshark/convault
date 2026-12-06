@@ -147,6 +147,8 @@ Time passing alone emits no semantic change. Each cycle must therefore check tim
 
 Acknowledge a change-feed page only after the corresponding work/review effects or explicit dispositions are durable. If the cycle cannot finish a page, keep its acknowledgement unadvanced and rely on normal replay/deduplication when revisiting it. Recording a run summary does not acknowledge that page.
 
+Advance the checkpoint when a completed page scans additional positions, including a final filtered page with zero matches. Leave the checkpoint version unchanged when the poll scans no new positions.
+
 ## 5. Runner lifecycle, limits, and report
 
 The runner owns cadence, concurrency, deadlines, task-start limits, and retry policy. An illustrative starting configuration is:
@@ -164,6 +166,8 @@ These are example defaults, not new vault schema fields or hard-coded product re
 A cycle deadline stops new claims. Let active workers continue under the runner's worker-lifecycle policy and renew their leases, or use an explicit cancellation/recovery path. Do not blindly kill a worker and immediately repeat an action that may already have succeeded externally.
 
 A genuinely new queue poll uses a fresh request ID. Recovery of an uncertain mutation uses the original actor, request ID, and arguments. Preserve known receipts and unresolved outcomes in runner recovery state. Replaying a claim response requires checking live ownership again.
+
+For a Task allocation, pass the exact `task_ref` checked against the attempt budget to `worker.next` revision 2 or later. If the Task changes or becomes ineligible before the claim, an empty response calls for a fresh eligibility and budget check before a new allocation.
 
 Use a new coordination pass only after any overlapping coordinator has released runner-level ownership. An hourly tick can be skipped/coalesced if necessary; the runner must later resume pending intake/review without pretending coverage advanced. Do not serialize all workers behind a planning lock.
 

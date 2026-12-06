@@ -1,21 +1,37 @@
-# Proposed builtin worker.next. New poll => new request_id.
 import ctx
+from typing import Any
+
+
+def live(status: dict[str, Any]) -> bool:
+    return (
+        status["ok"]
+        and status["value"]["status"] == "current"
+        and status["value"]["owned_by_caller"]
+    )
+
+
 claim = ctx.claim_next_task(
     capabilities=args["capabilities"],
     request_id=args["request_id"],
     lease_seconds=600,
+    task_ref=args.get("task_ref"),
 )
-result = {"claim": claim, "executable": False}
+result: dict[str, Any] = {"claim": claim, "executable": False}
 if claim["ok"] and claim["value"] is not None:
     value = claim["value"]
-    status = ctx.get_claim_status(value["task"]["id"], value["attempt_id"])
+    task_id = value["task"]["id"]
+    attempt_id = value["attempt_id"]
+    status = ctx.get_claim_status(task_id, attempt_id)
     result["status"] = status
-    if status["ok"] and status["value"]["status"] == "current" and status["value"]["owned_by_caller"]:
-        context = ctx.get_context(value["task"]["id"], max_bytes=65536)
-        result["context"] = context
-        result["executable"] = context["ok"]
-        if not context["ok"]:
-            result["recovery_required"] = True
-    else:
+    if live(status):
+        context = ctx.get_context(task_id, max_bytes=args.get("max_bytes", 65536))
+        if context["ok"]:
+            # Context retrieval can race with lease expiry or revocation.
+            status = ctx.get_claim_status(task_id, attempt_id)
+            result["status"] = status
+        if live(status):
+            result["context"] = context
+            result["executable"] = context["ok"]
+    if not result["executable"]:
         result["recovery_required"] = True
 result

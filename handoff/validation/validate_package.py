@@ -78,6 +78,12 @@ def check_batch(operations, signatures):
 
 def static_checks():
     from jsonschema import Draft202012Validator, FormatChecker
+    entries = load_json(ROOT / "PACKAGE_MANIFEST.json")["files"]
+    assert len({entry["path"] for entry in entries}) == len(entries), "Duplicate manifest path"
+    for entry in entries:
+        data = (ROOT / entry["path"]).read_bytes()
+        assert entry["bytes"] == len(data), entry["path"]
+        assert entry["sha256"] == hashlib.sha256(data).hexdigest(), entry["path"]
     json_paths = sorted(ROOT.rglob("*.json"))
     for path in json_paths:
         load_json(path)
@@ -157,7 +163,7 @@ def static_checks():
     for inc in includes:
         assert (main_path.parent / inc).is_file(), inc
     return {
-        "json_files_parsed": len(json_paths), "schemas_checked": 2,
+        "json_files_parsed": len(json_paths), "schemas_checked": 2, "manifest_entries_verified": len(entries),
         "records_validated": len(records), "record_kinds": 6,
         "exact_references_resolved": ref_count, "observation_hashes_checked": len(observations),
         "negative_schema_probes": 3, "batch_fixture_operations": len(batch["operations"]),
@@ -177,6 +183,7 @@ class SyntheticHost:
         self.claim_mode = "present"
         self.status = "current"
         self.context_error = False
+        self.expire_during_context = False
         self.context_reads = 0
         self.calls = []
 
@@ -209,6 +216,8 @@ class SyntheticHost:
 
     def claim_next_task(self, **kwargs):
         bind(self.signatures["claim_next_task"], [], kwargs, "synthetic claim")
+        if self.expire_during_context:
+            assert kwargs["task_ref"] == {"vault_id": "vault_example", "id": "tsk_investigate", "revision": 1}
         if self.claim_mode == "error":
             return self.error("BUSY")
         value = None if self.claim_mode == "empty" else {"task": {"id": "tsk_investigate"}, "task_ref": {"vault_id": "vault_example", "id": "tsk_investigate", "revision": 2}, "goal_ref": {"vault_id": "vault_example", "id": "gol_error", "revision": 1}, "attempt_id": "attempt_synthetic", "token": "synthetic-not-live", "expires_at": "2026-12-05T18:10:00Z", "guidance_revision": 1}
@@ -224,6 +233,8 @@ class SyntheticHost:
         self.context_reads += 1
         if self.context_error:
             return self.error("BUDGET_EXCEEDED")
+        if self.expire_during_context:
+            self.status = "expired"
         return self.ok({"subject_ref": {"vault_id": "vault_example", "id": item_id, "revision": 1}, "guidance": {"body": "Synthetic guidance", "revision": 1}, "items": [], "snapshot_seq": 10, "included_refs": [], "omissions": [], "next_due": None, "budget_bytes": 128})
 
     def get_checkpoint(self, consumer, **kwargs):
@@ -276,6 +287,13 @@ def guest_checks(binary_path):
         host.context_error = False; host.status = "error"
         failed_status = run("worker_next.py", {**worker_args, "request_id": "fixture-status-error"})
         assert not failed_status["executable"] and failed_status["recovery_required"]
+        host.status = "current"
+        host.expire_during_context = True
+        expired = run("worker_next.py", {**worker_args, "request_id": "fixture-expired-after-read",
+                                       "task_ref": {"vault_id": "vault_example", "id": "tsk_investigate", "revision": 1}})
+        assert not expired["executable"] and expired["recovery_required"] and expired["claim"]["ok"]
+        assert expired["status"]["value"]["status"] == "expired" and "context" not in expired
+        host.expire_during_context = False
         host.status = "current"; host.claim_mode = "error"
         failed_claim = run("worker_next.py", {**worker_args, "request_id": "fixture-claim-error"})
         assert not failed_claim["executable"] and not failed_claim["claim"]["ok"]
@@ -297,7 +315,7 @@ def guest_checks(binary_path):
         planned = run("plan_goal.py", plan_args)
         planned_retry = run("plan_goal.py", plan_args)
         assert planned["value"]["synthetic_operation_count"] == 3 and planned_retry["receipt"]["replayed"]
-    return {"versions": versions, "fresh_sessions": len(results), "distinct_scripts": len(set(results)), "worker_branches": 6, "synthetic_mutation_replays": host.replays, "scope": "Actual Monty interpreter; synthetic host responses only. Not Rust/SQLite/domain integration."}
+    return {"versions": versions, "fresh_sessions": len(results), "distinct_scripts": len(set(results)), "worker_branches": 7, "synthetic_mutation_replays": host.replays, "scope": "Actual Monty interpreter; synthetic host responses only. Not Rust/SQLite/domain integration."}
 
 
 def main():

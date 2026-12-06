@@ -21,13 +21,18 @@
     },
     {
       "path": "README.md",
-      "bytes": 5094,
-      "sha256": "00e9b64d5baa9b5646855538c4f0a4f5eecab69a003ed6852da5f4ff9d33949f"
+      "bytes": 4880,
+      "sha256": "6d199994d40be563f07d0c8bb4b36d664f9e54d79e196598ccd57937ac4839b8"
+    },
+    {
+      "path": "context-vault-coordination-addendum.md",
+      "bytes": 25827,
+      "sha256": "c12f56eb69ab895a1d28925025efa64ab6c6b05e7e70c88770b5c19ae7be0365"
     },
     {
       "path": "contracts/README.md",
-      "bytes": 4241,
-      "sha256": "5388d66079cd3ca8ccaee38e0ab9769e4fe95b3463fc0dee290339836c5fc1dd"
+      "bytes": 4500,
+      "sha256": "08a25a25d26960927ced1c5a6f5e04556b188642712010f2d8e1eddd4c28e40d"
     },
     {
       "path": "contracts/batch.schema.json",
@@ -36,8 +41,8 @@
     },
     {
       "path": "contracts/context_api.pyi",
-      "bytes": 4630,
-      "sha256": "07c5c03961a49e7196c8f4b49d928f53677d0dfe9db0059b9b251e0400a7c63c"
+      "bytes": 4665,
+      "sha256": "d7c07ae2d77ad156c3f1af3ef88ff8963a4779caa18f83fc0fb2de178acb825d"
     },
     {
       "path": "contracts/record.schema.json",
@@ -61,18 +66,18 @@
     },
     {
       "path": "docs/03-api-and-execution.md",
-      "bytes": 23570,
-      "sha256": "f0ad11eac8398e0dec5a925bcf2a2464e4054cdb685d3f29ce5988ebfe988695"
+      "bytes": 24173,
+      "sha256": "3d1adc1db14755e83e47c66a6739c7733bee12b99803826cd130d35ff33fa559"
     },
     {
       "path": "docs/04-storage-and-workers.md",
-      "bytes": 19016,
-      "sha256": "97b6908bb8aed9a4469fd16210f62f18509e52d8606261d6d6377c2ae265e5ac"
+      "bytes": 19282,
+      "sha256": "ddcb6bbcad758e84876ef4466889dd97e5c024a20a85047fc48331ad5a718ed0"
     },
     {
       "path": "docs/05-files-and-delivery.md",
-      "bytes": 13449,
-      "sha256": "c3ebbe048b2d1229b8f0665487f2081fad8b232e33ea2b7a90c8192a872109fb"
+      "bytes": 13433,
+      "sha256": "f90cee27253443b4b0534366910b5f4067a4898719ed1f1776df1342a1db86d5"
     },
     {
       "path": "docs/06-rust-runtime.md",
@@ -91,8 +96,8 @@
     },
     {
       "path": "examples/README.md",
-      "bytes": 3495,
-      "sha256": "8dc1011eef360cb8c2c209b8ae37e1050ba6f350775af61a1141499b6a0cf61f"
+      "bytes": 3464,
+      "sha256": "401fd11e901c20eb8add0b9c614cdbe7c38d48909c8a744eab516d777c235d2e"
     },
     {
       "path": "examples/assessment.py",
@@ -146,8 +151,8 @@
     },
     {
       "path": "examples/worker_next.py",
-      "bytes": 819,
-      "sha256": "05459d43df11e5f42a4482c3eb10115d8e607def3ce170310d5f186af2e1ce3e"
+      "bytes": 1176,
+      "sha256": "9af2e119c866ea743201d7265207a21e3d82ff33786026142dde8a9b6e36f9bf"
     },
     {
       "path": "reviews/FINAL_REVIEW.md",
@@ -226,8 +231,8 @@
     },
     {
       "path": "validation/validate_package.py",
-      "bytes": 18027,
-      "sha256": "2f9a8d9a22dd731882917137d258226379f85632a8be7f0209764c4b4328f61d"
+      "bytes": 19251,
+      "sha256": "8776b0a444c37e0ffefac5e081903267f54448ee5de9a6c813b461ecaff00078"
     }
   ]
 }

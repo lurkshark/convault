@@ -140,6 +140,9 @@ target/debug/cv run --vault "$work_dir/vault" --actor worker-a --allow read,work
 Inspect the execution report's `value.executable` before acting. A successful
 empty poll has a null claim. Use a fresh request ID for the next poll. When a
 reply is lost, retry the original poll with the same actor and arguments.
+For a Task-specific allocation, pass its exact pre-claim `task_ref` in the
+poll arguments with `worker.next` revision 2. If the Task changes or becomes
+ineligible before the claim, the poll returns empty.
 The builtin replays its receipt, checks the attempt's current ownership and
 reads a context pack with a default budget of 64 KiB. The optional
 `max_bytes` argument sets the budget up to 256 KiB. A failed context read
