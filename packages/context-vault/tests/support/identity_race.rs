@@ -160,11 +160,32 @@ async fn assert_receipts(
 }
 
 async fn race(case: &VaultCase, first: &Value, second: &Value) -> (Value, Value) {
-    let first_worker = gated_worker(case, "first", first["request_id"].as_str().unwrap());
-    let second_worker = gated_worker(case, "second", second["request_id"].as_str().unwrap());
-    let first_child = contender(case, ACTOR, first, &first_worker);
-    let second_child = contender(case, EDITOR, second, &second_worker);
-    assert_ne!(first_child.id(), second_child.id());
+    let [first, second] =
+        race_work_callbacks(case, CREATE, [(ACTOR, first), (EDITOR, second)], &[]).await;
+    (first["value"].clone(), second["value"].clone())
+}
+
+pub(super) async fn race_work_callbacks(
+    case: &VaultCase,
+    script: &str,
+    [(first_actor, first), (second_actor, second)]: [(&str, &Value); 2],
+    environment: &[(&str, &str)],
+) -> [Value; 2] {
+    let race = case.next_file.fetch_add(1, Ordering::Relaxed);
+    let release = format!("race-release-{race}");
+    let first_worker = gated_worker(case, &format!("first-{race}"), first, &release);
+    let second_worker = gated_worker(case, &format!("second-{race}"), second, &release);
+    let contender = |actor, args, worker| {
+        case.command(actor, &[Work], script, args, worker)
+            .envs(environment.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start independent cv process")
+    };
+    let first_child = contender(first_actor, first, &first_worker);
+    let second_child = contender(second_actor, second, &second_worker);
+    assert_ne!(first_child.id().unwrap(), second_child.id().unwrap());
     let one = first_child.wait_with_output();
     let two = second_child.wait_with_output();
     tokio::pin!(one, two);
@@ -176,30 +197,22 @@ async fn race(case: &VaultCase, first: &Value, second: &Value) -> (Value, Value)
     };
     tokio::select! {
         () = ready => {}
-        output = &mut one => panic!("first cv exited before both creates were ready: {output:?}"),
-        output = &mut two => panic!("second cv exited before both creates were ready: {output:?}"),
-        () = sleep(Duration::from_secs(4)) => panic!("both create callbacks did not arrive"),
+        output = &mut one => panic!("first cv exited before both callbacks were ready: {:?}", execution_report(output.unwrap())),
+        output = &mut two => panic!("second cv exited before both callbacks were ready: {:?}", execution_report(output.unwrap())),
+        () = sleep(Duration::from_secs(4)) => panic!("both work callbacks did not arrive"),
     }
 
-    // Each worker has already emitted the create callback. A shared gate releases both.
-    fs::write(case.root.join("race-release"), "").unwrap();
+    // Each worker has already emitted its callback. A shared gate releases both.
+    fs::write(case.root.join(release), "").unwrap();
     let (one, two) = timeout(PROCESS_BUDGET, async { tokio::join!(one, two) })
         .await
-        .expect("bounded synchronized creation");
+        .expect("bounded synchronized work callbacks");
     let completed = |output| {
         let report = execution_report(output);
         assert_eq!(report["status"], "completed", "{report}");
-        report["value"].clone()
+        report
     };
-    (completed(one.unwrap()), completed(two.unwrap()))
-}
-
-fn contender(case: &VaultCase, actor: &str, args: &Value, worker: &Path) -> tokio::process::Child {
-    case.command(actor, &[Work], CREATE, args, worker)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start independent cv process")
+    [completed(one.unwrap()), completed(two.unwrap())]
 }
 
 async fn wait_at_callback(worker: &Path) {
@@ -209,7 +222,13 @@ async fn wait_at_callback(worker: &Path) {
     }
 }
 
-fn gated_worker(case: &VaultCase, name: &str, request: &str) -> PathBuf {
+fn gated_worker(case: &VaultCase, name: &str, args: &Value, release: &str) -> PathBuf {
+    let request = args["request_id"].as_str().unwrap();
+    assert!(
+        request
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    );
     let wrapper = case.root.join(name);
     symlink(worker(), wrapper.with_extension("real")).unwrap();
     fs::write(
@@ -229,7 +248,7 @@ fn gated_worker(case: &VaultCase, name: &str, request: &str) -> PathBuf {
 if [ "$1" = --version ]; then
     exec "$0.real" "$@"
 fi
-python3 "$0.py" "$0" {request} "${{0%/*}}/race-release" < "$0.pipe" &
+python3 "$0.py" "$0" "{request}" "${{0%/*}}/{release}" < "$0.pipe" &
 exec "$0.real" "$@" > "$0.pipe"
 "#,
     );
