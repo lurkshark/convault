@@ -52,7 +52,7 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
             &["expected_revision", "changes", "request_id"],
         ),
         Operation::GetItem => (&["item_id"], &["revision"]),
-        Operation::GetContext => (&["item_id"], &["max_bytes"]),
+        Operation::GetContext => (&["item_id"], &["max_bytes", "summary"]),
         Operation::LookupWork => (&["kind", "work_key"], &["goal_id"]),
         Operation::ListItems => (&[], &["filters", "limit", "cursor", "with_check_time"]),
         Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
@@ -317,9 +317,14 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
                 .filter(|kind| matches!(kind, Kind::Task | Kind::Concern | Kind::Goal))
                 .ok_or_else(|| invalid("expected a Task, Concern, or Goal ID"))?;
             let max_bytes = args.integer_or_default("max_bytes", 65_536)?;
+            let summary = args.optional_flag("summary")?;
+            if summary && kind != Kind::Concern {
+                return Err(invalid("context summary requires a Concern ID"));
+            }
             Ok(Call::GetContext {
                 id,
                 kind,
+                summary,
                 max_bytes: u64::try_from(max_bytes)
                     .map_err(|_| invalid("max_bytes must be nonnegative"))?,
             })

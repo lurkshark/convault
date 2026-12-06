@@ -21,13 +21,13 @@ def page_section(page: dict[str, Any], items: list[Any], detail_omitted: bool) -
     }
 
 
-def source_section(started_at: str) -> dict[str, Any]:
+def source_section() -> dict[str, Any]:
     streams = args.get("streams", [])
     offset = args.get("source_offset", 0)
     end = min(offset + args.get("source_limit", 2), len(streams))
     items: list[Any] = []
     incomplete = end < len(streams)
-    checked_at = started_at
+    checked_at: str | None = None
     for scope in streams[offset:end]:
         reply = ctx.get_source_progress(
             scope["source_id"], stream=scope["stream"], purpose=scope.get("purpose", "routine"),
@@ -152,15 +152,13 @@ def concern_section() -> dict[str, Any]:
     detail_omitted = False
     for item in page["items"]:
         listed_ref = ref(item)
-        context = ctx.get_context(listed_ref["id"], max_bytes=65536)
+        context = ctx.get_context(listed_ref["id"], max_bytes=65536, summary=True)
         if context["ok"]:
             pack = context["value"]
             items.append({
-                "listed_ref": listed_ref, "ref": pack["subject_ref"], "state": pack["items"][0]["state"],
-                "title": pack["items"][0]["title"], "summary": pack["items"][0].get("summary"),
-                "snapshot_seq": pack["snapshot_seq"],
-                "linked_goals": [{"ref": ref(link), "state": link["state"]}
-                                 for link in pack["items"] if link["kind"] == "goal"],
+                "listed_ref": listed_ref, "ref": pack["subject_ref"], "state": pack["state"],
+                "title": pack["title"], "summary": pack["summary"], "checked_at": pack["checked_at"],
+                "snapshot_seq": pack["snapshot_seq"], "linked_goals": pack["linked_goals"],
                 "omissions": pack["omissions"],
             })
             detail_omitted = detail_omitted or len(pack["omissions"]) > 0
@@ -201,7 +199,7 @@ else:
         "omitted_sections": omitted,
     }
     if "sources" in selected:
-        result["sources"] = source_section(guidance["value"]["checked_at"])
+        result["sources"] = source_section()
     if "goals" in selected:
         result.update(goal_sections())
     if "concerns" in selected:

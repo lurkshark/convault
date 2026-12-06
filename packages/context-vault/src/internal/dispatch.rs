@@ -111,8 +111,9 @@ pub(super) fn call(
             id,
             kind,
             max_bytes,
+            summary,
         } => {
-            return queried(store.get_context(&id, kind, max_bytes));
+            return queried(store.get_context(&id, kind, max_bytes, summary));
         }
         Call::GetSourceProgress {
             scope,
@@ -429,6 +430,7 @@ enum Call {
         id: String,
         kind: Kind,
         max_bytes: u64,
+        summary: bool,
     },
     GetSourceProgress {
         scope: Value,
