@@ -140,6 +140,9 @@ Transfer commands MUST reject duplicate JSON argument members without publishing
 ### CV-043
 Reading an exact Source stream scope MUST independently expose the latest scan and latest known complete coverage with attribution, compatibility with the current Source, and the existing checkpoint even when a newer capture is partial or unavailable or the Source has changed.
 
+### CV-044
+Goal context MUST report snapshot-coherent, exact all-Task totals and bounded, token-free Task details with usable omissions. Goal and Task context MUST expose applicable authored blocking evidence with provenance and identify unknown explanations.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.

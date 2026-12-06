@@ -1,3 +1,6 @@
+#[path = "context/goal.rs"]
+mod goal;
+
 use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, Row, Statement, params};
@@ -36,6 +39,7 @@ impl Store {
         let pack = match kind {
             Kind::Task => task_context(&tx, &subject, guidance, snapshot_seq, limit)?,
             Kind::Concern => concern_context(&tx, &subject, guidance, snapshot_seq, limit)?,
+            Kind::Goal => goal::context(&tx, &subject, guidance, snapshot_seq, limit)?,
             _ => unreachable!("validated context subject kind"),
         };
         tx.commit()?;
@@ -44,6 +48,7 @@ impl Store {
                 "BUDGET_EXCEEDED",
                 match kind {
                     Kind::Concern => "mandatory Concern context exceeds its byte or nesting budget",
+                    Kind::Goal => "mandatory Goal context exceeds its byte budget",
                     _ => "mandatory Task context exceeds its byte budget",
                 },
             )
@@ -73,6 +78,7 @@ fn task_context(
         "claim_pins": claim_pins,
         "open_attempt": open_attempt,
         "prior_attempt_count": attempt_count,
+        "blocker": goal::blocker(db, task)?,
         "prior_attempts": [],
         "dependency_results": [],
         "items": [task, &goal],
@@ -85,7 +91,7 @@ fn task_context(
         attempts: attempt_count,
         evidence: evidence_count,
         dependencies: dependencies.len() as u64,
-        items: 0,
+        ..Omissions::default()
     };
     bounded_pack(&mandatory, limit, omissions, |pack| {
         pack.read_attempts(db, vault_id, task_id, &open_attempt)?;
@@ -244,6 +250,7 @@ struct Omissions {
     evidence: u64,
     dependencies: u64,
     items: u64,
+    tasks: u64,
 }
 
 impl Pack {
@@ -440,6 +447,7 @@ impl Pack {
             ("evidence", self.omitted.evidence),
             ("dependency_results", self.omitted.dependencies),
             ("items", self.omitted.items),
+            ("tasks", self.omitted.tasks),
         ]
         .into_iter()
         .filter(|&(_, count)| count > 0)

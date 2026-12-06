@@ -181,7 +181,7 @@ fn current_guidance_revision(tx: &Transaction<'_>) -> Result<i64, VaultError> {
     )
 }
 
-fn before_expiry(expires_at: &str, now: &UtcInstant) -> bool {
+pub(super) fn before_expiry(expires_at: &str, now: &UtcInstant) -> bool {
     expires_at.trim_end_matches('Z') > now.sort_key()
 }
 

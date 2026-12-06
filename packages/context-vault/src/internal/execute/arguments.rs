@@ -307,8 +307,8 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         Operation::GetContext => {
             let id = args.item_id()?;
             let kind = Kind::from_id(&id)
-                .filter(|kind| matches!(kind, Kind::Task | Kind::Concern))
-                .ok_or_else(|| invalid("expected a Task or Concern ID"))?;
+                .filter(|kind| matches!(kind, Kind::Task | Kind::Concern | Kind::Goal))
+                .ok_or_else(|| invalid("expected a Task, Concern, or Goal ID"))?;
             let max_bytes = args.integer_or_default("max_bytes", 65_536)?;
             Ok(Call::GetContext {
                 id,

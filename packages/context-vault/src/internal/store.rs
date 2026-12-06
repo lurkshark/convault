@@ -45,7 +45,7 @@ pub(super) use records::Kind;
 
 const DATABASE_FILE: &str = "vault.sqlite3";
 const APPLICATION_ID: i32 = 0x4356_4c54;
-const SCHEMA_VERSION: u32 = 13;
+const SCHEMA_VERSION: u32 = 14;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_BUSY_TIMEOUT_MS: u32 = 5_000;
 
@@ -378,6 +378,18 @@ fn migrate(tx: &rusqlite::Transaction<'_>, version: u32) -> Result<(), VaultErro
     if version < 13 {
         scripts::migrate(tx)?;
         tx.pragma_update(None, "user_version", 13)?;
+    }
+    if version < 14 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_blocking_notes (
+                 event_seq INTEGER PRIMARY KEY REFERENCES vault_events (seq),
+                 note TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS task_state_events ON vault_events (id, seq DESC)
+                 WHERE subject_type = 'item' AND kind = 'task'
+                   AND change IN ('create', 'state_change');",
+        )?;
+        tx.pragma_update(None, "user_version", 14)?;
     }
     Ok(())
 }

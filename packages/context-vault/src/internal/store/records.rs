@@ -283,14 +283,7 @@ impl Mutation {
                 if revoke_claim {
                     claims::revoke(tx, actor, item, &state, &note)
                 } else {
-                    set_state(
-                        tx,
-                        actor,
-                        item,
-                        &state,
-                        replacement_ref,
-                        reconcile.then_some(note.as_str()),
-                    )
+                    set_state(tx, actor, item, &state, replacement_ref, &note, reconcile)
                 }
             }),
         }
@@ -573,8 +566,10 @@ fn set_state(
     mut item: Value,
     state: &str,
     replacement_ref: Value,
-    reconciliation_note: Option<&str>,
+    note: &str,
+    reconcile: bool,
 ) -> Staged {
+    let reconciliation_note = reconcile.then_some(note);
     let held = super::recovery::held(&item);
     if held && reconciliation_note.is_none() && item["state"] != state {
         return Ok(Err(restore_hold()));
@@ -648,7 +643,14 @@ fn set_state(
     if let Some(note) = reconciliation_note {
         record_reconciliation(tx, actor, &mut item, note)?;
     }
-    update(tx, actor, item, "state_change")
+    let (value, seq) = update_at(tx, actor, item, "state_change", &timestamp(tx)?)?;
+    if kind == Kind::Task && state == "blocked" && !note.trim().is_empty() {
+        tx.execute(
+            "INSERT INTO task_blocking_notes (event_seq, note) VALUES (?1, ?2)",
+            params![seq, note],
+        )?;
+    }
+    Ok(Ok((value, Some(seq))))
 }
 
 fn restore_hold() -> DomainError {
