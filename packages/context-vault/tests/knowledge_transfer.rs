@@ -159,12 +159,47 @@ fn test_cv_036_exports_exact_refs_or_visible_omissions_and_keeps_existing_output
         true,
     );
     assert!(!partial.join(history).exists());
-    let manifest = fs::read_to_string(partial.join("manifest.json")).unwrap();
-    assert!(manifest.contains("omitted"), "{manifest}");
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(partial.join("manifest.json")).unwrap()).unwrap();
+    let expected = json!({"relation":"basis","ref":capture["ref"],"status":"omitted"});
+    let assessment_path = format!("history/{}/1.md", assessment["ref"]["id"].as_str().unwrap());
+    let entry = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == assessment_path)
+        .unwrap();
     assert!(
-        manifest.contains(capture["ref"]["id"].as_str().unwrap()),
+        entry["references"].as_array().unwrap().contains(&expected),
         "{manifest}"
     );
+    let doc = fs::read_to_string(partial.join(assessment_path)).unwrap();
+    let frontmatter: Value = serde_json::from_str(doc.lines().nth(1).unwrap()).unwrap();
+    assert!(
+        frontmatter["knowledge_reference_resolution"]
+            .as_array()
+            .unwrap()
+            .contains(&expected),
+        "{doc}"
+    );
+
+    let records: Vec<_> = (0..65)
+        .map(|index| {
+            case.create(
+                "observation",
+                &format!("selection-{index}"),
+                "Bounded selection",
+                json!({}),
+            )["ref"]
+                .clone()
+        })
+        .collect();
+    let at_limit = case.root.join("at-limit");
+    case.export(&json!({"items":&records[..64]}), &at_limit, true);
+    let oversized = case.root.join("oversized");
+    let denied = case.export(&json!({"items":records}), &oversized, false);
+    assert_eq!(denied["error"]["code"], "BUDGET_EXCEEDED");
+    assert!(!oversized.exists());
 
     let missing = case.root.join("missing");
     let mut invalid_ref = capture["ref"].clone();
