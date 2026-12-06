@@ -3,7 +3,7 @@ use std::{path::Path, process::Command};
 use serde_json::{Value, json};
 
 #[test]
-fn test_cv_047_bounded_coordination_and_restart() {
+fn test_cv_047_cv_049_bounded_coordination_and_restart() {
     let recipe = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/internal/scheduled_coordination");
     let run = Command::new("python3")
         .arg("-IB")
@@ -21,6 +21,7 @@ fn test_cv_047_bounded_coordination_and_restart() {
     let first = &report["cycles"][0];
     assert_eq!(first["goals"]["completed"], json!(["incident"]));
     assert_eq!(first["tasks"]["completed"], json!(["verify"]));
+    assert_eq!(first["tasks"]["unallocated_task_state"], "ready");
     assert_eq!(first["sources"]["latest"], "partial");
     assert_eq!(first["sources"]["last_complete"], "baseline");
     assert_eq!(first["feed"]["checkpoint_version"], 0);

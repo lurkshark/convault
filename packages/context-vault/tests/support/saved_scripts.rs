@@ -271,6 +271,9 @@ async fn test_cv_034_bounds_catalog_by_record_count_and_encoded_bytes() {
     }
     let budget = FixtureLimits::default().max_result_bytes;
     assert!(source_bytes > budget);
+    let worker_revision = read(&case, "read_script", &json!({"alias": "worker.next"}))["revision"]
+        .as_i64()
+        .unwrap();
 
     for limit in [1, 200] {
         let mut args = json!({"limit": limit});
@@ -288,7 +291,12 @@ async fn test_cv_034_bounds_catalog_by_record_count_and_encoded_bytes() {
             for entry in entries {
                 let alias = entry["alias"].as_str().unwrap();
                 assert!(seen.insert(alias.to_owned()), "duplicate alias {alias}");
-                assert_eq!(entry["revision"].as_i64(), Some(1));
+                let revision = if alias == "worker.next" {
+                    worker_revision
+                } else {
+                    1
+                };
+                assert_eq!(entry["revision"].as_i64(), Some(revision));
                 if alias.starts_with("catalog-") {
                     assert!(entry["code"] == source, "source changed for {alias}");
                 }
@@ -677,6 +685,9 @@ raise ValueError("guest failure")
 #[tokio::test]
 async fn test_cv_035_builtin_runs_keep_revisions_argument_rules_and_caller_grants() {
     let case = initialized();
+    let worker_revision = read(&case, "read_script", &json!({"alias": "worker.next"}))["revision"]
+        .as_i64()
+        .unwrap();
     let worker_args = json!({"capabilities": [], "request_id": "empty-poll"});
     let mut extra_worker_arg = worker_args.clone();
     extra_worker_arg["lease_seconds"] = json!(60);
@@ -693,13 +704,18 @@ async fn test_cv_035_builtin_runs_keep_revisions_argument_rules_and_caller_grant
         ("planner.inbox", missing_planner_arg),
     ] {
         let failed = named(&case, alias, "read,work,policy", &args).await;
-        assert_resolved(&failed, alias, 1, "failed");
+        let revision = if alias == "worker.next" {
+            worker_revision
+        } else {
+            1
+        };
+        assert_resolved(&failed, alias, revision, "failed");
         assert_eq!(failed["error"]["code"], "VALIDATION_ERROR");
         assert_eq!(failed["receipts"], json!([]));
     }
 
     let denied = named(&case, "worker.next", "read,policy", &worker_args).await;
-    assert_resolved(&denied, "worker.next", 1, "completed");
+    assert_resolved(&denied, "worker.next", worker_revision, "completed");
     assert_error(&denied["value"]["claim"], "CAPABILITY_DENIED");
     let mut pinned = named_command(&case, "worker.next", "work", &worker_args);
     pinned.args(["--revision", "1"]);
@@ -721,6 +737,56 @@ async fn test_cv_035_builtin_runs_keep_revisions_argument_rules_and_caller_grant
     assert_eq!(read_value(&allowed["value"]["changes"])["items"], json!([]));
     assert_eq!(allowed["receipts"], json!([]));
     assert_eq!(case.events().await, json!([]));
+}
+
+#[tokio::test]
+async fn test_cv_049_worker_next_scopes_claims_and_replays_legacy_empty_polls() {
+    let case = initialized();
+    let old_args = json!({"capabilities": [], "request_id": "legacy-empty"});
+    let mut pinned = named_command(&case, "worker.next", "read,work", &old_args);
+    pinned.args(["--revision", "1"]);
+    let old = named_report(&mut pinned).await;
+    assert_resolved(&old, "worker.next", 1, "completed");
+    assert_eq!(success(&old["value"]["claim"]), &Value::Null);
+
+    let goal = case
+        .create(
+            Work,
+            "goal",
+            json!({"basis": [], "concern_refs": []}),
+            json!({"work_key": "allocated"}),
+        )
+        .await;
+    let fields = json!({"goal_id": goal["ref"]["id"], "basis": [], "dependencies": [],
+                        "required_capabilities": [], "priority": 0});
+    case.create(Work, "task", fields.clone(), json!({"work_key":"other"}))
+        .await;
+    let selected = case
+        .create(Work, "task", fields, json!({"work_key":"selected"}))
+        .await;
+
+    let replay = named(&case, "worker.next", "read,work", &old_args).await;
+    assert_resolved(&replay, "worker.next", 2, "completed");
+    assert_eq!(success(&replay["value"]["claim"]), &Value::Null);
+    assert_eq!(replay["value"]["claim"]["receipt"]["replayed"], true);
+
+    let args = json!({"capabilities": [], "request_id": "scoped", "task_ref": selected["ref"]});
+    let mut legacy_with_scope = named_command(&case, "worker.next", "read,work", &args);
+    legacy_with_scope.args(["--revision", "1"]);
+    let rejected = named_report(&mut legacy_with_scope).await;
+    assert_resolved(&rejected, "worker.next", 1, "failed");
+    assert_eq!(rejected["error"]["code"], "VALIDATION_ERROR");
+    assert_eq!(rejected["receipts"], json!([]));
+
+    let current = named(&case, "worker.next", "read,work", &args).await;
+    assert_resolved(&current, "worker.next", 2, "completed");
+    let value = &current["value"];
+    assert_eq!(value["executable"], true);
+    let claim = success(&value["claim"]);
+    assert_eq!(claim["task_ref"]["id"], selected["ref"]["id"]);
+    assert_eq!(value["status"]["value"]["owned_by_caller"], true);
+    assert_eq!(value["status"]["value"]["status"], "current");
+    assert_eq!(success(&value["context"])["subject_ref"], claim["task_ref"]);
 }
 
 #[tokio::test]

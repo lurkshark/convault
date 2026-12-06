@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T190441-85995fd08eecad84f6376ea8
 ---
 
 ## Motivation
@@ -34,3 +36,7 @@ The latest `worker.next` MUST support the exact Task selector and preserve the l
 ## Removed
 
 ## Decisions
+## Provenance
+
+- evals 2026-12-06T19:06:33.247875Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=223 failing=3 passing=220
+

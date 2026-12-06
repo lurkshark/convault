@@ -689,6 +689,55 @@ async fn test_cv_018_rejects_cross_goal_dependencies_and_cycles_without_effects(
     assert_eq!(case.events().await, baseline);
 }
 
+#[tokio::test]
+async fn test_cv_048_claim_binds_the_checked_task_revision_and_replays_it() {
+    let case = initialized();
+    let goal = make_goal(&case, "allocation");
+    let other_goal = make_goal(&case, "other-allocation");
+    let fallback = make_task(&case, &goal, "first", json!({"priority": 10}), json!({}));
+    let selected = make_task(&case, &goal, "selected", json!({}), json!({}));
+    let mut args = poll("allocated-task");
+    args["task_ref"] = selected["ref"].clone();
+    let claim = |args: &Value| direct(&case, ACTOR, &[Work], "claim_next_task", args);
+
+    for reference in [json!({"id": id(&selected)}), goal["ref"].clone(), {
+        let mut foreign = selected["ref"].clone();
+        foreign["vault_id"] = json!("foreign");
+        foreign
+    }] {
+        let mut invalid = args.clone();
+        invalid["task_ref"] = reference;
+        assert_error(&claim(&invalid), "VALIDATION_ERROR");
+    }
+    let mut outside_goal = args.clone();
+    outside_goal["request_id"] = json!("other-goal");
+    outside_goal["goal_id"] = other_goal["ref"]["id"].clone();
+    assert_eq!(success(&claim(&outside_goal)), &Value::Null);
+
+    let first = claim(&args);
+    let claimed = success(&first);
+    assert_eq!(claimed["task_ref"]["id"], selected["ref"]["id"]);
+    assert_eq!(claimed["attempt_number"], 1);
+    let after_claim = case.events().await;
+    let replay = claim(&args);
+    assert_eq!(success(&replay), claimed);
+    assert_eq!(replay["receipt"]["replayed"], true);
+    let mut changed = args.clone();
+    changed["task_ref"] = fallback["ref"].clone();
+    assert_error(&claim(&changed), "IDEMPOTENCY_CONFLICT");
+
+    args["request_id"] = json!("stale-task-revision");
+    assert_eq!(success(&claim(&args)), &Value::Null);
+    args["request_id"] = json!("still-owned");
+    args["task_ref"] = claimed["task_ref"].clone();
+    assert_eq!(success(&claim(&args)), &Value::Null);
+    assert_eq!(case.events().await, after_claim);
+    assert_eq!(
+        case.get(id(&fallback), None).await["item"]["state"],
+        "ready"
+    );
+}
+
 fn initialized() -> VaultCase {
     let case = VaultCase::new();
     VaultStore::initialize(&case.vault).unwrap();
