@@ -48,12 +48,15 @@ Inspect the execution report's `value.executable` before acting. A successful
 empty poll has a null claim. Use a fresh request ID for the next poll. When a
 reply is lost, retry the original poll with the same actor and arguments.
 The builtin replays its receipt, checks the attempt's current ownership and
-reads a bounded context pack. A failed context read leaves the claim
-recoverable. Keep the token with its owner.
+reads a context pack with a default budget of 64 KiB. The optional
+`max_bytes` argument sets the budget up to 256 KiB. A failed context read
+leaves the claim recoverable. Keep the token with its owner.
 
 Before submitting a draft, record the intended provider marker as attempt
-evidence. After an interruption, the successor can read the prior attempt,
-find the draft by its marker and verify the URL against late evidence.
+evidence. A worker restarting within its lease can recover that marker from
+`open_attempt.evidence` in the context pack. After lease replacement, the
+successor can find the marker under `prior_attempts`, look up the draft and
+verify the URL against late evidence.
 Completing the Task preserves those exact evidence refs. A separate
 `finish_goal` call evaluates the Goal against a specific guidance revision.
 [Interrupted draft walkthrough](evidence/m2-interrupted-action.md)

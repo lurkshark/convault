@@ -1,6 +1,6 @@
 # Interrupted draft PR
 
-This run used independent `cv` processes, a real Monty 1.7.0 worker and vault
+The original milestone run at `13e5e50` used independent `cv` processes, a real Monty 1.7.0 worker and vault
 `5807f084ee5fda82213a584df9956608` on macOS arm64. A separate local SQLite database
 simulated the draft provider. The runner controlled lease time through the
 host process environment, `CV_TEST_NOW`.
@@ -72,6 +72,20 @@ evaluated Goal, its terminal revision and the late Observation validated
 against the handoff's 0.4 record schema.
 [Goal evaluation evals](../packages/context-vault/tests/support/evaluate_finished_goal.rs)
 
+## Review checks
+
+| Check | Result through independent CLI processes |
+| --- | --- |
+| Resume before lease expiry (CV-023) | An owner recorded a pending marker, then restarted with the original poll ID. The replay returned executable work, the open attempt's evidence and the exact revision 1 Observation after it had advanced to revision 2. [Open-attempt evals](../packages/context-vault/tests/support/recover_open_attempt_evidence.rs) |
+| Revoke during context retrieval (CV-020) | The first process stopped at the Monty `get_context` callback after its first ownership check. A second process revoked the claim and blocked the Task. On resuming, the first process reported `revoked`, `recovery_required=true` and `executable=false`. |
+| Context ceiling (CV-024) | With a 500,000-byte request, the pack omitted one optional record and reported the omission. When mandatory records exceeded 256 KiB, the same poll returned `BUDGET_EXCEEDED` with its original claim. [Context limit evals](../packages/context-vault/tests/support/cap_task_context.rs) |
+| Canonical completion body (CV-025) | For both Task and Goal, 262,145 UTF-8 bytes including the generated heading returned `VALIDATION_ERROR`. The same request ID then succeeded at exactly 262,144 bytes. The rejected Task completion retained current ownership. [Task boundary](../packages/context-vault/tests/support/settle_worker_attempt.rs) · [Goal boundary](../packages/context-vault/tests/support/evaluate_finished_goal.rs) |
+| Recoverable receipt (CV-026) | JSON escaping made a Goal completion reply exceed the fixed callback budget while the Markdown still fit its limit. The call returned `BUDGET_EXCEEDED` and left the Goal at revision 1 with no receipt. A shorter note under the same key committed revision 2. Both replay and receipt lookup returned its exact ref. [Receipt boundary and historical replay](../packages/context-vault/tests/support/keep_worker_receipts_deliverable.rs) |
+
+The interrupted-draft scenario also passed again after these changes. Two
+workers raced, the old token returned `CLAIM_NOT_CURRENT`, the successor reused
+one provider draft, and the planner committed Goal revision 5.
+
 ## Reproduce the checks
 
 From the checkout with the matching worker installed, run the spec-linked
@@ -79,5 +93,5 @@ integration evals. They create temporary vaults and a local provider fixture.
 
 ```sh
 export MONTY_BINARY=/absolute/path/to/monty
-cargo nextest run --locked --offline --workspace -E 'test(/test_cv_0(18|19|20|21|22)_/)'
+cargo nextest run --locked --offline --workspace -E 'test(/test_cv_0(1[89]|2[0-6])_/)'
 ```

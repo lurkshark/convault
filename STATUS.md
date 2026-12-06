@@ -25,12 +25,17 @@ planner evaluated the verified draft and pinned the evidence.
 | CV-019, CV-020, CV-022 | The old owner could report the late URL. Its completion failed. The successor found one provider draft and recovered from an impossible context budget with the same claim. [Recovery, exact history and retry results](evidence/m2-interrupted-action.md#recovery) |
 | CV-021 | Stale Goal and guidance versions each failed. The accepted terminal Goal pinned its pre-transition revision, guidance, completed Task and the original late Observation. [Goal evaluation results](evidence/m2-interrupted-action.md#goal-evaluation) |
 
+The M2 review added CV-023 through CV-026. A restarting worker recovered
+its open attempt’s exact evidence. Boundary checks confirmed that a failed
+context read preserved the claim and an oversized completion preserved
+the work for retry. [Review results](evidence/m2-interrupted-action.md#review-checks)
+
 A schema 6 vault created with the M1 binary retained its vault ID, epoch, exact
 Task and original creation receipt after upgrade to schema 7. The worker then
 claimed that Task. After upgrade to schema 8, the same worker renewed and
 released its claim. [Claim and migration change](changes/archive/0015-claim-eligible-work.md) · [Settlement change](changes/archive/0016-settle-worker-attempt.md)
 
-All 126 workspace evals passed with zero skipped on macOS 26.5.1 arm64,
+All 142 workspace evals passed with zero skipped on macOS 26.5.1 arm64,
 Rust 1.98.0, Monty 1.7.0 and SQLite 3.54.1. This includes all 99 M0/M1
 evals. Formatting, strict Clippy and full Fireweed CI passed, including
 boundaries, commit history and doctor canaries. The Fireweed queue was empty. Fireweed reported advisory length warnings for
