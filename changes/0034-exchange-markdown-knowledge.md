@@ -1,5 +1,4 @@
 ---
-blocked: 'audit verification failed after 2 attempts: malformed audit submission: - CV-036: "a bounded manifest"'
 module: context-vault
 phase: audit
 run: 20261206T071227-65087a6f75ba8fdcaaeccc20
