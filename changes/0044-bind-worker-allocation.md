@@ -1,0 +1,36 @@
+---
+module: context-vault
+---
+
+## Motivation
+
+The coordination addendum assigns Task retry limits and allocation scope to
+the runner. An eligible Task can change after the runner reads its attempt
+count. A poll that selects from the queue at claim time can take a different
+Task or create another attempt after the checked revision has changed.
+
+## Interface
+
+`claim_next_task` and the latest `worker.next` accept an optional exact local
+Task `task_ref`. The Task must meet ordinary eligibility and any supplied
+Goal scope. A stale, missing or ineligible selection returns a successful
+empty poll without changing work or falling through to another Task. Reject
+malformed and foreign refs with `VALIDATION_ERROR`. A matching retry replays
+the original outcome. Changing a valid selector on the same request yields
+`IDEMPOTENCY_CONFLICT`. Existing unscoped receipts and `worker.next` revision 1
+remain usable. The scheduled recipe journals and submits the exact Task it
+checked against the allocation budget.
+
+## Added
+
+### CV-048
+Callers MUST be able to restrict a new claim to one eligible current Task revision atomically. An unavailable selection returns an empty poll. Invalid selectors fail validation. Poll receipts bind the selector and preserve earlier unscoped outcomes.
+
+### CV-049
+The latest `worker.next` MUST support the exact Task selector and preserve the live ownership and context checks. Revision 1 remains runnable with its original unscoped interface. The scheduled recipe MUST constrain new polls to the Task revision checked for the allocation.
+
+## Modified
+
+## Removed
+
+## Decisions
