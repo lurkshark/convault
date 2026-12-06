@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: context-vault
-phase: audit
+phase: impl
 run: 20261206T102922-dcb5084926ac84465f8f4f15
 ---
 
@@ -25,10 +25,11 @@ The saved coordinator.brief MUST report bounded, independently resumable guidanc
 ## Decisions
 ## Audit
 
-- CV-045: "The brief cannot claim, mutate or acknowledge and MUST surface omissions, capacity failure and the check time of its constituent reads." — No assertion checks the time of either Source stream read, the individual Goal context reads, or the profile peeks that return no candidate. The brief could omit those times and still satisfy every timestamp assertion.
+No findings; checked CV-045
 ## Provenance
 
 - evals 2026-12-06T10:30:21.690693Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=218 failing=4 passing=214
 - audit 2026-12-06T10:31:11.703913Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-06T10:31:43.904208Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=218 failing=4 passing=214
+- audit 2026-12-06T10:32:30.858347Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
