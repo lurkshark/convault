@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -10,8 +12,11 @@ use super::{
 };
 use crate::{
     ExecutionFault, MutationReceipt, VaultError, VaultErrorKind, VaultGrant,
-    dispatch::{arguments::parse_legacy_mutation, read_envelope},
-    limits::callback_reply_fits,
+    dispatch::{
+        arguments::{Batch, charge_batch_result, parse_legacy_mutation},
+        denied, read_envelope,
+    },
+    limits::{MAX_CALLBACK_REPLY_BYTES, MAX_CONVERSION_BYTES, callback_reply_fits},
 };
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
@@ -153,6 +158,21 @@ pub(super) fn migrate_receipt_fingerprints(tx: &Transaction<'_>) -> Result<(), V
         }
     }
     tx.execute_batch("DROP TABLE receipts_v5")?;
+    Ok(())
+}
+
+pub(super) fn migrate_batch_receipts(tx: &Transaction<'_>) -> Result<(), VaultError> {
+    // Keep the existing receipt rows and fingerprints intact on upgrade.
+    tx.execute_batch(
+        "CREATE TABLE batch_receipt_metadata (
+            actor TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            first_seq INTEGER REFERENCES vault_events (seq),
+            additional_policy INTEGER NOT NULL CHECK (additional_policy IN (0, 1)),
+            PRIMARY KEY (actor, request_id),
+            FOREIGN KEY (actor, request_id) REFERENCES mutation_receipts (actor, request_id)
+        );",
+    )?;
     Ok(())
 }
 
@@ -471,37 +491,253 @@ impl Mutation {
     // order and serde_json string escaping. Exact strings and ordinary array
     // order are preserved. Vault, actor, and request ID form the lookup scope.
     fn fingerprint(&self) -> [u8; 32] {
-        let mut arguments = self.canonical_arguments();
-        arguments.sort_all_objects();
-        let mut hash = Sha256::new();
-        serde_json::to_writer(&mut hash, &(self.operation(), arguments))
-            .expect("validated JSON and an infallible SHA-256 writer");
-        hash.finalize().into()
+        fingerprint(self.operation(), self.canonical_arguments())
     }
+}
+
+fn fingerprint(operation: &str, mut arguments: Value) -> [u8; 32] {
+    arguments.sort_all_objects();
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &(operation, arguments))
+        .expect("validated JSON and an infallible SHA-256 writer");
+    hash.finalize().into()
+}
+
+pub(crate) enum MutationRequest {
+    Single(Mutation, VaultGrant),
+    Batch(Batch),
+}
+
+const APPLY_BATCH: &str = "apply_batch";
+
+impl MutationRequest {
+    fn operation(&self) -> &'static str {
+        match self {
+            Self::Single(mutation, _) => mutation.operation(),
+            Self::Batch(_) => APPLY_BATCH,
+        }
+    }
+
+    fn checks_reply_budget(&self) -> bool {
+        match self {
+            Self::Single(mutation, _) => mutation.checks_reply_budget(),
+            Self::Batch(_) => true,
+        }
+    }
+
+    fn replay(
+        self,
+        stored: StoredReceipt,
+        original: [u8; 32],
+        grants: &[VaultGrant],
+    ) -> Result<MutationResult, VaultError> {
+        if self.operation() != stored.receipt.operation {
+            return Ok(idempotency_conflict());
+        }
+        let matching = match self {
+            Self::Single(mutation, _) => mutation.fingerprint() == original,
+            Self::Batch(batch) => {
+                if !stored.authorized(grants) {
+                    return Ok(MutationResult::Rejected(denied()));
+                }
+                let results = stored.value["results"].as_array().ok_or_else(|| {
+                    vault_error(
+                        VaultErrorKind::Other,
+                        "batch receipt has no ordered results",
+                    )
+                })?;
+                if batch.commands.len() != results.len() {
+                    return Ok(idempotency_conflict());
+                }
+
+                // Resolve against the committed snapshots. Replaying must never
+                // consult current revisions, claim ownership, or checkpoint versions.
+                let mut results = results.iter();
+                let replay = run_batch(&batch, grants, |_| {
+                    Ok(Ok(results.next().expect("matching batch length").clone()))
+                })?;
+                match replay {
+                    Ok(output) => output.fingerprint == original,
+                    Err(error) => return Ok(MutationResult::Rejected(error)),
+                }
+            }
+        };
+        if matching {
+            let mut stored = stored;
+            stored.receipt.replayed = true;
+            Ok(MutationResult::Success(stored))
+        } else {
+            Ok(idempotency_conflict())
+        }
+    }
+
+    fn stage(
+        self,
+        tx: &Transaction<'_>,
+        actor: &str,
+        grants: &[VaultGrant],
+    ) -> Result<Result<StagedReceipt, DomainError>, VaultError> {
+        match self {
+            Self::Single(mutation, grant) => {
+                let fingerprint = mutation.fingerprint();
+                Ok(mutation
+                    .stage(tx, actor)?
+                    .map(|(value, commit_seq)| StagedReceipt {
+                        value,
+                        grants: ReceiptGrants::single(grant),
+                        fingerprint,
+                        commit_seq,
+                        first_seq: None,
+                    }))
+            }
+            Self::Batch(batch) => {
+                // BEGIN IMMEDIATE keeps this interval exclusive to this batch.
+                let previous: i64 = tx.query_row(
+                    "SELECT coalesce(max(seq), 0) FROM vault_events",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let output = match run_batch(&batch, grants, |mutation| {
+                    Ok(mutation.stage(tx, actor)?.map(|(value, _)| value))
+                })? {
+                    Ok(output) => output,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let (first_seq, commit_seq) = tx.query_row(
+                    "SELECT min(seq), max(seq) FROM vault_events WHERE seq > ?1",
+                    [previous],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                Ok(Ok(StagedReceipt {
+                    value: json!({"results": output.results}),
+                    grants: output.grants,
+                    fingerprint: output.fingerprint,
+                    commit_seq,
+                    first_seq,
+                }))
+            }
+        }
+    }
+}
+
+fn idempotency_conflict() -> MutationResult {
+    MutationResult::Rejected(DomainError::new(
+        "IDEMPOTENCY_CONFLICT",
+        "request ID was used with a different operation or arguments",
+    ))
+}
+
+struct StagedReceipt {
+    value: Value,
+    grants: ReceiptGrants,
+    fingerprint: [u8; 32],
+    commit_seq: Option<i64>,
+    first_seq: Option<i64>,
+}
+
+#[derive(Default)]
+struct ReceiptGrants {
+    work: bool,
+    policy: bool,
+}
+
+impl ReceiptGrants {
+    fn single(grant: VaultGrant) -> Self {
+        let mut grants = Self::default();
+        grants.include(grant);
+        grants
+    }
+
+    fn include(&mut self, grant: VaultGrant) {
+        match grant {
+            VaultGrant::Work => self.work = true,
+            VaultGrant::Policy => self.policy = true,
+            VaultGrant::Read => unreachable!("mutations require a write grant"),
+        }
+    }
+}
+
+struct BatchOutput {
+    results: Vec<Value>,
+    grants: ReceiptGrants,
+    fingerprint: [u8; 32],
+}
+
+fn run_batch(
+    batch: &Batch,
+    grants: &[VaultGrant],
+    mut run_child: impl FnMut(Mutation) -> Result<Result<Value, DomainError>, VaultError>,
+) -> Result<Result<BatchOutput, DomainError>, VaultError> {
+    let mut results = Vec::with_capacity(batch.commands.len());
+    let mut canonical = Vec::with_capacity(batch.commands.len());
+    let mut aliases = HashMap::new();
+    let mut required = ReceiptGrants::default();
+    let mut reply_remaining = MAX_CALLBACK_REPLY_BYTES;
+    let mut expansion_remaining = MAX_CONVERSION_BYTES;
+    for command in &batch.commands {
+        let (mutation, grant) =
+            match command.mutation(grants, &aliases, &results, &mut expansion_remaining) {
+                Ok(child) => child,
+                Err(error) => return Ok(Err(error)),
+            };
+        required.include(grant);
+        canonical.push(json!({
+            "op": mutation.operation(),
+            "as": command.alias,
+            "args": mutation.canonical_arguments(),
+        }));
+        let value = match run_child(mutation)? {
+            Ok(value) => value,
+            Err(error) => return Ok(Err(error)),
+        };
+        if let Err(error) = charge_batch_result(&value, &mut reply_remaining) {
+            return Ok(Err(error));
+        }
+        if let Some(alias) = &command.alias {
+            aliases.insert(alias.as_str(), results.len());
+        }
+        results.push(value);
+    }
+    Ok(Ok(BatchOutput {
+        results,
+        grants: required,
+        fingerprint: fingerprint(APPLY_BATCH, json!({"operations": canonical})),
+    }))
 }
 
 pub(crate) struct StoredReceipt {
-    pub value: Value,
+    value: Value,
     pub receipt: MutationReceipt,
-    pub grant: VaultGrant,
+    grants: ReceiptGrants,
+    first_seq: Option<u64>,
 }
 
 impl StoredReceipt {
+    pub(crate) fn authorized(&self, grants: &[VaultGrant]) -> bool {
+        (!self.grants.work || grants.contains(&VaultGrant::Work))
+            && (!self.grants.policy || grants.contains(&VaultGrant::Policy))
+    }
+
     pub(crate) fn as_value(&self) -> Value {
-        json!({"value": self.value, "receipt": receipt_json(&self.receipt)})
+        json!({"value": self.value, "receipt": self.receipt_json()})
     }
 
     pub(crate) fn envelope(&self) -> Value {
-        json!({"ok": true, "value": self.value, "receipt": receipt_json(&self.receipt)})
+        json!({"ok": true, "value": self.value, "receipt": self.receipt_json()})
     }
-}
 
-fn receipt_json(receipt: &MutationReceipt) -> Value {
-    json!({
-        "request_id": receipt.request_id, "operation": receipt.operation,
-        "replayed": receipt.replayed, "changed": receipt.changed,
-        "commit_seq": receipt.commit_seq
-    })
+    fn receipt_json(&self) -> Value {
+        let receipt = &self.receipt;
+        let mut result = json!({
+            "request_id": receipt.request_id, "operation": receipt.operation,
+            "replayed": receipt.replayed, "changed": receipt.changed,
+            "commit_seq": receipt.commit_seq
+        });
+        if let Some(first) = self.first_seq {
+            result["seq_range"] = json!({"first": first, "last": receipt.commit_seq});
+        }
+        result
+    }
 }
 
 pub(crate) enum MutationResult {
@@ -532,42 +768,42 @@ impl Store {
         &mut self,
         actor: &str,
         request_id: &str,
-        mutation: Mutation,
-        grant: VaultGrant,
+        request: MutationRequest,
+        grants: &[VaultGrant],
         fault: Option<ExecutionFault<'_>>,
     ) -> Result<MutationResult, VaultError> {
-        let operation = mutation.operation();
-        let fingerprint = mutation.fingerprint();
+        let operation = request.operation();
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some((mut stored, original)) = find_receipt(&tx, actor, request_id)? {
-            let result = if stored.receipt.operation == operation && original == fingerprint {
-                stored.receipt.replayed = true;
-                MutationResult::Success(stored)
-            } else {
-                MutationResult::Rejected(DomainError::new(
-                    "IDEMPOTENCY_CONFLICT",
-                    "request ID was used with a different operation or arguments",
-                ))
-            };
-            return Ok(result);
+        if let Some((stored, original)) = find_receipt(&tx, actor, request_id)? {
+            return request.replay(stored, original, grants);
         }
 
-        let check_reply_budget = mutation.checks_reply_budget();
-        let (value, seq) = match mutation.stage(&tx, actor)? {
+        let check_reply_budget = request.checks_reply_budget();
+        let StagedReceipt {
+            value,
+            grants,
+            fingerprint,
+            commit_seq,
+            first_seq,
+        } = match request.stage(&tx, actor, grants)? {
             Ok(staged) => staged,
-            Err(error) => return Ok(MutationResult::Rejected(error)),
+            Err(error) => {
+                tx.rollback()?;
+                return Ok(MutationResult::Rejected(error));
+            }
         };
         let stored = StoredReceipt {
             value,
-            grant,
+            grants,
+            first_seq: first_seq.map(|seq| seq as u64),
             receipt: MutationReceipt {
                 request_id: request_id.into(),
                 operation: operation.into(),
                 replayed: false,
-                changed: seq.is_some(),
-                commit_seq: seq.map(|seq| seq as u64),
+                changed: commit_seq.is_some(),
+                commit_seq: commit_seq.map(|seq| seq as u64),
             },
         };
         if check_reply_budget
@@ -589,10 +825,17 @@ impl Store {
                 operation,
                 fingerprint,
                 stored.value.to_string(),
-                seq,
-                if grant == VaultGrant::Policy { "policy" } else { "work" },
+                commit_seq,
+                if stored.grants.work { "work" } else { "policy" },
             ],
         )?;
+        if operation == APPLY_BATCH {
+            tx.execute(
+                "INSERT INTO batch_receipt_metadata (actor, request_id, first_seq, additional_policy)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![actor, request_id, first_seq, stored.grants.work && stored.grants.policy],
+            )?;
+        }
 
         if matches!(fault, Some(ExecutionFault::BeforeCommit { request_id: key }) if key == request_id)
         {
@@ -654,22 +897,33 @@ fn find_receipt(
 ) -> Result<Option<(StoredReceipt, [u8; 32])>, VaultError> {
     Ok(db
         .query_row(
-            "SELECT operation, fingerprint, value, commit_seq, grant FROM mutation_receipts
-         WHERE actor = ?1 AND request_id = ?2",
+            "SELECT receipt.operation, receipt.fingerprint, receipt.value, receipt.commit_seq,
+                    receipt.grant, batch.first_seq, batch.additional_policy
+             FROM mutation_receipts AS receipt
+             LEFT JOIN batch_receipt_metadata AS batch USING (actor, request_id)
+             WHERE receipt.actor = ?1 AND receipt.request_id = ?2",
             params![actor, request_id],
             |row| {
+                let operation: String = row.get(0)?;
                 let seq = row.get::<_, Option<i64>>(3)?.map(|seq| seq as u64);
-                let grant = match row.get_ref(4)?.as_str()? {
+                let mut grants = ReceiptGrants::single(match row.get_ref(4)?.as_str()? {
                     "work" => VaultGrant::Work,
                     "policy" => VaultGrant::Policy,
                     _ => return Err(rusqlite::Error::InvalidQuery),
-                };
+                });
+                let first_seq = row.get::<_, Option<i64>>(5)?.map(|seq| seq as u64);
+                let additional_policy: Option<bool> = row.get(6)?;
+                if (operation == APPLY_BATCH) != additional_policy.is_some() {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                grants.policy |= additional_policy.unwrap_or(false);
                 let stored = StoredReceipt {
-                    grant,
+                    grants,
+                    first_seq,
                     value: json_column(row, 2)?,
                     receipt: MutationReceipt {
                         request_id: request_id.into(),
-                        operation: row.get(0)?,
+                        operation,
                         changed: seq.is_some(),
                         replayed: false,
                         commit_seq: seq,

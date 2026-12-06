@@ -114,6 +114,7 @@ impl GuestModule for Dispatch<'_> {
     const STUB: &'static str = r#"
 from typing import Any
 
+def apply_batch(operations: list[dict[str, Any]], *, request_id: str) -> dict[str, Any]: ...
 def create_item(*, kind: str, title: str, body: str, fields: dict[str, Any], request_id: str, tags: list[str] | None = None, summary: str | None = None, state: str | None = None, work_key: str | None = None, related_to: list[str] | None = None) -> dict[str, Any]: ...
 def set_state(item_id: str, state: str, *, expected_revision: int, request_id: str, note: str = "", replacement_ref: dict[str, Any] | None = None, revoke_claim: bool = False, reconcile: bool = False) -> dict[str, Any]: ...
 def get_item(item_id: str, *, revision: int | None = None) -> dict[str, Any]: ...
@@ -143,6 +144,7 @@ def put_checkpoint(consumer: str, *, expected_version: int, filters: dict[str, A
 "#;
 
     const FUNCTIONS: &'static [(&'static str, &'static str)] = &[
+        ("apply_batch", "vault.apply_batch"),
         ("create_item", "vault.create_item"),
         ("set_state", "vault.set_state"),
         ("get_item", "vault.get_item"),

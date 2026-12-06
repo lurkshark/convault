@@ -2,17 +2,23 @@ use monty_types::CallArgs;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    FixtureLimits,
-    limits::CallBudget,
+    FixtureErrorKind, FixtureLimit, FixtureLimits,
+    limits::{CallBudget, ExecutionError, execution_error_kind},
     store::{CheckpointDefinition, ClaimAuthority, DomainError, Kind, Mutation},
 };
 
 use super::{Call, Operation};
 
+#[path = "batch.rs"]
+mod batch;
+pub(super) use batch::validate_input as validate_batch_input;
+pub(crate) use batch::{Batch, charge_result as charge_batch_result};
+
 const MAX_AUTHORED_BODY_BYTES: usize = 256 * 1024;
 
 fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'static str]) {
     match operation {
+        Operation::ApplyBatch => (&["operations"], &["request_id"]),
         Operation::CreateItem => (
             &[],
             &[
@@ -132,7 +138,7 @@ pub(crate) async fn decode(
         let value = budget
             .decode(arg)
             .await
-            .map_err(|_| invalid("expected bounded plain arguments"))?;
+            .map_err(|error| decode_error(operation, error))?;
         values.insert(name.into(), value);
     }
     for (name, arg) in args.kwargs() {
@@ -145,10 +151,23 @@ pub(crate) async fn decode(
         let value = budget
             .decode(arg)
             .await
-            .map_err(|_| invalid("expected bounded plain arguments"))?;
+            .map_err(|error| decode_error(operation, error))?;
         values.insert(name.into(), value);
     }
+    if matches!(operation, Operation::ApplyBatch) {
+        validate_batch_input(&values)?;
+    }
     Ok(values)
+}
+
+fn decode_error(operation: Operation, error: ExecutionError) -> DomainError {
+    if matches!(operation, Operation::ApplyBatch)
+        && execution_error_kind(error.as_ref())
+            == FixtureErrorKind::Limit(FixtureLimit::ResultBytes)
+    {
+        return batch::input_budget_exceeded();
+    }
+    invalid("expected bounded plain arguments")
 }
 
 pub(super) fn bounded_plain(arguments: &Map<String, Value>) -> bool {
@@ -168,36 +187,62 @@ pub(super) fn bounded_plain(arguments: &Map<String, Value>) -> bool {
 }
 
 fn charge_value(value: &Value, depth: usize, max_depth: usize, remaining: &mut usize) -> bool {
+    charge_plain_value(value, depth, max_depth, remaining).is_ok()
+}
+
+#[derive(Debug)]
+enum PlainError {
+    Shape,
+    Bytes,
+}
+
+fn charge_bytes(remaining: &mut usize, bytes: usize) -> Result<(), PlainError> {
+    *remaining = remaining.checked_sub(bytes).ok_or(PlainError::Bytes)?;
+    Ok(())
+}
+
+fn charge_plain_value(
+    value: &Value,
+    depth: usize,
+    max_depth: usize,
+    remaining: &mut usize,
+) -> Result<(), PlainError> {
     if depth > max_depth {
-        return false;
+        return Err(PlainError::Shape);
     }
     let bytes = match value {
         Value::Null => 4,
         Value::Bool(true) => 4,
         Value::Bool(false) => 5,
         Value::Number(number) if number.is_i64() => number.to_string().len(),
-        Value::Number(_) => return false,
+        Value::Number(_) => return Err(PlainError::Shape),
         Value::String(text) => json_string_size(text),
         Value::Array(items) => 2 + items.len().saturating_sub(1),
-        Value::Object(fields) => 2 + fields.len().saturating_sub(1),
+        Value::Object(fields) => {
+            return charge_plain_object(fields, depth + 1, max_depth, remaining);
+        }
     };
-    let Some(rest) = remaining.checked_sub(bytes) else {
-        return false;
-    };
-    *remaining = rest;
-    match value {
-        Value::Array(items) => items
-            .iter()
-            .all(|item| charge_value(item, depth + 1, max_depth, remaining)),
-        Value::Object(fields) => fields.iter().all(|(key, item)| {
-            let Some(rest) = remaining.checked_sub(1 + json_string_size(key)) else {
-                return false;
-            };
-            *remaining = rest;
-            charge_value(item, depth + 1, max_depth, remaining)
-        }),
-        _ => true,
+    charge_bytes(remaining, bytes)?;
+    if let Value::Array(items) = value {
+        for item in items {
+            charge_plain_value(item, depth + 1, max_depth, remaining)?;
+        }
     }
+    Ok(())
+}
+
+fn charge_plain_object(
+    fields: &Map<String, Value>,
+    field_depth: usize,
+    max_depth: usize,
+    remaining: &mut usize,
+) -> Result<(), PlainError> {
+    charge_bytes(remaining, 2 + fields.len().saturating_sub(1))?;
+    for (key, value) in fields {
+        charge_bytes(remaining, 1 + json_string_size(key))?;
+        charge_plain_value(value, field_depth, max_depth, remaining)?;
+    }
+    Ok(())
 }
 
 fn json_string_size(text: &str) -> usize {
@@ -213,7 +258,7 @@ fn json_string_size(text: &str) -> usize {
             .sum::<usize>()
 }
 
-pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<Call, DomainError> {
+fn validate_names(operation: Operation, values: &Map<String, Value>) -> Result<(), DomainError> {
     let (positional, keywords) = signature(operation);
     if values
         .keys()
@@ -221,11 +266,16 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
     {
         return Err(invalid("unexpected argument"));
     }
+    Ok(())
+}
+
+pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<Call, DomainError> {
+    validate_names(operation, &values)?;
+    if matches!(operation, Operation::ApplyBatch) {
+        return batch::parse(values);
+    }
     let mut args = Arguments(values);
     match operation {
-        Operation::CreateItem => create(args),
-        Operation::SetState => set_state(args),
-        Operation::ReviseItem => revise(args),
         Operation::GetItem => Ok(Call::GetItem {
             id: args.item_id()?,
             revision: args.revision()?,
@@ -264,6 +314,38 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         Operation::ReadGuidance => Ok(Call::ReadGuidance {
             revision: args.revision()?,
         }),
+        Operation::PeekNextTask => {
+            let (capabilities, goal_id) = task_selection(&mut args)?;
+            Ok(Call::PeekNextTask {
+                capabilities,
+                goal_id,
+            })
+        }
+        Operation::GetClaimStatus => Ok(Call::GetClaimStatus {
+            task_id: args.task_id()?,
+            attempt_id: args.required_string("attempt_id")?,
+        }),
+        Operation::GetSourceProgress => get_source_progress(args),
+        Operation::ListReviews => list_reviews(args),
+        Operation::GetReceipt => Ok(Call::GetReceipt {
+            request_id: args.required_string("request_id")?,
+        }),
+        Operation::Changes => changes(args),
+        Operation::GetCheckpoint => Ok(Call::GetCheckpoint {
+            definition: checkpoint_definition(&mut args)?,
+        }),
+        _ => Ok(Call::Mutate {
+            request_id: args.required_string("request_id")?,
+            mutation: parse_mutation(operation, args)?,
+        }),
+    }
+}
+
+fn parse_mutation(operation: Operation, mut args: Arguments) -> Result<Mutation, DomainError> {
+    match operation {
+        Operation::CreateItem => create(args),
+        Operation::SetState => set_state(args),
+        Operation::ReviseItem => revise(args),
         Operation::ReviseGuidance => {
             let Value::String(body) = args.take("body") else {
                 return Err(invalid("guidance body must be a string"));
@@ -271,41 +353,33 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             if body.len() > 32 * 1024 {
                 return Err(invalid("guidance body exceeds 32 KiB"));
             }
-            Ok(Call::Mutate {
-                request_id: args.required_string("request_id")?,
-                mutation: Mutation::ReviseGuidance {
-                    expected_revision: args.expected_revision()?,
-                    body,
-                },
+            Ok(Mutation::ReviseGuidance {
+                expected_revision: args.expected_revision()?,
+                body,
             })
         }
-        Operation::PeekNextTask | Operation::ClaimNextTask => select_task(operation, args),
-        Operation::GetClaimStatus => Ok(Call::GetClaimStatus {
-            task_id: args.task_id()?,
-            attempt_id: args.required_string("attempt_id")?,
-        }),
+        Operation::ClaimNextTask => {
+            let (capabilities, goal_id) = task_selection(&mut args)?;
+            Ok(Mutation::ClaimNextTask {
+                capabilities,
+                goal_id,
+                lease_seconds: args.lease_seconds()?,
+            })
+        }
         Operation::RenewClaim | Operation::ReleaseClaim | Operation::CompleteTask => {
             settle_attempt(operation, args)
         }
         Operation::FinishGoal => finish_goal(args),
-        Operation::ReportAttemptEvidence => Ok(Call::Mutate {
-            request_id: args.required_string("request_id")?,
-            mutation: Mutation::ReportAttemptEvidence {
-                task_id: args.task_id()?,
-                attempt_id: args.required_string("attempt_id")?,
-                evidence_refs: exact_refs(args.take("evidence_refs"), None)?,
-                note: args.required_string("note")?,
-            },
+        Operation::ReportAttemptEvidence => Ok(Mutation::ReportAttemptEvidence {
+            task_id: args.task_id()?,
+            attempt_id: args.required_string("attempt_id")?,
+            evidence_refs: exact_refs(args.take("evidence_refs"), None)?,
+            note: args.required_string("note")?,
         }),
-        Operation::GetSourceProgress => get_source_progress(args),
         Operation::RecordScan => record_scan(args),
         Operation::RecordReview => record_review(args),
-        Operation::ListReviews => list_reviews(args),
-        Operation::GetReceipt => Ok(Call::GetReceipt {
-            request_id: args.required_string("request_id")?,
-        }),
-        Operation::Changes => changes(args),
-        Operation::GetCheckpoint | Operation::PutCheckpoint => checkpoint(operation, args),
+        Operation::PutCheckpoint => put_checkpoint(args),
+        _ => Err(invalid("expected a mutation operation")),
     }
 }
 
@@ -339,7 +413,7 @@ fn validate_scan_scope(scope: &Value) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn record_scan(mut args: Arguments) -> Result<Call, DomainError> {
+fn record_scan(mut args: Arguments) -> Result<Mutation, DomainError> {
     let mut report = args.take("report");
     let fields = report
         .as_object()
@@ -390,10 +464,7 @@ fn record_scan(mut args: Arguments) -> Result<Call, DomainError> {
         validate_scan_advancement(progress)?;
     }
     report.sort_all_objects();
-    Ok(Call::Mutate {
-        request_id: args.required_string("request_id")?,
-        mutation: Mutation::RecordScan { report },
-    })
+    Ok(Mutation::RecordScan { report })
 }
 
 fn validate_scan_advancement(progress: &Value) -> Result<(), DomainError> {
@@ -416,7 +487,7 @@ fn validate_scan_advancement(progress: &Value) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn record_review(mut args: Arguments) -> Result<Call, DomainError> {
+fn record_review(mut args: Arguments) -> Result<Mutation, DomainError> {
     let mut review = args.take("review");
     let Some(fields) = review.as_object() else {
         return Err(invalid("review must be an object"));
@@ -469,10 +540,7 @@ fn record_review(mut args: Arguments) -> Result<Call, DomainError> {
             "invalid decision, resulting Goals, or review_after",
         ));
     }
-    Ok(Call::Mutate {
-        request_id: args.required_string("request_id")?,
-        mutation: Mutation::RecordReview { review },
-    })
+    Ok(Mutation::RecordReview { review })
 }
 
 fn list_reviews(mut args: Arguments) -> Result<Call, DomainError> {
@@ -500,7 +568,7 @@ fn list_reviews(mut args: Arguments) -> Result<Call, DomainError> {
     })
 }
 
-fn select_task(operation: Operation, mut args: Arguments) -> Result<Call, DomainError> {
+fn task_selection(args: &mut Arguments) -> Result<(Value, Option<String>), DomainError> {
     let capabilities = canonical_set(args.take("capabilities"), 64, |entry| {
         bounded_string(entry, 1, 256)
     })?;
@@ -511,24 +579,10 @@ fn select_task(operation: Operation, mut args: Arguments) -> Result<Call, Domain
         }
         _ => return Err(invalid("expected a Goal ID")),
     };
-    if matches!(operation, Operation::PeekNextTask) {
-        return Ok(Call::PeekNextTask {
-            capabilities,
-            goal_id,
-        });
-    }
-    Ok(Call::Mutate {
-        request_id: args.required_string("request_id")?,
-        mutation: Mutation::ClaimNextTask {
-            capabilities,
-            goal_id,
-            lease_seconds: args.lease_seconds()?,
-        },
-    })
+    Ok((capabilities, goal_id))
 }
 
-fn settle_attempt(operation: Operation, mut args: Arguments) -> Result<Call, DomainError> {
-    let request_id = args.required_string("request_id")?;
+fn settle_attempt(operation: Operation, mut args: Arguments) -> Result<Mutation, DomainError> {
     let claim = ClaimAuthority {
         task_id: args.task_id()?,
         attempt_id: args.required_string("attempt_id")?,
@@ -570,13 +624,10 @@ fn settle_attempt(operation: Operation, mut args: Arguments) -> Result<Call, Dom
         }
         _ => unreachable!("only claim settlement operations use this parser"),
     };
-    Ok(Call::Mutate {
-        request_id,
-        mutation,
-    })
+    Ok(mutation)
 }
 
-fn finish_goal(mut args: Arguments) -> Result<Call, DomainError> {
+fn finish_goal(mut args: Arguments) -> Result<Mutation, DomainError> {
     let goal_id = args.take("goal_id");
     if !id_of_kind(&goal_id, Kind::Goal) {
         return Err(invalid("expected a Goal ID"));
@@ -587,17 +638,12 @@ fn finish_goal(mut args: Arguments) -> Result<Call, DomainError> {
             "completion note must be nonblank and within the authored body limit",
         ));
     }
-    Ok(Call::Mutate {
-        request_id: args.required_string("request_id")?,
-        mutation: Mutation::FinishGoal {
-            goal_id: goal_id.as_str().expect("validated Goal ID").into(),
-            expected_revision: args.expected_revision()?,
-            expected_guidance_revision: positive_revision(
-                &args.take("expected_guidance_revision"),
-            )?,
-            completion_note,
-            result_refs: exact_refs(args.take("result_refs"), None)?,
-        },
+    Ok(Mutation::FinishGoal {
+        goal_id: goal_id.as_str().expect("validated Goal ID").into(),
+        expected_revision: args.expected_revision()?,
+        expected_guidance_revision: positive_revision(&args.take("expected_guidance_revision"))?,
+        completion_note,
+        result_refs: exact_refs(args.take("result_refs"), None)?,
     })
 }
 
@@ -706,8 +752,7 @@ impl Arguments {
     }
 }
 
-fn create(mut args: Arguments) -> Result<Call, DomainError> {
-    let request_id = args.required_string("request_id")?;
+fn create(mut args: Arguments) -> Result<Mutation, DomainError> {
     let kind = Kind::from_name(&args.required_string("kind")?)
         .ok_or_else(|| invalid("unknown item kind"))?;
     let state = match args.take("state") {
@@ -736,10 +781,7 @@ fn create(mut args: Arguments) -> Result<Call, DomainError> {
     if kind.is_work() {
         intent["work_key"] = work_key;
     }
-    Ok(Call::Mutate {
-        request_id,
-        mutation: Mutation::CreateItem { kind, intent },
-    })
+    Ok(Mutation::CreateItem { kind, intent })
 }
 
 fn lookup_work(mut args: Arguments) -> Result<Call, DomainError> {
@@ -764,7 +806,7 @@ fn lookup_work(mut args: Arguments) -> Result<Call, DomainError> {
     })
 }
 
-fn revise(mut args: Arguments) -> Result<Call, DomainError> {
+fn revise(mut args: Arguments) -> Result<Mutation, DomainError> {
     let id = args.item_id()?;
     let kind = Kind::from_id(&id).ok_or_else(|| invalid("unknown item ID prefix"))?;
     let Value::Object(mut changes) = args.take("changes") else {
@@ -781,17 +823,14 @@ fn revise(mut args: Arguments) -> Result<Call, DomainError> {
             _ => return Err(invalid("unexpected or immutable edit field")),
         };
     }
-    Ok(Call::Mutate {
-        request_id: args.required_string("request_id")?,
-        mutation: Mutation::ReviseItem {
-            id,
-            expected_revision: args.expected_revision()?,
-            changes,
-        },
+    Ok(Mutation::ReviseItem {
+        id,
+        expected_revision: args.expected_revision()?,
+        changes,
     })
 }
 
-fn set_state(mut args: Arguments) -> Result<Call, DomainError> {
+fn set_state(mut args: Arguments) -> Result<Mutation, DomainError> {
     let id = args.item_id()?;
     let kind = Kind::from_id(&id).ok_or_else(|| invalid("unknown item ID prefix"))?;
     let state = args.required_string("state")?;
@@ -819,16 +858,13 @@ fn set_state(mut args: Arguments) -> Result<Call, DomainError> {
         }
         exact_ref(&replacement_ref, Some(Kind::Assessment))?;
     }
-    Ok(Call::Mutate {
-        request_id: args.required_string("request_id")?,
-        mutation: Mutation::SetState {
-            id,
-            expected_revision: args.expected_revision()?,
-            state,
-            note,
-            replacement_ref,
-            revoke_claim,
-        },
+    Ok(Mutation::SetState {
+        id,
+        expected_revision: args.expected_revision()?,
+        state,
+        note,
+        replacement_ref,
+        revoke_claim,
     })
 }
 
@@ -1204,7 +1240,7 @@ fn change_filters(value: Value) -> Result<Map<String, Value>, DomainError> {
     filters(value)
 }
 
-fn checkpoint(operation: Operation, mut args: Arguments) -> Result<Call, DomainError> {
+fn checkpoint_definition(args: &mut Arguments) -> Result<CheckpointDefinition, DomainError> {
     let definition = CheckpointDefinition {
         consumer: args.required_string("consumer")?,
         filters: change_filters(args.take("filters"))?,
@@ -1213,9 +1249,11 @@ fn checkpoint(operation: Operation, mut args: Arguments) -> Result<Call, DomainE
     if definition.consumer.trim().is_empty() || definition.processor_version.trim().is_empty() {
         return Err(invalid("consumer and processor_version must be nonblank"));
     }
-    if matches!(operation, Operation::GetCheckpoint) {
-        return Ok(Call::GetCheckpoint { definition });
-    }
+    Ok(definition)
+}
+
+fn put_checkpoint(mut args: Arguments) -> Result<Mutation, DomainError> {
+    let definition = checkpoint_definition(&mut args)?;
     let expected_version = args
         .take("expected_version")
         .as_i64()
@@ -1226,13 +1264,10 @@ fn checkpoint(operation: Operation, mut args: Arguments) -> Result<Call, DomainE
         Value::String(reason) if !reason.trim().is_empty() => Some(reason),
         _ => return Err(invalid("reset_reason must be nonblank when supplied")),
     };
-    Ok(Call::Mutate {
-        request_id: args.required_string("request_id")?,
-        mutation: Mutation::PutCheckpoint {
-            definition,
-            expected_version,
-            cursor: args.required_string("cursor")?,
-            reset_reason,
-        },
+    Ok(Mutation::PutCheckpoint {
+        definition,
+        expected_version,
+        cursor: args.required_string("cursor")?,
+        reset_reason,
     })
 }

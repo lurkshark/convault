@@ -98,6 +98,9 @@ A planner MUST be able to record and retrieve immutable decisions scoped to the 
 ### CV-029
 Filtered changes MUST advance by scanned position through an immutable fixed window. Only a checkpoint cursor may acknowledge a position for its bound consumer, filters and epoch. A CAS write stores that position and a subsequent poll opens a fresh window. Reads, receipts and acknowledgements emit no events.
 
+### CV-030
+apply_batch MUST atomically commit its allowed commands and one outer receipt or roll back every child and sequence. Typed markers can reference only earlier named results. Authorization and domain checks apply to each child. Matching retries recover the entire ordered outcome.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -229,3 +232,7 @@ guidance flag compares the current and claim-time guidance revisions.
 - checkpoint-filtered-changes: An explicit `after_seq` beyond the current high water returns `VALIDATION_ERROR`.
 
 - checkpoint-filtered-changes: For an Observation item event, `source_id` can match its original exact Source reference or an acquisition recorded by that sequence. An acquisition event matches its newly associated Source.
+
+- apply-atomic-batches: The batch value is `{results: [...]}` with each child's unwrapped value in command order. The batch envelope and receipt lookup include `seq_range: {first, last}` on the receipt when the batch emits events. The bounds are inclusive and `commit_seq` is the last sequence.
+
+- apply-atomic-batches: The 512 KiB limit counts compact UTF-8 JSON for the full named batch input, including the outer `request_id`. Exceeding this limit returns `BUDGET_EXCEEDED`.
