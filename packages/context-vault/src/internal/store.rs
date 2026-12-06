@@ -30,6 +30,8 @@ pub(super) mod files;
 mod knowledge_snapshot;
 #[path = "store/records.rs"]
 mod records;
+#[path = "store/recovery.rs"]
+mod recovery;
 #[path = "store/reviews.rs"]
 mod reviews;
 #[path = "store/scans.rs"]
@@ -83,7 +85,11 @@ impl Store {
         if version < SCHEMA_VERSION {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another process may have upgraded the database while acquiring the lock.
-            migrate(&tx, supported_schema(&tx)?)?;
+            let current = supported_schema(&tx)?;
+            if current < SCHEMA_VERSION {
+                recovery::prior_schema_backup(path, current)?;
+                migrate(&tx, current)?;
+            }
             read_identity(&tx)?;
             tx.commit()?;
         } else {

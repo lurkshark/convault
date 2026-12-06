@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 #[path = "execute/script_schema.rs"]
 mod script_schema;
 
+#[path = "probe/admin.rs"]
+mod admin;
 #[path = "probe/transfer.rs"]
 mod transfer;
 
@@ -37,6 +39,7 @@ pub(super) async fn run() -> ExitCode {
             }
             _ => usage(),
         },
+        Some(command @ ("backup" | "restore")) => admin::run(command, argv),
         Some(command @ ("export" | "ingest")) => transfer::run(command, argv),
         Some("exec") => exec(argv, false).await,
         Some("run") => exec(argv, true).await,
@@ -455,7 +458,7 @@ fn exec_failure(code: &str, message: impl Into<String>) -> ExecutionFailure {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: cv export --vault DIR --actor ACTOR --allow read --args JSON --output NEW_DIR\n       cv ingest --vault DIR --actor ACTOR --allow GRANTS --root DIR --file RELATIVE --operation MODE --args JSON\n       cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run ALIAS --vault DIR --actor ACTOR --allow GRANTS --args JSON_FILE [--revision REVISION] [--worker /absolute/path]"
+        "Usage: cv backup --vault DIR --output FILE\n       cv restore --vault NEW_DIR --from FILE\n       cv export --vault DIR --actor ACTOR --allow read --args JSON --output NEW_DIR\n       cv ingest --vault DIR --actor ACTOR --allow GRANTS --root DIR --file RELATIVE --operation MODE --args JSON\n       cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run ALIAS --vault DIR --actor ACTOR --allow GRANTS --args JSON_FILE [--revision REVISION] [--worker /absolute/path]"
     );
     ExitCode::FAILURE
 }

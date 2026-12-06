@@ -270,6 +270,7 @@ pub(crate) enum Mutation {
         note: String,
         replacement_ref: Value,
         revoke_claim: bool,
+        reconcile: bool,
     },
     ReviseGuidance {
         expected_revision: i64,
@@ -411,10 +412,11 @@ impl Mutation {
                 note,
                 replacement_ref,
                 revoke_claim,
+                reconcile,
             } => json!({
                 "item_id": id, "expected_revision": expected_revision, "state": state,
                 "note": note, "replacement_ref": replacement_ref,
-                "revoke_claim": revoke_claim, "reconcile": false,
+                "revoke_claim": revoke_claim, "reconcile": reconcile,
             }),
             Self::ReviseGuidance {
                 expected_revision,

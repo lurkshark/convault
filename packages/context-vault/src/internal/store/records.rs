@@ -278,11 +278,19 @@ impl Mutation {
                 note,
                 replacement_ref,
                 revoke_claim,
+                reconcile,
             } => edit_current(tx, &id, expected_revision, |item| {
                 if revoke_claim {
                     claims::revoke(tx, actor, item, &state, &note)
                 } else {
-                    set_state(tx, actor, item, &state, replacement_ref)
+                    set_state(
+                        tx,
+                        actor,
+                        item,
+                        &state,
+                        replacement_ref,
+                        reconcile.then_some(note.as_str()),
+                    )
                 }
             }),
         }
@@ -565,12 +573,26 @@ fn set_state(
     mut item: Value,
     state: &str,
     replacement_ref: Value,
+    reconciliation_note: Option<&str>,
 ) -> Staged {
+    let held = super::recovery::held(&item);
+    if held && reconciliation_note.is_none() && item["state"] != state {
+        return Ok(Err(restore_hold()));
+    }
+    if !held && reconciliation_note.is_some() {
+        return Ok(Err(DomainError::validation(
+            "item does not require restore reconciliation",
+        )));
+    }
     let kind = item_kind(&item);
     let current = string(&item["state"]);
     if current == state {
         if !replacement_ref.is_null() && replacement_ref != item["fields"]["superseded_by"] {
             return Ok(Err(DomainError::validation("supersession is immutable")));
+        }
+        if let Some(note) = reconciliation_note {
+            record_reconciliation(tx, actor, &mut item, note)?;
+            return update(tx, actor, item, "state_change");
         }
         return Ok(Ok((item_value(item), None)));
     }
@@ -623,7 +645,31 @@ fn set_state(
         item["fields"]["superseded_by"] = replacement_ref;
     }
     item["state"] = json!(state);
+    if let Some(note) = reconciliation_note {
+        record_reconciliation(tx, actor, &mut item, note)?;
+    }
     update(tx, actor, item, "state_change")
+}
+
+fn restore_hold() -> DomainError {
+    DomainError::new(
+        "RECOVERY_REQUIRED",
+        "item requires explicit restore reconciliation",
+    )
+}
+
+fn record_reconciliation(
+    tx: &Transaction<'_>,
+    actor: &str,
+    item: &mut Value,
+    note: &str,
+) -> Result<(), VaultError> {
+    let recovery = &mut item["recovery"];
+    recovery["required"] = json!(false);
+    recovery["reconciled_by"] = json!(actor);
+    recovery["reconciled_at"] = json!(timestamp(tx)?);
+    recovery["note"] = json!(note);
+    Ok(())
 }
 
 fn has_unfinished_tasks(tx: &Transaction<'_>, goal_id: &str) -> Result<bool, VaultError> {
@@ -647,6 +693,9 @@ fn finish_goal(
     completion_note: &str,
     result_refs: Value,
 ) -> Staged {
+    if super::recovery::held(&goal) {
+        return Ok(Err(restore_hold()));
+    }
     let Some(guidance) = read_guidance(tx, None)? else {
         return Err(vault_error(
             VaultErrorKind::Other,

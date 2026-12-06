@@ -122,6 +122,15 @@ Knowledge export MUST publish a bounded manifest and readable files from one com
 ### CV-037
 Ingestion MUST accept only explicit bounded local content mappings through normal authorization and validators. Imported text confers no local identity, revision, workflow state, policy authority or automatic execution.
 
+### CV-038
+Backup MUST preserve committed WAL state in a new validated SQLite artifact. An existing supported vault MUST get an independently readable prior-schema backup before migration.
+
+### CV-039
+Quiesced restore MUST publish a new instance epoch for the same vault identity, retain historical state and receipts, invalidate old ownership and feed cursors, and pause every unfinished Goal and block every unfinished Task with inspectable recovery metadata.
+
+### CV-040
+Work-authorized reconciliation MUST separately clear a restored Goal or Task hold only with the current revision and a nonempty note. Ordinary edits and state changes cannot bypass holds. Resume and cancellation obey current dependency and terminal rules.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -299,3 +308,9 @@ guidance flag compares the current and claim-time guidance revisions.
 - exchange-markdown-knowledge: Ingestion treats the selected file as literal UTF-8 and supplies its body or code to the selected ordinary operation. Ingestion rejects a caller-supplied body, code or kind. Creation by ingestion creates an ordinary local record in its default state. Input paths are relative to the selected root and pass containment checks before reading.
 
 - exchange-markdown-knowledge: The pack is an application profile named `context-vault-markdown` at version 1. Its manifest names the origin vault and snapshot epoch, export time, watermark, exact selection, file paths with SHA-256, and exact-reference resolution. A limit or missing selection does not publish the destination. Select up to 64 item refs and 16 script revisions, with up to 128 additional historical items and up to 8 MiB total pack bytes.
+
+- restore-and-reconcile-vaults: Reserve new output paths without replacing existing artifacts. A migration snapshot is named `vault.pre-migration-v<schema>.sqlite3` with a numeric suffix when preserving earlier artifacts.
+
+- restore-and-reconcile-vaults: Publish each restored Goal and Task's new state with a host-owned `recovery` object containing its prior state and snapshot origin. It carries `required: true` until explicit reconciliation. A successful reconciliation retains the reason, note, actor and time, and sets `required: false` in a new revision.
+
+- restore-and-reconcile-vaults: An ordinary state change on held work that would change its state returns `RECOVERY_REQUIRED`. A reconciled Task remains blocked until its chosen disposition permits eligibility. The old claim receipt can replay with its original token while live renewal fails and the attempt is reported revoked.

@@ -989,9 +989,16 @@ fn set_state(mut args: Arguments) -> Result<Mutation, DomainError> {
     let Value::Bool(revoke_claim) = args.0.remove("revoke_claim").unwrap_or(json!(false)) else {
         return Err(invalid("revoke_claim must be a boolean"));
     };
+    let Value::Bool(reconcile) = args.0.remove("reconcile").unwrap_or(json!(false)) else {
+        return Err(invalid("reconcile must be a boolean"));
+    };
     if (revoke_claim
         && (kind != Kind::Task || !matches!(state.as_str(), "ready" | "blocked" | "cancelled")))
-        || args.0.remove("reconcile").unwrap_or(json!(false)) != false
+        || (reconcile
+            && (revoke_claim
+                || !matches!(kind, Kind::Goal | Kind::Task)
+                || note.trim().is_empty()
+                || note.len() > 4096))
     {
         return Err(invalid("invalid state change options"));
     }
@@ -1011,6 +1018,7 @@ fn set_state(mut args: Arguments) -> Result<Mutation, DomainError> {
         note,
         replacement_ref,
         revoke_claim,
+        reconcile,
     })
 }
 
