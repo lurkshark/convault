@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T014252-398ced5a0e0972b47e97838a
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Implement renew_claim, release_claim, complete_task, report_attempt_evidence and
 
 ## Added
 
-### new:settle-worker-attempt
+### CV-019
 Only the current owner and token strictly before expiry MUST be able to renew, release or complete. Explicit revocation closes the attempt atomically. A paused Goal prevents new claims and accepts an already owned result. Completion pins exact evidence, validates the expected Task revision and reports Goal definition and guidance changes without completing the Goal. An attempt owner can append attributed late evidence after replacement without regaining authority. Renewal leaves public revision and semantic feed unchanged.
 
 ## Modified
@@ -20,3 +22,38 @@ Only the current owner and token strictly before expiry MUST be able to renew, r
 ## Removed
 
 ## Decisions
+
+- Renewal returns the new `expires_at`. Release returns the revised `item`
+  and exact `ref` with the original `note`. Release notes must be nonblank
+  and at most 2,048 UTF-8 bytes.
+- Completion returns `goal_state`, `definition_changed`, and
+  `guidance_changed` alongside the completed item and its exact ref. The
+  guidance flag compares the current and claim-time guidance revisions.
+- Evidence reports return `task_id`, `attempt_id`, `owner`, `note`,
+  `evidence_refs`, and `late`. An actor other than the recorded owner receives
+  `CLAIM_NOT_CURRENT`. An attempt outside the named Task returns `NOT_FOUND`.
+
+## Notes
+
+- `fireweed verify settle-worker-attempt --json` passed the evals gate with
+  Monty 1.7.0. Nextest ran 115 tests. All 105 existing evals and the new
+  signature rejection eval passed. Nine CV-019 evals failed against the
+  current implementation. The checked CLI lacks the new callbacks, direct
+  dispatch rejects the new operation names, and state-change validation
+  rejects `revoke_claim=true` before checking the expected revision.
+- The evals use public operations to build fixtures and inspect exact history,
+  status, receipts, and the change feed. Completion and revocation exercise
+  the host's precommit fault, and completion also exercises lost replies.
+  Release and evidence attribution are checked through durable receipts. The
+  context-pack change covers reading attempt history as a collection.
+- The implementation can add callback registration, signatures, grant
+  routing, and argument validation in `src/internal/dispatch.rs`,
+  `src/internal/execute.rs`, and `src/internal/execute/arguments.rs`.
+  The existing claim and clock helpers in `src/internal/store/`, its
+  `capture.rs` receipt staging and `records.rs` item updates, and the
+  migration driver in `src/internal/store.rs` are implementation-writable.
+  The retained Rust and CLI entry points already support named dispatch.
+## Provenance
+
+- evals 2026-12-06T01:49:31.572986Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=115 failing=9 passing=106
+

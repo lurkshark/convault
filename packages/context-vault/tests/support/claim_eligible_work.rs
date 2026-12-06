@@ -2,6 +2,9 @@ use rusqlite::{Connection, params};
 
 use super::{work_identity::goal_creation, *};
 
+#[path = "settle_worker_attempt.rs"]
+mod settle_worker_attempt;
+
 const CLOCK: &str = "CV_TEST_NOW";
 const START: &str = "2024-07-01T12:00:00Z";
 const BEFORE_EXPIRY: &str = "2024-07-01T12:00:59.999Z";
