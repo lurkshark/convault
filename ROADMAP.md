@@ -6,6 +6,11 @@ SQLite and read it back from a fresh process. Every later milestone extends
 that path. Chapter 7 sets the [acceptance gates](handoff/docs/07-implementation-and-acceptance.md).
 Record implementation evidence in [STATUS.md](STATUS.md).
 
+M0–M2 are complete and M3 is in progress. The scheduled coordination
+addendum builds on M3 intake and M4 saved scripts. Its read contracts land
+in M5 and its external runner workflow in M6.
+[Scheduled coordination addendum](handoff/context-vault-coordination-addendum.md)
+
 | Milestone | Depends on | What an agent can demonstrate at exit |
 | --- | --- | --- |
 | M0. Rust and Monty | Fireweed baseline | Run a typed callback, interrupt a worker, and run a clean session afterward |
@@ -13,6 +18,8 @@ Record implementation evidence in [STATUS.md](STATUS.md).
 | M2. Safe worker coordination | M1 history and receipts | Recover interrupted work, then explicitly evaluate the Goal against pinned evidence |
 | M3. Recurring intake and planning | M2 work lifecycle | Restart a planner and finish the Sentry and support scenarios without duplicate work |
 | M4. Files, scripts, and recovery | M3 stable operations | Install the CLI with its worker, transfer knowledge, and reconcile a restored vault |
+| M5. Coordination brief | M3 scans and reviews, M4 saved scripts | Read coverage, Goal context and eligible work for each worker profile, with visible omissions |
+| M6. Scheduled coordination | M5 brief, M2 claims, M4 restore | Progress from new evidence to a reviewed outcome in one bounded cycle and resume unfinished work on a later tick |
 
 ## Module boundaries
 
@@ -196,6 +203,101 @@ reconcile both ready and claimed work, and demonstrate explicit resume or cancel
 /goal Implement M4, “Files, scripts, and recovery”, in ROADMAP.md after M3. Follow the Fireweed workflow. Exercise files, scripts, deliberate ingestion and restored-vault reconciliation using the installed CLI and matching worker. Finish when all chapter 7 gates and prior evals pass and STATUS.md records the release commands, artifact hashes, platform results, measurements, and remaining limitations.
 ```
 
+## M5. Coordination brief
+
+Start by mapping the merged read APIs to section 6 of the addendum. Extend
+existing responses only where facts are missing. Update the guest stubs,
+response documentation, examples and focused fixtures with each change.
+
+1. Use `get_source_progress` for the exact Source, stream, purpose and
+   normalized parameters. Return the latest scan and the last known complete
+   coverage separately, including their scan IDs, outcomes, host times,
+   coverage descriptions, exact Source refs and definition compatibility.
+   Preserve checkpoint semantics. Ad hoc scans establish no routine coverage.
+2. Use the coherent Goal `get_context` read for exact refs, Task-state totals
+   across all pages, live and expired claim summaries, attempts and results.
+   Expose the latest applicable authored blocking note or Task-body excerpt
+   with provenance. Mark missing explanations and unknown totals explicitly.
+3. Ship `coordinator.brief` through the saved-script path with a read-only
+   ceiling. Call host reads directly. Accept selected streams, actual worker
+   profiles, limits, a due-review cutoff and section continuations. Use
+   `peek_next_task` per profile and Goal and `list_reviews` for due deferrals.
+   Include relevant Concern–Goal links, waiting work, capability gaps and
+   neutral planning signals. Return complete current guidance and its revision
+   or a capacity error.
+4. Bound each section and return check times, exact refs, omitted scope and
+   usable continuations or detail reads. Reads composed by the script can
+   observe different commits. The coordinator must revalidate live state
+   before acting. Keep reads free of claim tokens and semantic writes.
+
+**Exit evidence.** Exercise a partial or unavailable scan after a complete
+one, then change the Source definition and verify the historical coverage is
+labeled. Truncate a Goal's Task details and check its totals and blocker
+provenance. Split required capabilities across two profiles and verify
+neither can take the Task. Overlapping profiles can see the same candidate.
+Exercise the builtin's capacity and permission boundaries, including denied
+mutation, claim and checkpoint acknowledgement.
+
+```text
+/goal Implement M5, “Coordination brief”, after M4. Follow the Fireweed workflow and section 6 of the scheduled coordination addendum. Record the read contracts reused or extended and the bounded, read-only CLI results in STATUS.md.
+```
+
+## M6. Scheduled coordination
+
+Ship a coordinator runbook, worker blocking instructions, a portable runner
+invocation, sample configuration and a concise run report. Integrate an
+existing external runner if available. Otherwise demonstrate the runbook with
+deterministic agent decisions and synthetic provider replies. The external
+runner owns scheduling, tools, worker lifetimes and budgets.
+[Coordinator cycle, runner limits and acceptance cases](handoff/context-vault-coordination-addendum.md)
+
+1. Serialize planning passes per vault while allowing concurrent workers.
+   Read guidance, profiles and unresolved outcomes, then use the brief to
+   select work. Perform routine intake and targeted refresh of objects tied
+   to active Goals. Persist captures before acknowledging coverage. Fetch
+   direct evidence when an object disappears from a filtered listing.
+   Continue independent work when a Source is unavailable.
+2. Review each selected active Goal against its acceptance criteria. Preserve
+   valid claims, future eligibility, dependencies, pauses and restore holds.
+   If the outcome is unmet and all Tasks are terminal, plan the next action.
+   If met externally, capture the evidence and reconcile outstanding Tasks,
+   claims and possible external effects before explicitly finishing the Goal.
+   Record a reason and unblock condition for blocked work and how to recheck
+   it. An elapsed delay alone cannot clear a block.
+3. Review Concern coverage using existing review facts, deferrals, paused
+   Goals and terminal work keys. Record when no work is warranted or evidence
+   is insufficient. Plan initial Tasks for new Goals in the same invocation.
+   Dispatch through `worker.next` within each worker's allocation. Revisit
+   affected Goals and Concerns as results arrive while budget remains.
+4. Combine event-driven selection with a bounded rotation over all active
+   Goals and Concerns. Check due deferrals and timed eligibility even on an
+   empty feed. Keep sweep positions and unresolved candidates in runner
+   state, separate from feed checkpoints. Acknowledge a page only after its
+   effects or dispositions are durable. Resume unfinished pages by replay
+   and explicitly reset invalidated cursors after restore or scope changes.
+5. Configure cadence, deadline, concurrent workers, starts, retries, follow-up
+   rounds and sweep size using the examples in section 5. Count live workers
+   against capacity and retries against budgets. Stop new claims at the
+   deadline. Preserve leases or explicitly recover active work. Use a fresh
+   ID for a new poll and the original actor, request ID and arguments for an
+   uncertain mutation. Recheck live ownership after replay. Report Source
+   coverage, Goal and Task outcomes, omissions, continuations and unresolved
+   effects to runner history.
+
+**Exit evidence.** Exercise every observable case in addendum section 8,
+using M5's read checks and the real claim/idempotency evals where applicable.
+Trace a new Source association through deduplicated planning, an initial Task
+and same-cycle result review. Advance the fixture clock through an empty feed,
+an overlapping tick and a budget cutoff. Show fair sweep coverage across
+pages, replay of an unfinished page, and recovery of an uncertain effect.
+Record the invocation, contracts reused, checks run and remaining runner
+integration in STATUS.md. Persistent Goal-review timestamps and next-review
+metadata remain deferred. Concern reviews retain their existing contract.
+
+```text
+/goal Implement M6, “Scheduled coordination”, after M5. Follow the Fireweed workflow and the scheduled coordination addendum. Demonstrate a bounded cycle and recovery with deterministic fixtures. Record the runner invocation, sample report and section 8 case evidence in STATUS.md.
+```
+
 ## Acceptance coverage
 
 Use the named rows in [chapter 7, sections 3–6](handoff/docs/07-implementation-and-acceptance.md).
@@ -208,3 +310,5 @@ The table assigns the first proof and identifies checks that span milestones.
 | M2 | Two-process claim race, claims, exact claim context, pause/terminal, Goal acceptance, dependencies, late evidence, guidance/context. Run the interrupted external action scenario. |
 | M3 | Assessment provenance, scans, reviews, change feed, bookkeeping. Run the Sentry investigation and support response scenarios. Test policy checks on batch children. |
 | M4 | Saved scripts, file views, export/ingestion, backup/restore, packaging. Run the restored vault scenario and collect the release evidence in section 6. |
+| M5 | Addendum §§6, 8. Verify Source coverage history, Goal totals and blocker notes, per-profile eligibility and bounded read-only brief output. |
+| M6 | Addendum §§2–5, 8. Run the coordination scenarios through same-cycle follow-up, fair periodic review, budget exhaustion and recovery. |
