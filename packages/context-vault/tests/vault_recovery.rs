@@ -162,6 +162,22 @@ fn test_cv_038_keeps_committed_wal_pages_and_backs_up_the_prior_schema() {
         .query_row("SELECT id FROM current_items", [], |row| row.get(0))
         .unwrap();
     assert_eq!(present, goal["id"].as_str().unwrap());
+    let integrity: String = artifact
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    let violations: i64 = artifact
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(violations, 0);
+    assert_eq!(
+        artifact
+            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap(),
+        store.info().unwrap().schema_version
+    );
     let hash_bytes = fs::read(&output).unwrap();
     cli("backup", &source, Some(("--output", &output)), false);
     assert_eq!(fs::read(&output).unwrap(), hash_bytes);
@@ -206,6 +222,44 @@ fn test_cv_039_cv_040_restores_exact_history_and_requires_two_explicit_work_deci
     );
     let claimed = task(&mut store, &goal, "claimed");
     let ready = task(&mut store, &goal, "ready");
+    let dependent = create_work(
+        &mut store,
+        "task",
+        "dependent",
+        json!({
+            "goal_id":goal["id"], "dependencies":[ready["id"]], "basis":[],
+            "required_capabilities":["dependent"], "priority":0
+        }),
+    );
+    let paused = create_work(
+        &mut store,
+        "goal",
+        "Already paused",
+        json!({"concern_refs":[],"basis":[]}),
+    );
+    let blocked = task(&mut store, &paused, "already-blocked");
+    let paused = read(&mut store, &paused, false);
+    let paused = ok(state(
+        &mut store,
+        &paused,
+        "paused",
+        "initial-pause",
+        "",
+        false,
+        Grant::Work,
+    ))["ref"]
+        .clone();
+    let blocked = read(&mut store, &blocked, false);
+    let blocked = ok(state(
+        &mut store,
+        &blocked,
+        "blocked",
+        "initial-block",
+        "",
+        false,
+        Grant::Work,
+    ))["ref"]
+        .clone();
     let terminal = task(&mut store, &goal, "terminal");
     let terminal_record = read(&mut store, &terminal, false);
     let terminal = ok(state(
@@ -273,6 +327,17 @@ fn test_cv_039_cv_040_restores_exact_history_and_requires_two_explicit_work_deci
         "claimed"
     );
     assert_eq!(read(&mut restored, &ready, true)["state"], "ready");
+    for (reference, prior_state) in [(&paused, "paused"), (&blocked, "blocked")] {
+        let current = read(&mut restored, reference, false);
+        assert_eq!(current["state"], prior_state);
+        assert_eq!(current["recovery"]["required"], true);
+        assert_eq!(current["recovery"]["previous_state"], prior_state);
+        assert_eq!(current["recovery"]["snapshot_epoch"], before.instance_epoch);
+        assert_eq!(
+            current["revision"].as_i64().unwrap(),
+            reference["revision"].as_i64().unwrap() + 1
+        );
+    }
     let terminal_ref = json!({"id":terminal["id"], "revision":terminal["revision"]});
     assert_eq!(read(&mut restored, &terminal_ref, false), terminal);
     let replay = call(
@@ -341,6 +406,17 @@ fn test_cv_039_cv_040_restores_exact_history_and_requires_two_explicit_work_deci
             "request_id":"revise-held-task"
         }),
     ));
+    let stale = state(
+        &mut restored,
+        &r,
+        "ready",
+        "stale-reconcile",
+        "Provider checked.",
+        true,
+        Grant::Work,
+    );
+    assert_eq!(stale["error"]["code"], "REVISION_CONFLICT");
+    assert_eq!(read(&mut restored, &ready, false), revised["item"]);
     let r = revised["item"].clone();
     assert_eq!(r["recovery"]["required"], true);
     assert_eq!(r["state"], "blocked");
@@ -392,6 +468,17 @@ fn test_cv_039_cv_040_restores_exact_history_and_requires_two_explicit_work_deci
         )["error"]["code"],
         "CAPABILITY_DENIED"
     );
+    let cancel_goal = state(
+        &mut restored,
+        &g,
+        "cancelled",
+        "premature-cancel",
+        "Check pending children.",
+        true,
+        Grant::Work,
+    );
+    assert_eq!(cancel_goal["error"]["code"], "VALIDATION_ERROR");
+    assert_eq!(read(&mut restored, &goal, false), g);
     let go = ok(state(
         &mut restored,
         &g,
@@ -436,6 +523,26 @@ fn test_cv_039_cv_040_restores_exact_history_and_requires_two_explicit_work_deci
         Grant::Work,
     ));
     assert_eq!(peek(&mut restored)["task_ref"], resumed["ref"]);
+    let dependent = read(&mut restored, &dependent, false);
+    let dependent = ok(state(
+        &mut restored,
+        &dependent,
+        "ready",
+        "clear-dependent",
+        "Prerequisite still needs review.",
+        true,
+        Grant::Work,
+    ));
+    assert_eq!(dependent["item"]["recovery"]["required"], false);
+    let blocked_by_dependency = ok(call(
+        &mut restored,
+        "owner",
+        Grant::Read,
+        "peek_next_task",
+        json!({"capabilities":["dependent"]}),
+    ));
+    assert!(blocked_by_dependency.is_null());
+
     assert_eq!(read(&mut store, &claimed, false)["state"], "claimed");
 }
 
