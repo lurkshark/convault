@@ -88,7 +88,7 @@ class Vault:
 
 def race(vault, op, actors, params):
     """Release both Monty callback frames together, using the M2 race fixture."""
-    gate = Path("packages/context-vault/tests/support/gate_first_worker_reply.py").resolve()
+    gate = Path("packages/convault/tests/support/gate_first_worker_reply.py").resolve()
     with TemporaryDirectory(prefix="m3-race-") as directory, ThreadPoolExecutor(2) as pool:
         root = Path(directory)
         workers = []

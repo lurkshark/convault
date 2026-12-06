@@ -41,7 +41,7 @@ complete-empty versus unavailable outcomes, completed partial prefixes,
 missing captures, and an in-flight report against an old or paused Source.
 Advancement binds the exact Source revision. After a definition change a
 poller supplies a restart, backfill or boundary and its reason.
-[Scan evals](../packages/context-vault/tests/support/source_scans.rs)
+[Scan evals](../packages/convault/tests/support/source_scans.rs)
 
 ## Support response
 
@@ -89,7 +89,7 @@ Outside a batch, a stale state change left the preceding capture and its
 `ordinary` receipt durable. A separate guest raised after
 its two-event batch succeeded. Its confirmed receipt and later lookup both
 identified events 8–9.
-[Fault injection and batch evals](../packages/context-vault/tests/support/atomic_batches.rs)
+[Fault injection and batch evals](../packages/convault/tests/support/atomic_batches.rs)
 
 ## Checkpoint recovery
 
@@ -107,7 +107,7 @@ A fresh process acknowledged the completed window. On restart,
 After an explicit acknowledgement the next poll returned 0 events.
 The feed evals also change tags and associations after a window opens, exercise
 filter/version/epoch mismatch, and require a reason and boundary on reset.
-[Feed evals](../packages/context-vault/tests/support/checkpoint_filtered_changes.rs)
+[Feed evals](../packages/convault/tests/support/checkpoint_filtered_changes.rs)
 
 ## Verification
 

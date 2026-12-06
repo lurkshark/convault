@@ -22,7 +22,7 @@ The losing worker replayed its original empty poll and then used a fresh request
 ID to acquire attempt 2. Replaying the winning poll returned the historical
 claim, status `replaced` and `executable=false`. The race eval also
 contends at the expiry boundary with a dependent Task in the queue.
-[Barrier and dependency evals](../packages/context-vault/tests/support/claim_eligible_work.rs)
+[Barrier and dependency evals](../packages/convault/tests/support/claim_eligible_work.rs)
 
 ## Recovery
 
@@ -53,7 +53,7 @@ contends at the expiry boundary with a dependent Task in the queue.
 The retry eval held the Task blocked while writing each `not_before`,
 then requeued it. Polls before the 30- and 60-second backoffs elapsed were
 empty. The third provider failure left the Task blocked.
-[Recovery and retry evals](../packages/context-vault/tests/support/recover_worker_context.rs) · [Revocation and completion evals](../packages/context-vault/tests/support/settle_worker_attempt.rs)
+[Recovery and retry evals](../packages/convault/tests/support/recover_worker_context.rs) · [Revocation and completion evals](../packages/convault/tests/support/settle_worker_attempt.rs)
 
 ## Goal evaluation
 
@@ -70,17 +70,17 @@ Replaying the evaluation returned the original receipt. A new Task under the ter
 `VALIDATION_ERROR`. Both post-claim Task records, the completed Task, the
 evaluated Goal, its terminal revision and the late Observation validated
 against the handoff's 0.4 record schema.
-[Goal evaluation evals](../packages/context-vault/tests/support/evaluate_finished_goal.rs)
+[Goal evaluation evals](../packages/convault/tests/support/evaluate_finished_goal.rs)
 
 ## Review checks
 
 | Check | Result through independent CLI processes |
 | --- | --- |
-| Resume before lease expiry (CV-023) | An owner recorded a pending marker, then restarted with the original poll ID. The replay returned executable work, the open attempt's evidence and the exact revision 1 Observation after it had advanced to revision 2. [Open-attempt evals](../packages/context-vault/tests/support/recover_open_attempt_evidence.rs) |
+| Resume before lease expiry (CV-023) | An owner recorded a pending marker, then restarted with the original poll ID. The replay returned executable work, the open attempt's evidence and the exact revision 1 Observation after it had advanced to revision 2. [Open-attempt evals](../packages/convault/tests/support/recover_open_attempt_evidence.rs) |
 | Revoke during context retrieval (CV-020) | The first process stopped at the Monty `get_context` callback after its first ownership check. A second process revoked the claim and blocked the Task. On resuming, the first process reported `revoked`, `recovery_required=true` and `executable=false`. |
-| Context ceiling (CV-024) | With a 500,000-byte request, the pack omitted one optional record and reported the omission. When mandatory records exceeded 256 KiB, the same poll returned `BUDGET_EXCEEDED` with its original claim. [Context limit evals](../packages/context-vault/tests/support/cap_task_context.rs) |
-| Canonical completion body (CV-025) | For both Task and Goal, 262,145 UTF-8 bytes including the generated heading returned `VALIDATION_ERROR`. The same request ID then succeeded at exactly 262,144 bytes. The rejected Task completion retained current ownership. [Task boundary](../packages/context-vault/tests/support/settle_worker_attempt.rs) · [Goal boundary](../packages/context-vault/tests/support/evaluate_finished_goal.rs) |
-| Recoverable receipt (CV-026) | JSON escaping made a Goal completion reply exceed the fixed callback budget while the Markdown still fit its limit. The call returned `BUDGET_EXCEEDED` and left the Goal at revision 1 with no receipt. A shorter note under the same key committed revision 2. Both replay and receipt lookup returned its exact ref. [Receipt boundary and historical replay](../packages/context-vault/tests/support/keep_worker_receipts_deliverable.rs) |
+| Context ceiling (CV-024) | With a 500,000-byte request, the pack omitted one optional record and reported the omission. When mandatory records exceeded 256 KiB, the same poll returned `BUDGET_EXCEEDED` with its original claim. [Context limit evals](../packages/convault/tests/support/cap_task_context.rs) |
+| Canonical completion body (CV-025) | For both Task and Goal, 262,145 UTF-8 bytes including the generated heading returned `VALIDATION_ERROR`. The same request ID then succeeded at exactly 262,144 bytes. The rejected Task completion retained current ownership. [Task boundary](../packages/convault/tests/support/settle_worker_attempt.rs) · [Goal boundary](../packages/convault/tests/support/evaluate_finished_goal.rs) |
+| Recoverable receipt (CV-026) | JSON escaping made a Goal completion reply exceed the fixed callback budget while the Markdown still fit its limit. The call returned `BUDGET_EXCEEDED` and left the Goal at revision 1 with no receipt. A shorter note under the same key committed revision 2. Both replay and receipt lookup returned its exact ref. [Receipt boundary and historical replay](../packages/convault/tests/support/keep_worker_receipts_deliverable.rs) |
 
 The interrupted-draft scenario also passed again after these changes. Two
 workers raced, the old token returned `CLAIM_NOT_CURRENT`, the successor reused
