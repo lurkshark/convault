@@ -408,6 +408,153 @@ async fn test_cv_020_replacement_recovers_one_local_draft_after_lost_acknowledge
     recover_draft(&case).await;
 }
 
+#[tokio::test]
+async fn test_cv_022_successor_reads_predecessor_claim_time_bytes_from_pack_pins() {
+    let case = initialized();
+    let goal = make_goal(&case, "historical-draft-goal");
+    let task_body = "## Draft café\r\nUse the original acceptance criteria.\n";
+    let task = make_task(
+        &case,
+        &goal,
+        "historical-draft-task",
+        json!({}),
+        json!({"body": task_body}),
+    );
+    let guidance_body = "## Draft policy\r\nKeep the marker verbatim: e\u{301}.\n";
+    let guidance = write_guidance(&case, guidance_body, "original-draft-policy").await;
+    let first = worker_next(&case, OLD, "read,work", &next_args("original"), START).await;
+    let first = executable(&first);
+    let first_task = json!({"ref": first["task_ref"], "item": first["task"]});
+    let annotated = revise(
+        &case,
+        &first_task,
+        "tag-draft-task",
+        json!({"tags": ["recover-draft"]}),
+    );
+    let revised_goal = revise(&case, &goal, "edit-draft-goal", json!({"body": EDIT}));
+    let revised_guidance = write_guidance(&case, EDIT, "edit-draft-policy").await;
+
+    let expiry = claim_expiry(first);
+    let replacement =
+        worker_next(&case, NEXT, "read,work", &next_args("replacement"), expiry).await;
+    let next = executable(&replacement);
+    assert_eq!(next["task_ref"], exact(&annotated, 4));
+    assert_eq!(next["task"]["tags"], annotated["item"]["tags"]);
+    assert_eq!(next["goal_ref"], revised_goal["ref"]);
+    assert_eq!(next["guidance_revision"], revised_guidance["revision"]);
+    for key in ["task_ref", "goal_ref", "guidance_revision"] {
+        assert_ne!(first[key], next[key], "distinct {key} at each claim");
+    }
+
+    let pack = success(&replacement["value"]["context"]);
+    assert_eq!(pack["claim_pins"], claim_pins(next));
+    assert_eq!(pack["prior_attempt_count"], 1);
+    let [prior] = pack["prior_attempts"].as_array().unwrap().as_slice() else {
+        panic!("expected one prior attempt");
+    };
+    assert_eq!(prior["attempt_id"], first["attempt_id"]);
+    assert_eq!(prior["owner"], OLD);
+    assert_eq!(prior["status"], "replaced");
+    assert_no_token(pack, first);
+    assert_no_token(pack, next);
+    let pins = &prior["claim_pins"];
+    assert_eq!(pins, &claim_pins(first), "predecessor claim pins");
+
+    // Only the pins returned by get_context are passed to the fresh reader.
+    let source = r#"
+task = ctx.get_item(args["task_ref"]["id"], revision=args["task_ref"]["revision"])
+goal = ctx.get_item(args["goal_ref"]["id"], revision=args["goal_ref"]["revision"])
+guidance = ctx.read_guidance(revision=args["guidance_revision"])
+{"task": task, "goal": goal, "guidance": guidance}
+"#;
+    let report = case.cli(NEXT, &[Read], source, pins).await;
+    assert_eq!(report["receipts"], json!([]));
+    let recovered = &report["value"];
+    let task = success(&recovered["task"]);
+    let old_goal = success(&recovered["goal"]);
+    let old_guidance = success(&recovered["guidance"]);
+    assert_eq!(task, &first_task);
+    assert_eq!(old_goal, &item_value(&goal));
+    assert_eq!(old_guidance, &guidance);
+    for (body, original) in [
+        (&task["item"]["body"], task_body),
+        (&old_goal["item"]["body"], BODY),
+        (&old_guidance["body"], guidance_body),
+    ] {
+        assert_eq!(body.as_str().unwrap().as_bytes(), original.as_bytes());
+    }
+    assert_no_token(recovered, first);
+    assert_no_token(recovered, next);
+}
+
+#[tokio::test]
+async fn test_cv_022_context_charges_pins_to_budget_for_each_prior_attempt() {
+    let case = initialized();
+    let goal = make_goal(&case, "prior-attempt-budget-goal");
+    let task = make_task(
+        &case,
+        &goal,
+        "prior-attempt-budget-task",
+        json!({}),
+        json!({}),
+    );
+    let mut claims = Vec::new();
+    let mut now = START;
+    for (actor, request) in [(OLD, "first"), (EDITOR, "second"), (NEXT, "third")] {
+        let report = run_at(&case, actor, &[Work], CLAIM, &poll(request), now).await;
+        claims.push(success(&report["value"]).clone());
+        now = claim_expiry(claims.last().unwrap());
+    }
+    let read_at_budget = |max_bytes| {
+        let args = context_args(&task, max_bytes);
+        success(&direct(&case, NEXT, &[Read], "get_context", &args)).clone()
+    };
+    let full = read_at_budget(DEFAULT_BUDGET);
+    assert_pack(&full, DEFAULT_BUDGET);
+    assert_eq!(full["prior_attempt_count"], 2);
+    assert_eq!(full["prior_attempts"].as_array().unwrap().len(), 2);
+    assert_eq!(full["omissions"], json!([]));
+
+    let exact_budget = full["budget_bytes"].as_u64().unwrap();
+    assert_eq!(read_at_budget(exact_budget), full);
+    let bounded = read_at_budget(exact_budget - 1);
+    assert_pack(&bounded, exact_budget - 1);
+    assert_eq!(bounded["snapshot_seq"], full["snapshot_seq"]);
+    assert_eq!(bounded["prior_attempt_count"], 2);
+    let retained = bounded["prior_attempts"].as_array().unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(
+        bounded["omissions"],
+        json!([{"section": "prior_attempts", "count": 1}])
+    );
+
+    for pack in [&full, &bounded] {
+        assert_eq!(pack["claim_pins"], claim_pins(&claims[2]));
+        for (prior, claim) in pack["prior_attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(claims[..2].iter().rev())
+        {
+            assert_eq!(prior["attempt_id"], claim["attempt_id"]);
+            assert_eq!(
+                prior["claim_pins"],
+                claim_pins(claim),
+                "pins for attempt {}",
+                claim["attempt_number"]
+            );
+        }
+        for claim in &claims {
+            assert_no_token(pack, claim);
+        }
+    }
+}
+
+fn claim_pins(claim: &Value) -> Value {
+    json!({"task_ref": claim["task_ref"], "goal_ref": claim["goal_ref"],
+           "guidance_revision": claim["guidance_revision"]})
+}
+
 pub(super) struct RecoveredDraft {
     pub(super) goal: Value,
     pub(super) task: Value,
