@@ -105,7 +105,7 @@ apply_batch MUST atomically commit its allowed commands and one outer receipt or
 planner.inbox MUST return a bounded change page from the stored consumer position, current Concern and guidance and relevant review/work context. Running it never acknowledges or mutates progress and cannot exceed read authority.
 
 ### CV-032
-Read-authorized file views MUST expose stable item paths, exact historical revisions, one canonical body, and bounded directory discovery with continuation. Invalid or foreign paths and references fail with no filesystem access or mutation, and rendering excludes live ownership secrets.
+Read-authorized file views MUST expose stable item paths, exact historical revisions, one canonical body, and bounded directory discovery with continuation. Checked `read_text` accepts a virtual path or exact local ItemRef. Invalid or foreign paths and references fail with no filesystem access or mutation, and rendering excludes live ownership secrets.
 
 ### CV-033
 Read-authorized lexical search MUST return bounded current exact references and excerpts, support kind filtering and disclose truncated excerpts and additional results.
