@@ -149,7 +149,44 @@ fn collect_links(
             }
         }
     }
-    Ok(Ok(()))
+    // Acquisitions follow authored links in the same cursor's offset space.
+    collect_acquisition_links(db, vault_id, id, direction, skip, page)
+}
+
+fn collect_acquisition_links(
+    db: &Connection,
+    vault_id: &str,
+    id: &str,
+    direction: &str,
+    skip: i64,
+    page: &mut Page,
+) -> Result<Result<(), DomainError>, VaultError> {
+    let endpoint = match (Kind::from_id(id), direction) {
+        (Some(Kind::Source), "outbound" | "both") => "source_id",
+        (Some(Kind::Observation), "inbound" | "both") => "id",
+        _ => return Ok(Ok(())),
+    };
+    // The first association is unique by (source_id, id) and carries both revisions.
+    let mut query = db.prepare(&format!(
+        "SELECT source_id, source_revision, id, revision FROM vault_events
+         WHERE subject_type = 'source_observation' AND {endpoint} = ?1
+         ORDER BY source_id, id LIMIT ?2 OFFSET ?3",
+    ))?;
+    let lookahead = (page.limit - page.items.len() + 1) as i64;
+    let rows = query.query_map(params![id, lookahead, skip], |row| {
+        Ok(json!({
+            "relation": "source_observation",
+            "source_ref": {
+                "vault_id": vault_id, "id": row.get_ref(0)?.as_str()?,
+                "revision": row.get::<_, i64>(1)?,
+            },
+            "target_ref": {
+                "vault_id": vault_id, "id": row.get_ref(2)?.as_str()?,
+                "revision": row.get::<_, i64>(3)?,
+            },
+        }))
+    })?;
+    collect_page(page, rows)
 }
 
 fn collect_page(
