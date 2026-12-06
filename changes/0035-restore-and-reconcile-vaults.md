@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T073702-5e0a397d6695be82a620dd53
 ---
 
 ## Motivation
@@ -14,13 +16,13 @@ Use set_state with reconcile=true, work grant, expected_revision and a nonempty 
 
 ## Added
 
-### new:vault-backup
+### CV-038
 Backup MUST preserve committed WAL state in a new validated SQLite artifact. An existing supported vault MUST get an independently readable prior-schema backup before migration.
 
-### new:restore-holds
+### CV-039
 Quiesced restore MUST publish a new instance epoch for the same vault identity, retain historical state and receipts, invalidate old ownership and feed cursors, and pause every unfinished Goal and block every unfinished Task with inspectable recovery metadata.
 
-### new:reconcile-restored-work
+### CV-040
 Work-authorized reconciliation MUST separately clear a restored Goal or Task hold only with the current revision and a nonempty note. Ordinary edits and state changes cannot bypass holds. Resume and cancellation obey current dependency and terminal rules.
 
 ## Modified
@@ -28,3 +30,15 @@ Work-authorized reconciliation MUST separately clear a restored Goal or Task hol
 ## Removed
 
 ## Decisions
+
+- Reserve new output paths without replacing existing artifacts. A migration snapshot is named `vault.pre-migration-v<schema>.sqlite3` with a numeric suffix when preserving earlier artifacts.
+- Publish each restored Goal and Task's new state with a host-owned `recovery` object containing its prior state and snapshot origin. It carries `required: true` until explicit reconciliation. A successful reconciliation retains the reason, note, actor and time, and sets `required: false` in a new revision.
+- An ordinary state change on held work that would change its state returns `RECOVERY_REQUIRED`. A reconciled Task remains blocked until its chosen disposition permits eligibility. The old claim receipt can replay with its original token while live renewal fails and the attempt is reported revoked.
+
+## Notes
+
+- These evals use the CLI for backup, migration and restore and public Rust dispatch for the exact work and feed behavior. The retained Rust backup and restore entry points delegate to the temporary disposable `recovery_api.rs` stubs. The implementation can wire these to the store, revisions, and ordinary state changes without editing the retained interface.
+## Provenance
+
+- evals 2026-12-06T07:40:51.956021Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=206 failing=3 passing=203
+

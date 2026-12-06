@@ -23,6 +23,8 @@ mod limits;
 mod operations;
 #[path = "internal/receipt.rs"]
 mod receipt;
+#[path = "internal/recovery_api.rs"]
+mod recovery_api;
 #[path = "internal/session.rs"]
 mod session;
 #[path = "internal/store.rs"]
@@ -49,6 +51,16 @@ impl VaultStore {
     /// Read durable vault metadata and the verified settings of this connection.
     pub fn info(&self) -> Result<VaultInfo, VaultError> {
         self.0.info()
+    }
+
+    /// Back up the committed SQLite snapshot to a new file.
+    pub fn backup(&self, output: &Path) -> Result<(), VaultError> {
+        recovery_api::backup(&self.0, output)
+    }
+
+    /// Restore a snapshot to a new vault directory and rotate its epoch.
+    pub fn restore(vault: &Path, input: &Path) -> Result<Self, VaultError> {
+        recovery_api::restore(vault, input).map(Self)
     }
 
     /// Dispatch one named vault operation directly, with named plain JSON arguments.
