@@ -42,10 +42,24 @@ fn test_cv_047_bounded_coordination_and_restart() {
     assert_eq!(resumed["recovery"]["provider_writes"], 1);
     assert_eq!(resumed["feed"]["replayed_plan"], true);
     assert_eq!(resumed["feed"]["checkpoint_version"], 1);
+    assert_eq!(resumed["continuations"]["feed"], true);
     assert_eq!(resumed["goals"]["completed"], json!(["external"]));
+    assert_eq!(overlap["tick_at"], resumed["tick_at"]);
+    assert_eq!(report["independent_coordinator_processes"], true);
 
-    let idle = &report["cycles"][2];
+    let catch_up = &report["cycles"][2];
+    assert_eq!(catch_up["feed"]["events"], 1);
+    assert_eq!(catch_up["feed"]["checkpoint_version"], 2);
+    assert_eq!(catch_up["continuations"]["feed"], false);
+    assert_eq!(catch_up["concerns"]["due"], json!([]));
+
+    let idle = &report["cycles"][3];
     assert_eq!(idle["feed"]["events"], 0);
+    assert_eq!(idle["feed"]["checkpoint_version"], 2);
+    assert_eq!(
+        catch_up["feed"]["semantic_high_water_at_end"],
+        idle["feed"]["semantic_high_water"]
+    );
     assert_eq!(idle["tasks"]["newly_eligible"], "timed");
     assert_eq!(idle["concerns"]["due"], json!(["time-review"]));
     assert_eq!(report["sweep"]["remaining_stable_goals"], json!([]));
