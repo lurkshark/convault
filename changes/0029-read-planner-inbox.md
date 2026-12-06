@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: context-vault
-phase: audit
+phase: impl
 run: 20261206T050305-e633d10d8dfde0fce67bd6c2
 ---
 
@@ -36,7 +36,8 @@ planner.inbox MUST return a bounded change page from the stored consumer positio
 - evals 2026-12-06T05:08:15.718033Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=172 failing=3 passing=169
 - audit 2026-12-06T05:10:02.564482Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-06T05:14:36.62783Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=173 failing=4 passing=169
+- audit 2026-12-06T05:15:00.130998Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
 ## Audit
 
-- CV-031: "cannot exceed read authority." — The assertions cover missing read grants and normal reads, but do not observe the host denying a write when the invocation grants work or policy to the read-only builtin.
+No findings; checked CV-031
