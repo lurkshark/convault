@@ -4,7 +4,7 @@ already_satisfied:
 bases:
     CV-032: eff799cb
 module: context-vault
-phase: audit
+phase: impl
 run: 20261206T191414-94d27da57c19099cefd76238
 ---
 
@@ -35,7 +35,11 @@ Read-authorized file views MUST expose stable item paths, exact historical revis
 ## Removed
 
 ## Decisions
+## Audit
+
+No findings; checked CV-032
 ## Provenance
 
 - evals 2026-12-06T19:15:05.615741Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=223 failing=0 passing=223
+- audit 2026-12-06T19:15:18.111064Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
