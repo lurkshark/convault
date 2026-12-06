@@ -39,36 +39,19 @@ impl Store {
             Err(error) => return Ok(Err(error)),
         };
         let result = {
-            let mut query = tx.prepare(
+            let predicate = item_filter_predicate(
+                "EXISTS (
+                    SELECT 1 FROM vault_events AS association
+                    WHERE association.subject_type = 'source_observation'
+                      AND association.source_id = filter.value AND association.id = history.id
+                )",
+            );
+            let mut query = tx.prepare(&format!(
                 "SELECT history.item FROM current_items AS current
                  JOIN item_history AS history USING (id, revision)
-                 WHERE NOT EXISTS (
-                    SELECT 1 FROM json_each(?1) AS filter WHERE NOT coalesce(CASE filter.key
-                        WHEN 'kind' THEN history.item ->> '$.kind' = filter.value
-                        WHEN 'state' THEN history.item ->> '$.state' = filter.value
-                        WHEN 'work_key' THEN history.item ->> '$.work_key' = filter.value
-                        WHEN 'goal_id' THEN history.item ->> '$.fields.goal_id' = filter.value
-                        WHEN 'source_id' THEN EXISTS (
-                            SELECT 1 FROM vault_events AS association
-                            WHERE association.subject_type = 'source_observation'
-                              AND association.source_id = filter.value AND association.id = current.id
-                        )
-                        WHEN 'related_to' THEN EXISTS (
-                            SELECT 1 FROM json_each(history.item, '$.related_to') AS related
-                            WHERE related.value = filter.value
-                        )
-                        WHEN 'tags_all' THEN NOT EXISTS (
-                            SELECT 1 FROM json_each(filter.value) AS required_tag
-                            WHERE NOT EXISTS (
-                                SELECT 1 FROM json_each(history.item, '$.tags') AS tag
-                                WHERE tag.value = required_tag.value
-                            )
-                        )
-                        ELSE history.item ->> ('$.fields.origin.' || filter.key) = filter.value
-                    END, false)
-                 )
+                 WHERE {predicate}
                  ORDER BY current.id LIMIT ?2 OFFSET ?3",
-            )?;
+            ))?;
             let rows = query.query_map(
                 params![json!(filters).to_string(), limit as i64 + 1, page.offset],
                 |row| json_column(row, 0),
@@ -105,6 +88,34 @@ impl Store {
         tx.commit()?;
         Ok(result.map(|()| page.into_value()))
     }
+}
+
+// Both discovery queries alias the selected item revision as history. Each
+// supplies its own Source association predicate for that query's time scope.
+pub(super) fn item_filter_predicate(source_match: &str) -> String {
+    format!(
+        "NOT EXISTS (
+        SELECT 1 FROM json_each(?1) AS filter WHERE NOT coalesce(CASE filter.key
+            WHEN 'kind' THEN history.item ->> '$.kind' = filter.value
+            WHEN 'state' THEN history.item ->> '$.state' = filter.value
+            WHEN 'work_key' THEN history.item ->> '$.work_key' = filter.value
+            WHEN 'goal_id' THEN history.item ->> '$.fields.goal_id' = filter.value
+            WHEN 'source_id' THEN {source_match}
+            WHEN 'related_to' THEN EXISTS (
+                SELECT 1 FROM json_each(history.item, '$.related_to') AS related
+                WHERE related.value = filter.value
+            )
+            WHEN 'tags_all' THEN NOT EXISTS (
+                SELECT 1 FROM json_each(filter.value) AS required_tag
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM json_each(history.item, '$.tags') AS tag
+                    WHERE tag.value = required_tag.value
+                )
+            )
+            ELSE history.item ->> ('$.fields.origin.' || filter.key) = filter.value
+        END, false)
+    )"
+    )
 }
 
 fn collect_links(

@@ -7,7 +7,7 @@ use super::{
     capture::{
         DomainError, Mutation, associate_source, item_ref, json_column, read_item, timestamp,
     },
-    claims, read_identity, reviews, scans, vault_error,
+    changes, claims, read_identity, reviews, scans, vault_error,
 };
 use crate::{VaultError, VaultErrorKind, dispatch::arguments::item_body_fits};
 
@@ -244,6 +244,18 @@ impl Mutation {
             } => claims::report_evidence(tx, actor, &task_id, &attempt_id, &evidence_refs, &note),
             Self::RecordScan { report } => scans::record(tx, actor, report),
             Self::RecordReview { review } => reviews::record(tx, actor, review),
+            Self::PutCheckpoint {
+                definition,
+                expected_version,
+                cursor,
+                reset_reason,
+            } => changes::put_checkpoint(
+                tx,
+                &definition,
+                expected_version,
+                &cursor,
+                reset_reason.as_deref(),
+            ),
             Self::ReviseGuidance {
                 expected_revision,
                 body,

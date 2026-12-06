@@ -95,6 +95,9 @@ Source scan reports MUST distinguish complete, partial and unavailable coverage.
 ### CV-028
 A planner MUST be able to record and retrieve immutable decisions scoped to the exact Concern, considered inputs and resulting Goals. A deferred reminder becomes due by time alone and clears only upon explicit same-Concern supersession. Historical decisions stay discoverable. Review bookkeeping never changes the semantic feed.
 
+### CV-029
+Filtered changes MUST advance by scanned position through an immutable fixed window. Only a checkpoint cursor may acknowledge a position for its bound consumer, filters and epoch. A CAS write stores that position and a subsequent poll opens a fresh window. Reads, receipts and acknowledgements emit no events.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -218,3 +221,11 @@ guidance flag compares the current and claim-time guidance revisions.
 - record-concern-reviews: `record_review` returns the same attributed fact shape as `list_reviews`. Considered refs, Goal refs and superseded review IDs are normalized as sets for storage and receipt matching.
 
 - record-concern-reviews: Review pages follow insertion order. Continuation cursors are bound to the vault epoch and the query filters, with equivalent UTC cutoff spellings sharing the same scope.
+
+- checkpoint-filtered-changes: A stale expected checkpoint version returns `CHECKPOINT_CONFLICT`. A filter or processor mismatch without a reset returns `DEFINITION_CHANGED`.
+
+- checkpoint-filtered-changes: Invalid cursor scope, purpose, or position returns `VALIDATION_ERROR`. Rewinding requires a nonblank reset reason and an explicit checkpoint cursor. A valid legacy unfiltered checkpoint cursor can acknowledge an unfiltered consumer.
+
+- checkpoint-filtered-changes: An explicit `after_seq` beyond the current high water returns `VALIDATION_ERROR`.
+
+- checkpoint-filtered-changes: For an Observation item event, `source_id` can match its original exact Source reference or an acquisition recorded by that sequence. An acquisition event matches its newly associated Source.

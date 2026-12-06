@@ -138,6 +138,8 @@ def record_review(review: dict[str, Any], *, request_id: str) -> dict[str, Any]:
 def list_reviews(*, concern_id: str | None = None, input_id: str | None = None, due_before: str | None = None, limit: int = 50, cursor: str | None = None) -> dict[str, Any]: ...
 def get_receipt(request_id: str) -> dict[str, Any]: ...
 def changes(subscription: str, *, filters: dict[str, Any], cursor: str | None = None, after_seq: int = 0, limit: int = 50) -> dict[str, Any]: ...
+def get_checkpoint(consumer: str, *, filters: dict[str, Any], processor_version: str) -> dict[str, Any]: ...
+def put_checkpoint(consumer: str, *, expected_version: int, filters: dict[str, Any], processor_version: str, cursor: str, request_id: str, reset_reason: str | None = None) -> dict[str, Any]: ...
 "#;
 
     const FUNCTIONS: &'static [(&'static str, &'static str)] = &[
@@ -165,6 +167,8 @@ def changes(subscription: str, *, filters: dict[str, Any], cursor: str | None = 
         ("list_reviews", "vault.list_reviews"),
         ("get_receipt", "vault.get_receipt"),
         ("changes", "vault.changes"),
+        ("get_checkpoint", "vault.get_checkpoint"),
+        ("put_checkpoint", "vault.put_checkpoint"),
     ];
 
     async fn call(&mut self, name: &str, args: &CallArgs) -> Result<Callback, ExecutionError> {

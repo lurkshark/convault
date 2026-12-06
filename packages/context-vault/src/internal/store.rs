@@ -14,7 +14,8 @@ use crate::{VaultConnectionSettings, VaultError, VaultErrorKind, VaultInfo};
 
 #[path = "store/capture.rs"]
 mod capture;
-
+#[path = "store/changes.rs"]
+mod changes;
 #[path = "store/claims.rs"]
 mod claims;
 #[path = "store/clock.rs"]
@@ -31,11 +32,12 @@ mod reviews;
 mod scans;
 
 pub(super) use capture::{ClaimAuthority, DomainError, Mutation, MutationResult};
+pub(super) use changes::CheckpointDefinition;
 pub(super) use records::Kind;
 
 const DATABASE_FILE: &str = "vault.sqlite3";
 const APPLICATION_ID: i32 = 0x4356_4c54;
-const SCHEMA_VERSION: u32 = 10;
+const SCHEMA_VERSION: u32 = 11;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_BUSY_TIMEOUT_MS: u32 = 5_000;
 
@@ -338,6 +340,10 @@ fn migrate(tx: &rusqlite::Transaction<'_>, version: u32) -> Result<(), VaultErro
     if version < 10 {
         reviews::migrate(tx)?;
         tx.pragma_update(None, "user_version", 10)?;
+    }
+    if version < 11 {
+        changes::migrate(tx)?;
+        tx.pragma_update(None, "user_version", 11)?;
     }
     Ok(())
 }

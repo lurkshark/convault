@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: impl
+phase: applied
 run: 20261206T043106-81a7edcdca2712f09d2d2aa0
 ---
 
@@ -25,12 +25,16 @@ Filtered changes MUST advance by scanned position through an immutable fixed win
 
 - A stale expected checkpoint version returns `CHECKPOINT_CONFLICT`. A filter or processor mismatch without a reset returns `DEFINITION_CHANGED`.
 - Invalid cursor scope, purpose, or position returns `VALIDATION_ERROR`. Rewinding requires a nonblank reset reason and an explicit checkpoint cursor. A valid legacy unfiltered checkpoint cursor can acknowledge an unfiltered consumer.
+- An explicit `after_seq` beyond the current high water returns `VALIDATION_ERROR`.
+- For an Observation item event, `source_id` can match its original exact Source reference or an acquisition recorded by that sequence. An acquisition event matches its newly associated Source.
 
 ## Notes
 
 - `NEXTEST_TEST_THREADS=4 fireweed verify checkpoint-filtered-changes` passed the fail-first gate with Monty 1.7.0. All 155 existing evals passed. The six CV-029 evals failed because the feed rejects nonempty filters, the checked `ctx` module lacks `get_checkpoint`, and the unfiltered reader accepts a legacy checkpoint whose position exceeds the event stream's high water.
 - The evals exercise the existing `VaultStore::dispatch` and checked `cv exec` entry points. Implement dispatch and checked signatures in `src/internal/dispatch.rs`, `src/internal/execute.rs`, and `src/internal/execute/arguments.rs`. The feed reader and receipt transaction are in `src/internal/store/capture.rs`, and item discovery is in `src/internal/store/discovery.rs`. The schema migration entry point is in `src/internal/store.rs`. These files are implementation-writable and the existing public entry points require no stub.
 - The Rust boundary hook, `cargo fmt --all -- --check`, `cargo clippy --offline --workspace --all-targets -- -D warnings`, and `git diff --check` passed.
+- Implementation verification with Monty 1.7.0 passed all 161 evals, including all six CV-029 cases.
+- An independent CLI smoke check upgraded a schema 10 fixture to schema 11 and preserved its vault identity, feed entries, and capture receipt. Two concurrent checkpoint writes with the same expected version produced one success and one `CHECKPOINT_CONFLICT`. Editing a new token's purpose or position returned `VALIDATION_ERROR`.
 ## Audit
 
 No findings; checked CV-029
@@ -38,4 +42,5 @@ No findings; checked CV-029
 
 - evals 2026-12-06T04:37:06.354667Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=161 failing=6 passing=155
 - audit 2026-12-06T04:37:26.720745Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-06T04:45:17.928341Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=161 failing=0 passing=161
 

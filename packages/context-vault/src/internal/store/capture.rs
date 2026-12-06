@@ -1,11 +1,10 @@
-use std::fmt::Write;
-
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Store, read_identity,
+    Store,
+    changes::CheckpointDefinition,
     records::{Kind, item_value},
     vault_error,
 };
@@ -295,6 +294,12 @@ pub(crate) enum Mutation {
     RecordReview {
         review: Value,
     },
+    PutCheckpoint {
+        definition: CheckpointDefinition,
+        expected_version: i64,
+        cursor: String,
+        reset_reason: Option<String>,
+    },
 }
 
 pub(crate) struct ClaimAuthority {
@@ -319,6 +324,7 @@ impl Mutation {
                 | Self::FinishGoal { .. }
                 | Self::RecordScan { .. }
                 | Self::RecordReview { .. }
+                | Self::PutCheckpoint { .. }
         )
     }
 
@@ -336,6 +342,7 @@ impl Mutation {
             Self::ReportAttemptEvidence { .. } => "report_attempt_evidence",
             Self::RecordScan { .. } => "record_scan",
             Self::RecordReview { .. } => "record_review",
+            Self::PutCheckpoint { .. } => "put_checkpoint",
         }
     }
 
@@ -447,6 +454,16 @@ impl Mutation {
                 json!({"report": report})
             }
             Self::RecordReview { review } => json!({"review": review}),
+            Self::PutCheckpoint {
+                definition,
+                expected_version,
+                cursor,
+                reset_reason,
+            } => json!({
+                "consumer": definition.consumer, "filters": definition.filters,
+                "processor_version": definition.processor_version, "expected_version": expected_version,
+                "cursor": cursor, "reset_reason": reset_reason,
+            }),
         }
     }
 
@@ -494,44 +511,6 @@ pub(crate) enum MutationResult {
     Unknown(String),
 }
 
-const CHANGES_CURSOR_PREFIX: &str = "cv1.";
-
-fn decode_changes_cursor(
-    cursor: &str,
-    vault_id: &str,
-    epoch: &str,
-    subscription: &str,
-) -> Option<(i64, Option<i64>)> {
-    let (pairs, remainder) = cursor
-        .strip_prefix(CHANGES_CURSOR_PREFIX)?
-        .as_bytes()
-        .as_chunks::<2>();
-    if !remainder.is_empty() {
-        return None;
-    }
-    let bytes = pairs
-        .iter()
-        .map(|&[high, low]| {
-            let high = char::from(high).to_digit(16)? as u8;
-            let low = char::from(low).to_digit(16)? as u8;
-            Some((high << 4) | low)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let claims: (String, String, String, Map<String, Value>, i64, Option<i64>) =
-        serde_json::from_slice(&bytes).ok()?;
-    let (token_vault, token_epoch, token_subscription, filters, position, watermark) = claims;
-    if token_vault != vault_id
-        || token_epoch != epoch
-        || token_subscription != subscription
-        || !filters.is_empty()
-        || position < 0
-        || watermark.is_some_and(|high_water| high_water <= position)
-    {
-        return None;
-    }
-    Some((position, watermark))
-}
-
 impl Store {
     pub(crate) fn get_item(
         &self,
@@ -547,111 +526,6 @@ impl Store {
         request_id: &str,
     ) -> Result<Option<StoredReceipt>, VaultError> {
         Ok(find_receipt(&self.0, actor, request_id)?.map(|(stored, _)| stored))
-    }
-
-    pub(crate) fn changes(
-        &self,
-        subscription: &str,
-        after_seq: i64,
-        cursor: Option<&str>,
-        limit: i64,
-    ) -> Result<Result<Value, DomainError>, VaultError> {
-        let tx = self.0.unchecked_transaction()?;
-        let (vault_id, epoch) = read_identity(&tx)?;
-        let (after_seq, watermark) = match cursor {
-            None => (after_seq, None),
-            Some(cursor) => {
-                let Some(window) = decode_changes_cursor(cursor, &vault_id, &epoch, subscription)
-                else {
-                    return Ok(Err(DomainError::validation(
-                        "invalid or mismatched changes cursor",
-                    )));
-                };
-                window
-            }
-        };
-        let high_water: i64 = if let Some(high_water) = watermark {
-            // A continuation is issued only after returning an event in an unfinished window.
-            let endpoints_exist: bool = tx.query_row(
-                "SELECT count(*) = 2 FROM vault_events WHERE seq IN (?1, ?2)",
-                params![after_seq, high_water],
-                |row| row.get(0),
-            )?;
-            if !endpoints_exist {
-                return Ok(Err(DomainError::validation(
-                    "changes cursor window does not match the event stream",
-                )));
-            }
-            high_water
-        } else {
-            tx.query_row(
-                "SELECT coalesce(max(seq), 0) FROM vault_events",
-                [],
-                |row| row.get(0),
-            )?
-        };
-        let items = tx
-            .prepare(
-                "SELECT seq, subject_type, kind, id, coalesce(revision, guidance_revision), change,
-                        source_id, source_revision
-                 FROM vault_events WHERE seq > ?1 AND seq <= ?2 ORDER BY seq LIMIT ?3",
-            )?
-            .query_map(params![after_seq, high_water, limit], |row| {
-                let subject_type = row.get_ref(1)?.as_str()?;
-                if subject_type == "source_observation" {
-                    let source_id = row.get_ref(6)?.as_str()?;
-                    return Ok(json!({
-                        "seq": row.get::<_, i64>(0)?, "subject_type": subject_type,
-                        "source_id": source_id,
-                        "source_ref": {
-                            "vault_id": vault_id, "id": source_id, "revision": row.get::<_, i64>(7)?
-                        },
-                        "observation_ref": {
-                            "vault_id": vault_id, "id": row.get_ref(3)?.as_str()?,
-                            "revision": row.get::<_, i64>(4)?
-                        }
-                    }));
-                }
-                let mut event = json!({
-                    "seq": row.get::<_, i64>(0)?, "subject_type": subject_type,
-                    "revision": row.get::<_, i64>(4)?, "change": row.get::<_, String>(5)?
-                });
-                if let Some(kind) = row.get::<_, Option<String>>(2)? {
-                    event["kind"] = json!(kind);
-                    event["id"] = json!(row.get::<_, String>(3)?);
-                }
-                Ok(event)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        tx.commit()?;
-
-        let scanned_through = items
-            .last()
-            .and_then(|event| event["seq"].as_i64())
-            .unwrap_or(after_seq);
-        let complete = scanned_through >= high_water;
-        let cursor = |watermark: Option<i64>| {
-            // Preserve the legacy wire format for both cursor purposes.
-            let claims = json!([
-                vault_id,
-                epoch,
-                subscription,
-                {},
-                scanned_through,
-                watermark
-            ]);
-            let mut token = String::from(CHANGES_CURSOR_PREFIX);
-            for byte in claims.to_string().bytes() {
-                write!(token, "{byte:02x}").expect("writing to a String is infallible");
-            }
-            token
-        };
-        Ok(Ok(json!({
-            "subscription": subscription, "complete": complete,
-            "items": items, "high_water": high_water, "scanned_through": scanned_through,
-            "next_cursor": (!complete).then(|| cursor(Some(high_water))),
-            "checkpoint_cursor": cursor(None)
-        })))
     }
 
     pub(crate) fn mutate(

@@ -3,7 +3,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     ExecutionFailure, ExecutionFailureStatus, ExecutionFault, MutationReceipt, VaultError,
     VaultErrorKind, VaultGrant,
-    store::{DomainError, Kind, Mutation, MutationResult, Store},
+    store::{CheckpointDefinition, DomainError, Kind, Mutation, MutationResult, Store},
 };
 
 #[path = "execute/arguments.rs"]
@@ -144,10 +144,20 @@ pub(super) fn call(
         },
         Call::Changes {
             subscription,
+            filters,
             after_seq,
             cursor,
             limit,
-        } => return queried(store.changes(&subscription, after_seq, cursor.as_deref(), limit)),
+        } => {
+            return queried(store.changes(
+                &subscription,
+                &filters,
+                after_seq,
+                cursor.as_deref(),
+                limit,
+            ));
+        }
+        Call::GetCheckpoint { definition } => return queried(store.get_checkpoint(&definition)),
     };
     queried(read.map(|value| value.ok_or_else(DomainError::not_found)))
 }
@@ -222,6 +232,8 @@ pub(super) enum Operation {
     ListReviews,
     GetReceipt,
     Changes,
+    GetCheckpoint,
+    PutCheckpoint,
 }
 
 impl Operation {
@@ -251,6 +263,8 @@ impl Operation {
             "list_reviews" => Self::ListReviews,
             "get_receipt" => Self::GetReceipt,
             "changes" => Self::Changes,
+            "get_checkpoint" => Self::GetCheckpoint,
+            "put_checkpoint" => Self::PutCheckpoint,
             _ => return None,
         })
     }
@@ -274,6 +288,7 @@ impl Operation {
             | Self::FinishGoal
             | Self::RecordScan
             | Self::RecordReview
+            | Self::PutCheckpoint
             | Self::ReportAttemptEvidence => return VaultGrant::Work,
             _ => return VaultGrant::Read,
         };
@@ -339,8 +354,12 @@ enum Call {
     },
     Changes {
         subscription: String,
+        filters: Map<String, Value>,
         after_seq: i64,
         cursor: Option<String>,
         limit: i64,
+    },
+    GetCheckpoint {
+        definition: CheckpointDefinition,
     },
 }

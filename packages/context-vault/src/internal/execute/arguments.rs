@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     FixtureLimits,
     limits::CallBudget,
-    store::{ClaimAuthority, DomainError, Kind, Mutation},
+    store::{CheckpointDefinition, ClaimAuthority, DomainError, Kind, Mutation},
 };
 
 use super::{Call, Operation};
@@ -100,6 +100,18 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::Changes => (
             &["subscription"],
             &["filters", "cursor", "after_seq", "limit"],
+        ),
+        Operation::GetCheckpoint => (&["consumer"], &["filters", "processor_version"]),
+        Operation::PutCheckpoint => (
+            &["consumer"],
+            &[
+                "expected_version",
+                "filters",
+                "processor_version",
+                "cursor",
+                "request_id",
+                "reset_reason",
+            ],
         ),
     }
 }
@@ -293,6 +305,7 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             request_id: args.required_string("request_id")?,
         }),
         Operation::Changes => changes(args),
+        Operation::GetCheckpoint | Operation::PutCheckpoint => checkpoint(operation, args),
     }
 }
 
@@ -1170,21 +1183,56 @@ fn changes(mut args: Arguments) -> Result<Call, DomainError> {
     }
     let limit = args.integer_or_default("limit", 50)?;
     let after_seq = args.integer_or_default("after_seq", 0)?;
-    if args
-        .take("filters")
-        .as_object()
-        .is_none_or(|filters| !filters.is_empty())
-        || after_seq < 0
-        || !(1..=200).contains(&limit)
-    {
+    if after_seq < 0 || !(1..=200).contains(&limit) {
         return Err(invalid(
-            "changes requires empty filters, a nonnegative after_seq, and a limit from 1 to 200",
+            "changes requires a nonnegative after_seq and a limit from 1 to 200",
         ));
     }
     Ok(Call::Changes {
         subscription,
+        filters: change_filters(args.take("filters"))?,
         after_seq,
         cursor,
         limit,
+    })
+}
+
+fn change_filters(value: Value) -> Result<Map<String, Value>, DomainError> {
+    if !value.is_object() {
+        return Err(invalid("filters must be an object"));
+    }
+    filters(value)
+}
+
+fn checkpoint(operation: Operation, mut args: Arguments) -> Result<Call, DomainError> {
+    let definition = CheckpointDefinition {
+        consumer: args.required_string("consumer")?,
+        filters: change_filters(args.take("filters"))?,
+        processor_version: args.required_string("processor_version")?,
+    };
+    if definition.consumer.trim().is_empty() || definition.processor_version.trim().is_empty() {
+        return Err(invalid("consumer and processor_version must be nonblank"));
+    }
+    if matches!(operation, Operation::GetCheckpoint) {
+        return Ok(Call::GetCheckpoint { definition });
+    }
+    let expected_version = args
+        .take("expected_version")
+        .as_i64()
+        .filter(|version| *version >= 0)
+        .ok_or_else(|| invalid("expected_version must be a nonnegative integer"))?;
+    let reset_reason = match args.take("reset_reason") {
+        Value::Null => None,
+        Value::String(reason) if !reason.trim().is_empty() => Some(reason),
+        _ => return Err(invalid("reset_reason must be nonblank when supplied")),
+    };
+    Ok(Call::Mutate {
+        request_id: args.required_string("request_id")?,
+        mutation: Mutation::PutCheckpoint {
+            definition,
+            expected_version,
+            cursor: args.required_string("cursor")?,
+            reset_reason,
+        },
     })
 }
