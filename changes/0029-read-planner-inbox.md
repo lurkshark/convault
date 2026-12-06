@@ -1,4 +1,5 @@
 ---
+blocked: 'audit verification failed after 2 attempts: malformed audit submission: - CV-031: "cannot exceed read authority."'
 module: context-vault
 phase: audit
 run: 20261206T050305-e633d10d8dfde0fce67bd6c2
