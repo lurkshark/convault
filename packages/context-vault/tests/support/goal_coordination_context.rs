@@ -55,6 +55,25 @@ async fn test_cv_044_goal_totals_survive_detail_omissions_and_blocking_intervals
         );
         success(&direct(&case, ACTOR, &[Work], "create_item", &task));
     }
+    let discard = case
+        .create(
+            Work,
+            "task",
+            json!({"goal_id": id(&goal)}),
+            json!({"work_key": "m5-cancelled"}),
+        )
+        .await;
+    state(&discard, "cancelled", "m5-cancel", "");
+    let feed = success(&direct(
+        &case,
+        ACTOR,
+        &[Read],
+        "changes",
+        &json!({
+            "subscription": "m5-context-snapshot", "limit": 50,
+        }),
+    ))
+    .clone();
     let get_context = "ctx.get_context(args['item_id'], max_bytes=args['max_bytes'])";
     let full = case
         .ok(
@@ -67,21 +86,63 @@ async fn test_cv_044_goal_totals_survive_detail_omissions_and_blocking_intervals
         )
         .await;
     assert_eq!(full["subject_ref"], goal["ref"]);
-    assert_eq!(full["task_totals"]["total"], 24);
+    assert_eq!(full["snapshot_seq"], feed["high_water"]);
+    assert_eq!(
+        full["items"][0]["revision"],
+        full["subject_ref"]["revision"]
+    );
+    assert_eq!(full["task_totals"]["total"], 25);
+    assert_eq!(full["task_totals"]["cancelled"], 1);
+    let bytes = serde_json::to_vec(&full).unwrap().len();
+    assert!(bytes <= 65536);
+    assert_eq!(full["budget_bytes"], bytes);
     assert_eq!(full["task_totals"]["unfinished"], 24);
     assert_eq!(full["task_totals"]["blocked"], 2);
     assert_eq!(full["task_totals"]["ready"], 22);
     assert!(full["checked_at"].as_str().unwrap().ends_with('Z'));
     let entries = full["tasks"].as_array().unwrap();
-    assert!(entries.len() < 24);
+    assert!(entries.len() < 25);
     assert!(
         full["omissions"]
             .as_array()
             .unwrap()
             .iter()
             .any(|omission| omission["section"] == "tasks"
-                && omission["count"] == 24 - entries.len())
+                && omission["count"] == 25 - entries.len())
     );
+    let owned = case
+        .list(json!({"kind": "task", "goal_id": id(&goal)}))
+        .await;
+    let owned = owned.as_array().unwrap();
+    assert_eq!(owned.len(), 25);
+    for entry in entries {
+        assert!(
+            owned
+                .iter()
+                .any(|task| task["id"] == entry["task_ref"]["id"]
+                    && task["revision"] == entry["task_ref"]["revision"])
+        );
+    }
+    let omitted = owned
+        .iter()
+        .find(|task| {
+            !entries
+                .iter()
+                .any(|entry| entry["task_ref"]["id"] == task["id"])
+        })
+        .unwrap();
+    let detailed = case
+        .ok(
+            ACTOR,
+            &[Read],
+            get_context,
+            &json!({
+                "item_id": omitted["id"], "max_bytes": 65536,
+            }),
+        )
+        .await;
+    assert_eq!(detailed["subject_ref"]["revision"], omitted["revision"]);
+
     let note = &entries
         .iter()
         .find(|row| row["task_ref"] == blocked["ref"])
@@ -101,6 +162,18 @@ async fn test_cv_044_goal_totals_survive_detail_omissions_and_blocking_intervals
     assert_eq!(excerpt["source"], "task_body");
     assert_eq!(excerpt["task_ref"], legacy["ref"]);
     assert_eq!(excerpt["explanation_unknown"], true);
+
+    let individual = case
+        .ok(
+            ACTOR,
+            &[Read],
+            get_context,
+            &json!({
+                "item_id": id(&blocked), "max_bytes": 65536,
+            }),
+        )
+        .await;
+    assert_eq!(&individual["blocker"], note);
 
     let cleared = state(&blocked, "ready", "m5-clear", "");
     let unknown = state(&cleared, "blocked", "m5-empty", "");
@@ -236,4 +309,9 @@ async fn test_cv_044_goal_projects_live_and_expired_claims_and_result_provenance
         second_claim["attempt_id"]
     );
     assert_eq!(result["blocker"], Value::Null);
+    assert!(
+        !context
+            .to_string()
+            .contains(second_claim["token"].as_str().unwrap())
+    );
 }

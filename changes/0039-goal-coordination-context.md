@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: context-vault
-phase: evals
+phase: audit
 run: 20261206T101536-b9ca882928001711f339a59d
 ---
 
@@ -33,4 +33,5 @@ Goal context MUST report snapshot-coherent, exact all-Task totals and bounded, t
 
 - evals 2026-12-06T10:17:09.170252Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=215 failing=2 passing=213
 - audit 2026-12-06T10:18:56.452354Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- evals 2026-12-06T10:19:52.226044Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=215 failing=2 passing=213
 
