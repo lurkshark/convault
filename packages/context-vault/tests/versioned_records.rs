@@ -19,6 +19,8 @@ use tokio::{process::Command, time::timeout};
 mod acquisition_links;
 #[path = "support/capture_identity.rs"]
 mod capture_identity;
+#[path = "support/changes_pagination.rs"]
+mod changes_pagination;
 #[cfg(unix)]
 #[path = "support/identity_race.rs"]
 mod identity_race;
