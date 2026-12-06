@@ -1,7 +1,7 @@
 ---
 bases:
     CV-047: 5e4acb79
-module: context-vault
+module: convault
 phase: applied
 run: 20261206T161732-e00c2240ec72e7a780f50f19
 ---

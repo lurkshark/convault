@@ -25,7 +25,7 @@ in M5 and its external runner workflow in M6.
 
 The Cargo recipe gives each Fireweed module its own package. The handoff calls
 for one deployable CLI and one Rust package, so start with one Fireweed module,
-`context-vault` (prefix `CV`). Organize code within it by the responsibilities
+`convault` (prefix `CV`). Organize code within it by the responsibilities
 below. A later crate split needs a consumer or build constraint that justifies
 a second public interface. [Workspace design](handoff/docs/07-implementation-and-acceptance.md)
 
@@ -49,11 +49,11 @@ Exercise each boundary through its observable service or CLI outcome.
 
 1. Read [SYSTEM.md](SYSTEM.md), [STATUS.md](STATUS.md), the selected gate, the
    [module spec](packages/convault/SPEC.md), and its projected version
-   (`fireweed show context-vault --projected`). Inspect `fireweed status` and
+   (`fireweed show convault --projected`). Inspect `fireweed status` and
    `fireweed list`. Resume the first unfinished behavior. The baseline has
    an empty queue.
 2. Run `fireweed playbook author-change` before writing a change. Use
-   `fireweed new-change context-vault SLUG`. Describe the outcome visible to a
+   `fireweed new-change convault SLUG`. Describe the outcome visible to a
    caller, including distinguishable failures and what remains durable. Use
    change-local `new:<slug>` handles for additions and `fireweed stamp SLUG`
    for modified or removed clauses. Scope each change to one testable behavior.
@@ -75,7 +75,7 @@ Exercise each boundary through its observable service or CLI outcome.
 
 ## M0. Rust and Monty
 
-Start with `fireweed new-change context-vault roundtrip-monty-callback`.
+Start with `fireweed new-change convault roundtrip-monty-callback`.
 Use the [pinned scaffold](handoff/runtime/README.md) as a fixture. Resolve
 the exact Monty 1.7.0 host crates and matching worker, update the workspace
 lockfile, and record the compiler, platform, upstream commit, worker path,

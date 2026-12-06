@@ -1,8 +1,11 @@
 [package]
-name = "context-vault"
+name = "convault"
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[lib]
+name = "context_vault"
 
 [dependencies]
 cap-std = "=4.0.3"

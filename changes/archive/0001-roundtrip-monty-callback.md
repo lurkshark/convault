@@ -1,5 +1,5 @@
 ---
-module: context-vault
+module: convault
 phase: applied
 run: 20261205T191610-4c9d7469941cfef613d3f6e7
 set:

@@ -1,7 +1,7 @@
 ---
 bases:
     CV-027: 7655db20
-module: context-vault
+module: convault
 phase: applied
 run: 20261206T052053-64eac8c03228708a0c68fa52
 ---

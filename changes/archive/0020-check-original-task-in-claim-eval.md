@@ -1,7 +1,7 @@
 ---
 eval_fix:
     - CV-022
-module: context-vault
+module: convault
 phase: applied
 run: 20261206T022521-8567866deddb6ac9f4db6823
 ---
