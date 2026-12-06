@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::{
     Store,
-    capture::{DomainError, read_item},
+    capture::{DomainError, associate_source, read_item},
     clock::UtcInstant,
     read_identity,
     records::{Staged, next_revision},
@@ -249,11 +249,19 @@ pub(super) fn record(tx: &Transaction<'_>, actor: &str, report: Value) -> Staged
         params![source_id, source_revision, report.to_string(), actor, now],
         |row| row.get(0),
     )?;
+    let mut commit_seq = None;
+    if !source_ref.is_null() {
+        for observation_ref in observation_refs {
+            if let Some(seq) = associate_source(tx, source_ref, observation_ref)? {
+                commit_seq = Some(seq);
+            }
+        }
+    }
     Ok(Ok((
         json!({
             "scan_id": scan_id, "report": report, "recorded_by": actor,
             "recorded_at": now, "progress": progress,
         }),
-        None,
+        commit_seq,
     )))
 }
