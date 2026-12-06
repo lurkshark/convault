@@ -1,0 +1,20 @@
+{
+  "streams": [
+    {
+      "source_id": "src_00000000000000000000000000000000",
+      "stream": "support-inbox",
+      "purpose": "routine",
+      "parameters": {"queue": "support", "state": "open"}
+    }
+  ],
+  "profiles": [
+    {"name": "support-reader", "capabilities": ["support.read"]},
+    {"name": "support-responder", "capabilities": ["support.read", "support.reply"]}
+  ],
+  "due_before": "2030-01-01T00:00:00Z",
+  "source_limit": 1,
+  "goal_limit": 2,
+  "concern_limit": 2,
+  "due_limit": 2,
+  "profile_limit": 2
+}
