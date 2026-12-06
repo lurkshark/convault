@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T100727-d3a46b24c1e9bde667aa075c
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ The read-only get_source_progress operation retains its existing normalized scop
 
 ## Added
 
-### new:source-stream-coverage
+### CV-043
 Reading an exact Source stream scope MUST independently expose the latest scan and latest known complete coverage with attribution, compatibility with the current Source, and the existing checkpoint even when a newer capture is partial or unavailable or the Source has changed.
 
 ## Modified
@@ -20,3 +22,9 @@ Reading an exact Source stream scope MUST independently expose the latest scan a
 ## Removed
 
 ## Decisions
+
+- Request the scan projection with `include_scans=true`. The default read and mutation receipt keep the original checkpoint-only shape.
+## Provenance
+
+- evals 2026-12-06T10:10:03.278867Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=213 failing=2 passing=211
+

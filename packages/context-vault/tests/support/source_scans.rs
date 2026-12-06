@@ -911,3 +911,74 @@ async fn assert_rejected_scan(case: &VaultCase, actor: &str, args: &Value, code:
     let saved = case.cli(actor, &[Read, Work], RECEIPT, args).await;
     assert_error(&saved["value"], "NOT_FOUND");
 }
+
+#[tokio::test]
+async fn test_cv_043_cli_keeps_incomplete_and_historical_coverage_separate() {
+    let case = initialized();
+    let source = create_source(&case, "coverage-source");
+    let scope = scope(&source);
+    let first = advancing(
+        scan(&source, "coverage-complete", json!([])),
+        0,
+        json!("acknowledged"),
+        "boundary",
+    );
+    let complete = record(&case, ACTOR, &first)["value"].clone();
+    let mut next = scan(&source, "coverage-partial", json!([]));
+    next["report"]["outcome"] = json!("partial");
+    next["report"]["coverage"] = json!("First provider page only");
+    let partial = record(&case, ACTOR, &next)["value"].clone();
+    let mut unrelated = scan(&source, "coverage-investigation", json!([]));
+    unrelated["report"]["source_ref"] = Value::Null;
+    assert_scan(&record(&case, ACTOR, &unrelated), &unrelated, ACTOR);
+    unrelated["request_id"] = json!("coverage-other-scope");
+    unrelated["report"]["source_ref"] = source["ref"].clone();
+    unrelated["report"]["parameters"] = json!({"different": true});
+    assert_scan(&record(&case, ACTOR, &unrelated), &unrelated, ACTOR);
+    let coverage = r#"
+ctx.get_source_progress(args["source_id"], stream=args["stream"], purpose=args["purpose"],
+                        parameters=args["parameters"], include_scans=True)
+"#;
+    let current = case.ok(EDITOR, &[Read], coverage, &scope).await;
+    assert_eq!(current["latest_scan"]["scan_id"], partial["scan_id"]);
+    assert_eq!(current["latest_scan"]["outcome"], "partial");
+    assert_eq!(
+        current["latest_scan"]["coverage"],
+        "First provider page only"
+    );
+    assert_eq!(current["latest_complete"]["scan_id"], complete["scan_id"]);
+    assert_eq!(
+        current["latest_complete"]["recorded_at"],
+        complete["recorded_at"]
+    );
+    assert_eq!(current["latest_complete"]["source_ref"], source["ref"]);
+    assert_eq!(current["latest_complete"]["definition_compatible"], true);
+    assert_eq!(current["current_source_ref"], source["ref"]);
+    assert_eq!(current["source_state"], "active");
+    assert!(current["checked_at"].as_str().unwrap().ends_with('Z'));
+    assert_progress(&current, &scope, &source["ref"], 1, json!("acknowledged"));
+
+    let edited = case
+        .ok(
+            EDITOR,
+            &[Policy],
+            REVISE,
+            &edit(&source, "coverage-edit", json!({"body": EDIT})),
+        )
+        .await;
+    let historical = case.ok(EDITOR, &[Read], coverage, &scope).await;
+    assert_eq!(historical["current_source_ref"], edited["ref"]);
+    assert_eq!(historical["latest_scan"]["definition_compatible"], false);
+    assert_eq!(
+        historical["latest_complete"]["definition_compatible"],
+        false
+    );
+    assert_eq!(historical["latest_complete"]["source_ref"], source["ref"]);
+    assert_progress(
+        &historical,
+        &scope,
+        &source["ref"],
+        1,
+        json!("acknowledged"),
+    );
+}
