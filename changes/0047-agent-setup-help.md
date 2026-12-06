@@ -1,0 +1,37 @@
+---
+module: convault
+---
+
+## Motivation
+
+An agent asked to set up an installed Convault needs to identify the tool,
+learn what belongs in the vault, and verify its first use from its own shell.
+Today the executable only prints a usage error and the setup examples assume
+access to a checkout. The CLI should expose onboarding and reference material
+that travels with the executable.
+
+## Interface
+
+Run `cv --help`, `cv -h`, or `cv help` for a concise overview.
+Use `help COMMAND`, `COMMAND --help`, or `COMMAND -h` for command usage.
+The overview leads to `help setup` and `help ctx`. An unrecognized help
+topic reports an error and points back to the overview.
+
+The setup page describes how to choose a persistent vault path, a stable
+actor and the grants for the intended role. It includes a copyable shell
+example that checks the worker, initializes a scratch vault and reads its
+guidance with only `read`. It points readers to the builtin roles and the
+guest API. The `ctx` topic shows the shipped guest signatures and explains
+how to interpret a callback reply. Ordinary operation output stays on its
+existing interface.
+
+## Added
+
+### new:installed-help
+The installed CLI MUST offer successful, offline help on stdout for its overview, every operational command, an agent setup guide and a guest API reference, without requiring or opening a vault or resolving a worker. The setup guide MUST provide runnable scratch-vault instructions that verify the worker and read guidance with the read grant.
+
+## Modified
+
+## Removed
+
+## Decisions
