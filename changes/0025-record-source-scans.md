@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T040453-a986b22aa005982c70dab258
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Expose get_source_progress and record_scan through checked ctx and direct dispat
 
 ## Added
 
-### new:record-source-scans
+### CV-027
 Source scan reports MUST distinguish complete, partial and unavailable coverage. Only a compatible current definition and expected progress revision may advance the scoped opaque cursor after exact Observation refs resolve. Failed advancement preserves prior coverage. Bookkeeping emits no semantic event.
 
 ## Modified
@@ -20,3 +22,17 @@ Source scan reports MUST distinguish complete, partial and unavailable coverage.
 ## Removed
 
 ## Decisions
+
+- `get_source_progress` returns `source_id`, `stream`, `purpose`, and `parameters` alongside `progress_revision`, `cursor`, and the last acknowledged exact `source_ref`. An unbound scope has a null `source_ref`, and rebinding to a changed definition advances the same scope's CAS revision.
+- `record_scan` returns `scan_id`, the historical payload under `report`, and host attribution in `recorded_by` and `recorded_at`. Its optional `progress` uses the same shape as `get_source_progress`, and `diagnostic` accepts text or null.
+- Advancement uses `DEFINITION_CHANGED` for an old or inactive Source, or `continue` without a compatible binding. A stale expected progress revision against the current definition returns `CHECKPOINT_CONFLICT`.
+
+## Notes
+
+- `NEXTEST_TEST_THREADS=4 fireweed verify record-source-scans` passed the fail-first gate with Monty 1.7.0. All 142 existing evals passed. All six CV-027 evals failed because direct dispatch returned `VALIDATION_ERROR` for unknown operations or the checked CLI type checker could not resolve `ctx.get_source_progress`.
+- `cargo fmt --all -- --check`, `cargo clippy --offline --workspace --all-targets -- -D warnings`, and `git diff --check` passed.
+- Implementation can register and validate the operations in `src/internal/dispatch.rs`, `src/internal/execute.rs`, and `src/internal/execute/arguments.rs`. The migration and durable scan/progress transaction can live under `src/internal/store.rs` and `src/internal/store/`, using the receipt path in `src/internal/store/capture.rs`. The existing public dispatch and execution entry points suffice for these evals.
+## Provenance
+
+- evals 2026-12-06T04:11:31.18741Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=148 failing=6 passing=142
+

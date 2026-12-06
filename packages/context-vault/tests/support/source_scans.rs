@@ -1,0 +1,667 @@
+use super::*;
+
+const PROGRESS: &str = r#"
+ctx.get_source_progress(args["source_id"], stream=args["stream"],
+                        purpose=args["purpose"], parameters=args["parameters"])
+"#;
+const RECORD: &str = "ctx.record_scan(args['report'], request_id=args['request_id'])";
+const STREAM: &str = "production-unresolved";
+const CURSOR: &str = "z/é:8\nopaque=+";
+
+#[tokio::test]
+async fn test_cv_027_restarts_after_capture_before_acknowledging_coverage() {
+    let case = initialized();
+    let source = create_source(&case, "incident-feed");
+    let scope = scope(&source);
+    let initial = read_progress(&case, &scope);
+    assert_progress(&initial, &scope, &Value::Null, 0, Value::Null);
+
+    let capture_args = creation(
+        "observation",
+        "capture-before-stop",
+        json!({"source_ref": source["ref"], "origin": origin()}),
+        json!({}),
+    );
+    let interrupted = case
+        .execution(
+            ACTOR,
+            &[Work],
+            &format!("{CREATE}\nraise RuntimeError('poller stopped before reporting')"),
+            &capture_args,
+        )
+        .await;
+    assert_eq!(interrupted["status"], "failed");
+    assert_eq!(interrupted["error"]["code"], "EXECUTION_ERROR");
+    let saved = case.ok(ACTOR, &[Read, Work], RECEIPT, &capture_args).await;
+    assert_eq!(interrupted["receipts"], json!([saved["receipt"]]));
+    let capture = &saved["value"];
+    assert_eq!(capture["created"], true);
+    assert_eq!(case.get(id(capture), Some(1)).await, item_value(capture));
+    assert_eq!(case.read(PROGRESS, &scope).await, initial);
+
+    let feed = case.events().await;
+    let mut retry = capture_args;
+    retry["request_id"] = json!("capture-after-restart");
+    let recovered = case.cli(EDITOR, &[Work], CREATE, &retry).await;
+    assert_match(&recovered["value"], capture, "observation_identity");
+    assert_ne!(interrupted["execution_id"], recovered["execution_id"]);
+    assert_eq!(case.read(PROGRESS, &scope).await, initial);
+    // The report still names the exact capture after a later item edit.
+    let annotated = case
+        .ok(
+            EDITOR,
+            &[Work],
+            REVISE,
+            &edit(capture, "tag-capture", json!({"tags": ["seen"]})),
+        )
+        .await;
+    assert_eq!(annotated["ref"], exact(capture, 2));
+    let before = case.events().await;
+    assert_eq!(
+        before.as_array().unwrap().len(),
+        feed.as_array().unwrap().len() + 1
+    );
+
+    let args = advancing(
+        scan(&source, "acknowledge", json!([capture["ref"]])),
+        0,
+        json!(CURSOR),
+        "boundary",
+    );
+    let rolled_back = case
+        .execute(
+            EDITOR,
+            &[Work],
+            RECORD,
+            &args,
+            Some(ExecutionFault::BeforeCommit {
+                request_id: "acknowledge",
+            }),
+        )
+        .await;
+    assert_eq!(
+        rolled_back.outcome.unwrap_err().status,
+        ExecutionFailureStatus::NotCommitted
+    );
+    assert!(rolled_back.receipts.is_empty());
+    assert!(rolled_back.unresolved_request_ids.is_empty());
+    assert_error(
+        &case.cli(EDITOR, &[Read, Work], RECEIPT, &args).await["value"],
+        "NOT_FOUND",
+    );
+    assert_eq!(case.read(PROGRESS, &scope).await, initial);
+
+    let written = case.cli(EDITOR, &[Work], RECORD, &args).await;
+    let original = &written["value"];
+    let value = assert_scan(original, &args, EDITOR);
+    assert_eq!(written["receipts"], json!([original["receipt"]]));
+    let current = case.read(PROGRESS, &scope).await;
+    assert_progress(&current, &scope, &source["ref"], 1, json!(CURSOR));
+    assert_eq!(value["progress"], current);
+    assert_eq!(case.get(id(capture), Some(1)).await, item_value(capture));
+    assert_eq!(case.get(id(&source), None).await, item_value(&source));
+    assert_eq!(case.events().await, before);
+}
+
+#[tokio::test]
+async fn test_cv_027_out_of_order_pollers_preserve_winning_progress_and_exact_replay() {
+    let case = initialized();
+    let source = create_source(&case, "shared-feed");
+    let scope = scope(&source);
+    let start = case.cli(ACTOR, &[Read], PROGRESS, &scope).await;
+    let other_start = case.cli(EDITOR, &[Read], PROGRESS, &scope).await;
+    assert_ne!(start["execution_id"], other_start["execution_id"]);
+    let initial = success(&start["value"]);
+    assert_eq!(success(&other_start["value"]), initial);
+    assert_progress(initial, &scope, &Value::Null, 0, Value::Null);
+
+    let older_capture = case
+        .create(
+            Work,
+            "observation",
+            json!({"source_ref": source["ref"]}),
+            json!({}),
+        )
+        .await;
+    let newer_capture = case
+        .create(
+            Work,
+            "observation",
+            json!({"source_ref": source["ref"]}),
+            json!({}),
+        )
+        .await;
+    let before = case.events().await;
+    let reports = [
+        (&older_capture, "older-poller", "z:older"),
+        (&newer_capture, "newer-poller", "a:newer"),
+    ]
+    .map(|(capture, request, cursor)| {
+        advancing(
+            scan(&source, request, json!([capture["ref"]])),
+            initial["progress_revision"].as_i64().unwrap(),
+            json!(cursor),
+            "boundary",
+        )
+    });
+    let [older, newer] = reports;
+    let winner = case.cli(EDITOR, &[Work], RECORD, &newer).await;
+    assert_scan(&winner["value"], &newer, EDITOR);
+    assert_rejected_scan(&case, ACTOR, &older, "CHECKPOINT_CONFLICT").await;
+    let current = case.read(PROGRESS, &scope).await;
+    assert_progress(&current, &scope, &source["ref"], 1, json!("a:newer"));
+    assert_eq!(
+        case.get(id(&older_capture), Some(1)).await,
+        item_value(&older_capture)
+    );
+    assert_eq!(case.events().await, before);
+
+    let next = advancing(
+        scan(&source, "next-prefix", json!([])),
+        1,
+        json!("0:next"),
+        "continue",
+    );
+    let response = record(&case, ACTOR, &next);
+    assert_scan(&response, &next, ACTOR);
+    let current = case.read(PROGRESS, &scope).await;
+    assert_progress(&current, &scope, &source["ref"], 2, json!("0:next"));
+
+    case.transition(Policy, &source, "paused", "pause-before-replay")
+        .await;
+    let before_replay = case.events().await;
+    let replay = record(&case, EDITOR, &newer);
+    assert_replay(&replay, &winner["value"]);
+    let stored = case.ok(EDITOR, &[Read, Work], RECEIPT, &newer).await;
+    assert_eq!(
+        stored,
+        json!({"value": winner["value"]["value"], "receipt": winner["value"]["receipt"]})
+    );
+    let mut different = newer;
+    different["report"]["coverage"] = json!("A different prefix.");
+    assert_error(&record(&case, EDITOR, &different), "IDEMPOTENCY_CONFLICT");
+    assert_eq!(case.read(PROGRESS, &scope).await, current);
+    assert_eq!(case.events().await, before_replay);
+}
+
+#[tokio::test]
+async fn test_cv_027_retains_each_outcome_and_isolates_canonical_scopes() {
+    let case = initialized();
+    let source = create_source(&case, "coverage-feed");
+    let another = create_source(&case, "independent-feed");
+    let scope = scope(&source);
+    let first = case
+        .create(
+            Work,
+            "observation",
+            json!({"source_ref": source["ref"]}),
+            json!({}),
+        )
+        .await;
+    let second = case
+        .create(
+            Work,
+            "observation",
+            json!({"source_ref": source["ref"]}),
+            json!({}),
+        )
+        .await;
+    let before = case.events().await;
+    let complete = advancing(
+        scan(&source, "empty-success", json!([])),
+        0,
+        json!(CURSOR),
+        "boundary",
+    );
+    assert_scan(&record(&case, ACTOR, &complete), &complete, ACTOR);
+
+    let mut partial = advancing(
+        scan(
+            &source,
+            "partial-prefix",
+            json!([second["ref"], first["ref"]]),
+        ),
+        1,
+        json!("a/é\u{0}"),
+        "continue",
+    );
+    partial["report"]["outcome"] = json!("partial");
+    partial["report"]["coverage"] = json!("Covered page 2 only.\r\nPage 3 is still pending.");
+    let written = case.cli(EDITOR, &[Work], RECORD, &partial).await;
+    assert_scan(&written["value"], &partial, EDITOR);
+    let current = read_progress(&case, &scope);
+    assert_progress(&current, &scope, &source["ref"], 2, json!("a/é\u{0}"));
+    assert_eq!(success(&written["value"])["progress"], current);
+
+    let mut unavailable = scan(&source, "provider-unavailable", json!([]));
+    unavailable["report"]["outcome"] = json!("unavailable");
+    unavailable["report"]["coverage"] = json!("The provider returned no page.");
+    unavailable["report"]["diagnostic"] = json!("Request timed out before receiving headers.");
+    let reply = record(&case, ACTOR, &unavailable);
+    assert!(assert_scan(&reply, &unavailable, ACTOR)["progress"].is_null());
+    assert_ne!(
+        reply["value"]["scan_id"],
+        written["value"]["value"]["scan_id"]
+    );
+    assert_eq!(case.read(PROGRESS, &scope).await, current);
+
+    // Build the same nested map in a different insertion order inside Monty.
+    let reordered = r#"
+ctx.get_source_progress(args["source_id"], stream=args["stream"], purpose=args["purpose"],
+    parameters={"query": {"labels": ["urgent", "café"], "open": True}, "environment": "production"})
+"#;
+    assert_eq!(case.read(reordered, &scope).await, current);
+    for (key, value) in [
+        ("source_id", json!(id(&another))),
+        ("stream", json!("other-stream")),
+        ("purpose", json!("investigation")),
+        (
+            "parameters",
+            json!({"environment": "production", "query": {"open": true, "labels": ["café", "urgent"]}}),
+        ),
+    ] {
+        let mut independent = scope.clone();
+        independent[key] = value;
+        let progress = case.read(PROGRESS, &independent).await;
+        assert_progress(&progress, &independent, &Value::Null, 0, Value::Null);
+    }
+    assert_eq!(case.events().await, before);
+}
+
+#[tokio::test]
+async fn test_cv_027_requires_explicit_rebinding_and_keeps_old_or_paused_reports() {
+    let case = initialized();
+    let mut current_source = create_source(&case, "changing-feed");
+    let scope = scope(&current_source);
+    let first = advancing(
+        scan(&current_source, "first-boundary", json!([])),
+        0,
+        json!(CURSOR),
+        "boundary",
+    );
+    assert_scan(&record(&case, ACTOR, &first), &first, ACTOR);
+    let capture = case
+        .create(
+            Work,
+            "observation",
+            json!({"source_ref": current_source["ref"]}),
+            json!({}),
+        )
+        .await;
+
+    for (index, mode) in ["restart", "backfill", "boundary"].into_iter().enumerate() {
+        let prior = read_progress(&case, &scope);
+        let old_source = current_source;
+        current_source = case
+            .ok(
+                EDITOR,
+                &[Policy],
+                REVISE,
+                &edit(
+                    &old_source,
+                    &format!("change-for-{mode}"),
+                    json!({"body": format!("Poll a new query for {mode}")}),
+                ),
+            )
+            .await;
+        let baseline = case.events().await;
+        let revision = index as i64 + 1;
+        let prior_cursor = prior["cursor"].clone();
+        assert_progress(&prior, &scope, &old_source["ref"], revision, prior_cursor);
+
+        let old = scan(&old_source, &format!("old-{mode}"), json!([capture["ref"]]));
+        let old_advance = advancing(old.clone(), revision, json!("old-query-cursor"), "continue");
+        assert_rejected_scan(&case, ACTOR, &old_advance, "DEFINITION_CHANGED").await;
+        let historical = case.cli(ACTOR, &[Work], RECORD, &old).await;
+        assert!(assert_scan(&historical["value"], &old, ACTOR)["progress"].is_null());
+
+        let fresh = scan(&current_source, &format!("explicit-{mode}"), json!([]));
+        let cursor = match mode {
+            "restart" => Value::Null,
+            "backfill" => json!("backfill/1"),
+            _ => json!("explicit/boundary"),
+        };
+        let implicit = advancing(fresh.clone(), revision, cursor.clone(), "continue");
+        assert_rejected_scan(&case, ACTOR, &implicit, "DEFINITION_CHANGED").await;
+        let explicit = advancing(fresh, revision, cursor.clone(), mode);
+        let mut blank = explicit.clone();
+        blank["report"]["progress"]["progress_note"] = json!(" \t");
+        assert_rejected_scan(&case, ACTOR, &blank, "VALIDATION_ERROR").await;
+        assert_eq!(case.read(PROGRESS, &scope).await, prior);
+
+        let accepted = record(&case, ACTOR, &explicit);
+        let progress = read_progress(&case, &scope);
+        assert_eq!(
+            assert_scan(&accepted, &explicit, ACTOR)["progress"],
+            progress
+        );
+        assert_progress(
+            &progress,
+            &scope,
+            &current_source["ref"],
+            revision + 1,
+            cursor,
+        );
+        let saved = case.ok(ACTOR, &[Read, Work], RECEIPT, &old).await;
+        assert_eq!(saved["value"], historical["value"]["value"]);
+        assert_eq!(
+            case.get(id(&old_source), old_source["ref"]["revision"].as_u64())
+                .await,
+            item_value(&old_source)
+        );
+        assert_eq!(case.events().await, baseline);
+    }
+
+    let paused = case
+        .transition(Policy, &current_source, "paused", "pause-feed")
+        .await;
+    let baseline = case.events().await;
+    let before = read_progress(&case, &scope);
+    let report = scan(&paused, "paused-report", json!([capture["ref"]]));
+    let advance = advancing(report.clone(), 4, json!("paused-cursor"), "boundary");
+    assert_rejected_scan(&case, ACTOR, &advance, "DEFINITION_CHANGED").await;
+    let recorded = record(&case, ACTOR, &report);
+    assert!(assert_scan(&recorded, &report, ACTOR)["progress"].is_null());
+    assert_eq!(case.read(PROGRESS, &scope).await, before);
+    assert_eq!(case.get(id(&paused), None).await, paused);
+    assert_eq!(case.events().await, baseline);
+}
+
+#[tokio::test]
+async fn test_cv_027_rejects_invalid_reports_without_receipts_or_cursor_changes() {
+    let case = initialized();
+    let source = create_source(&case, "validation-feed");
+    let scope = scope(&source);
+    let capture = case
+        .create(
+            Work,
+            "observation",
+            json!({"source_ref": source["ref"]}),
+            json!({}),
+        )
+        .await;
+    let foreign = initialized()
+        .create(Work, "observation", json!({}), json!({}))
+        .await;
+    let initial = read_progress(&case, &scope);
+    let new_continue = advancing(
+        scan(&source, "no-prior-binding", json!([])),
+        0,
+        json!(CURSOR),
+        "continue",
+    );
+    assert_rejected_scan(&case, ACTOR, &new_continue, "DEFINITION_CHANGED").await;
+    assert_eq!(read_progress(&case, &scope), initial);
+
+    let first = advancing(
+        scan(&source, "initial-boundary", json!([])),
+        0,
+        json!(CURSOR),
+        "boundary",
+    );
+    assert_scan(&record(&case, ACTOR, &first), &first, ACTOR);
+    let before = read_progress(&case, &scope);
+    let feed = case.events().await;
+    let valid = advancing(
+        scan(&source, "rejected-then-retried", json!([capture["ref"]])),
+        1,
+        json!("next"),
+        "continue",
+    );
+
+    for (pointer, value, code) in [
+        ("/report/source_ref", Value::Null, "VALIDATION_ERROR"),
+        (
+            "/report/source_ref",
+            capture["ref"].clone(),
+            "VALIDATION_ERROR",
+        ),
+        ("/report/source_ref", exact(&source, 99), "NOT_FOUND"),
+        ("/report/stream", json!(""), "VALIDATION_ERROR"),
+        ("/report/purpose", json!("background"), "VALIDATION_ERROR"),
+        ("/report/parameters", json!([]), "VALIDATION_ERROR"),
+        (
+            "/report/parameters",
+            json!({"query": [1.5]}),
+            "VALIDATION_ERROR",
+        ),
+        ("/report/outcome", json!("unknown"), "VALIDATION_ERROR"),
+        ("/report/outcome", json!("unavailable"), "VALIDATION_ERROR"),
+        ("/report/coverage", json!(""), "VALIDATION_ERROR"),
+        (
+            "/report/observation_refs",
+            json!([capture["ref"], {"id": id(&capture)}]),
+            "VALIDATION_ERROR",
+        ),
+        (
+            "/report/observation_refs",
+            json!([capture["ref"], source["ref"]]),
+            "VALIDATION_ERROR",
+        ),
+        (
+            "/report/observation_refs",
+            json!([capture["ref"], foreign["ref"]]),
+            "VALIDATION_ERROR",
+        ),
+        (
+            "/report/observation_refs",
+            json!([capture["ref"], exact(&capture, 99)]),
+            "NOT_FOUND",
+        ),
+        (
+            "/report/progress/cursor_after",
+            json!(23),
+            "VALIDATION_ERROR",
+        ),
+        (
+            "/report/progress/expected_progress_revision",
+            json!(-1),
+            "VALIDATION_ERROR",
+        ),
+        (
+            "/report/progress/progress_mode",
+            json!("force"),
+            "VALIDATION_ERROR",
+        ),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        let reply = record(&case, ACTOR, &invalid);
+        assert_eq!(reply["error"]["code"], code, "invalid {pointer}: {reply}");
+        assert_error(&reply, code);
+        assert_eq!(read_progress(&case, &scope), before, "invalid {pointer}");
+    }
+    for (key, value) in [
+        ("recorded_by", json!(EDITOR)),
+        ("recorded_at", json!("2099-01-01T00:00:00Z")),
+    ] {
+        let mut spoofed = valid.clone();
+        spoofed["report"][key] = value;
+        assert_rejected_scan(&case, ACTOR, &spoofed, "VALIDATION_ERROR").await;
+    }
+
+    let mut ad_hoc = scan(&source, "ad-hoc-report", json!([capture["ref"]]));
+    ad_hoc["report"]["source_ref"] = Value::Null;
+    ad_hoc["report"]["purpose"] = json!("investigation");
+    let mut unresolved = ad_hoc.clone();
+    unresolved["report"]["observation_refs"] = json!([exact(&capture, 99)]);
+    assert_rejected_scan(&case, ACTOR, &unresolved, "NOT_FOUND").await;
+    let ad_hoc_reply = case.cli(ACTOR, &[Work], RECORD, &ad_hoc).await;
+    assert!(assert_scan(&ad_hoc_reply["value"], &ad_hoc, ACTOR)["progress"].is_null());
+    assert_error(
+        &case.call(&[Read, Work], RECEIPT, &valid).await,
+        "NOT_FOUND",
+    );
+    assert_eq!(case.read(PROGRESS, &scope).await, before);
+    let succeeded = case.cli(ACTOR, &[Work], RECORD, &valid).await;
+    assert_scan(&succeeded["value"], &valid, ACTOR);
+    assert_progress(
+        &case.read(PROGRESS, &scope).await,
+        &scope,
+        &source["ref"],
+        2,
+        json!("next"),
+    );
+    assert_eq!(case.get(id(&capture), None).await, item_value(&capture));
+    assert_eq!(case.events().await, feed);
+}
+
+#[tokio::test]
+async fn test_cv_027_checks_signatures_and_host_grants_in_both_entry_points() {
+    let case = initialized();
+    let source = create_source(&case, "grants-feed");
+    let scope = scope(&source);
+    let args = advancing(
+        scan(&source, "authorized-scan", json!([])),
+        0,
+        json!(CURSOR),
+        "boundary",
+    );
+    let before = case.events().await;
+
+    for (name, script, input, grants) in [
+        ("get_source_progress", PROGRESS, &scope, &[Work, Policy][..]),
+        ("record_scan", RECORD, &args, &[Read, Policy][..]),
+    ] {
+        assert_error(
+            &direct(&case, ACTOR, grants, name, input),
+            "CAPABILITY_DENIED",
+        );
+        let denied = case.cli(ACTOR, grants, script, input).await;
+        assert_error(&denied["value"], "CAPABILITY_DENIED");
+        assert_eq!(denied["receipts"], json!([]));
+    }
+    for (key, value, code) in [
+        ("source_id", json!("obs_wrong_kind"), "VALIDATION_ERROR"),
+        ("source_id", json!("src_missing"), "NOT_FOUND"),
+        ("stream", json!(""), "VALIDATION_ERROR"),
+        ("purpose", json!("unsupported"), "VALIDATION_ERROR"),
+        ("parameters", json!([]), "VALIDATION_ERROR"),
+    ] {
+        let mut bad_scope = scope.clone();
+        bad_scope[key] = value;
+        assert_error(
+            &direct(&case, ACTOR, &[Read], "get_source_progress", &bad_scope),
+            code,
+        );
+        assert_error(&case.call(&[Read], PROGRESS, &bad_scope).await, code);
+    }
+    for bad_call in [
+        "ctx.get_source_progress(17, stream='feed', purpose='routine', parameters={})",
+        "ctx.record_scan('invalid report', request_id='never')",
+    ] {
+        let program = format!("{RECORD}\n{bad_call}");
+        let failed = case.execution(ACTOR, &[Read, Work], &program, &args).await;
+        assert_eq!(failed["status"], "failed", "{failed}");
+        assert_eq!(failed["error"]["code"], "TYPING_ERROR");
+        assert_eq!(failed["receipts"], json!([]));
+    }
+    assert_error(&case.call(&[Read, Work], RECEIPT, &args).await, "NOT_FOUND");
+    assert_progress(
+        &case.read(PROGRESS, &scope).await,
+        &scope,
+        &Value::Null,
+        0,
+        Value::Null,
+    );
+    let mut empty_key = args.clone();
+    empty_key["request_id"] = json!("");
+    assert_error(
+        &case.call(&[Work], RECORD, &empty_key).await,
+        "VALIDATION_ERROR",
+    );
+
+    let accepted = record(&case, ACTOR, &args);
+    assert_scan(&accepted, &args, ACTOR);
+    assert_error(
+        &case.call(&[Read, Policy], RECORD, &args).await,
+        "CAPABILITY_DENIED",
+    );
+    assert_error(
+        &case.call(&[Read], RECEIPT, &args).await,
+        "CAPABILITY_DENIED",
+    );
+    assert_error(
+        &case.cli(EDITOR, &[Read, Work], RECEIPT, &args).await["value"],
+        "NOT_FOUND",
+    );
+    assert_replay(&case.call(&[Work], RECORD, &args).await, &accepted);
+    assert_eq!(case.events().await, before);
+}
+
+fn initialized() -> VaultCase {
+    let case = VaultCase::new();
+    VaultStore::initialize(&case.vault).unwrap();
+    case
+}
+
+fn create_source(case: &VaultCase, request: &str) -> Value {
+    let args = creation("source", request, source_fields(), json!({}));
+    success(&direct(case, ACTOR, &[Policy], "create_item", &args)).clone()
+}
+
+fn scope(source: &Value) -> Value {
+    json!({"source_id": id(source), "stream": STREAM, "purpose": "routine", "parameters": {
+        "environment": "production", "query": {"open": true, "labels": ["urgent", "café"]}
+    }})
+}
+
+fn scan(source: &Value, request_id: &str, refs: Value) -> Value {
+    let scope = scope(source);
+    json!({"request_id": request_id, "report": {
+        "source_ref": source["ref"], "stream": scope["stream"], "purpose": scope["purpose"],
+        "parameters": scope["parameters"], "outcome": "complete",
+        "coverage": "Checked this provider page.\r\nCafé alerts only.", "observation_refs": refs,
+        "diagnostic": null,
+    }})
+}
+
+fn advancing(mut args: Value, revision: i64, cursor: Value, mode: &str) -> Value {
+    args["report"]["progress"] = json!({
+        "expected_progress_revision": revision, "cursor_after": cursor, "progress_mode": mode,
+        "progress_note": if mode == "continue" { "" } else { "Use the documented provider window." },
+    });
+    args
+}
+
+fn read_progress(case: &VaultCase, scope: &Value) -> Value {
+    let reply = direct(case, ACTOR, &[Read], "get_source_progress", scope);
+    assert_eq!(reply.get("receipt"), Some(&Value::Null));
+    success(&reply).clone()
+}
+
+fn record(case: &VaultCase, actor: &str, args: &Value) -> Value {
+    direct(case, actor, &[Work], "record_scan", args)
+}
+
+fn assert_progress(progress: &Value, scope: &Value, binding: &Value, revision: i64, cursor: Value) {
+    for (key, expected) in scope.as_object().unwrap() {
+        assert_eq!(&progress[key], expected, "progress {key}: {progress}");
+    }
+    assert_eq!(progress.get("source_ref"), Some(binding));
+    assert_eq!(progress["progress_revision"].as_i64(), Some(revision));
+    assert_eq!(progress.get("cursor"), Some(&cursor));
+}
+
+fn assert_scan<'a>(reply: &'a Value, args: &Value, actor: &str) -> &'a Value {
+    let value = success(reply);
+    assert!(value["scan_id"].as_str().is_some_and(|id| !id.is_empty()));
+    for (key, expected) in args["report"].as_object().unwrap() {
+        assert_eq!(&value["report"][key], expected, "historical {key}: {value}");
+    }
+    assert_eq!(value["recorded_by"], actor);
+    assert_utc(&value["recorded_at"]);
+    assert_eq!(reply["receipt"]["request_id"], args["request_id"]);
+    assert_eq!(reply["receipt"]["operation"], "record_scan");
+    assert_eq!(reply["receipt"]["replayed"], false);
+    assert_eq!(reply["receipt"].get("commit_seq"), Some(&Value::Null));
+    value
+}
+
+async fn assert_rejected_scan(case: &VaultCase, actor: &str, args: &Value, code: &str) {
+    let rejected = case.cli(actor, &[Work], RECORD, args).await;
+    assert_error(&rejected["value"], code);
+    assert_eq!(rejected["receipts"], json!([]));
+    let saved = case.cli(actor, &[Read, Work], RECEIPT, args).await;
+    assert_error(&saved["value"], "NOT_FOUND");
+}

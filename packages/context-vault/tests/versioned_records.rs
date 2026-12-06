@@ -30,6 +30,8 @@ mod identity_race;
 mod prior_identities;
 #[path = "support/receipt_fingerprints.rs"]
 mod receipt_fingerprints;
+#[path = "support/source_scans.rs"]
+mod source_scans;
 #[path = "support/version_three.rs"]
 mod version_three;
 #[path = "support/versioned_items.rs"]
