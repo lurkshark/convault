@@ -99,7 +99,7 @@ ctx.create_item(request_id=args["request_id"], title=args["title"], body=args["b
             "kind": "source", "title": args["title"], "body": body, "summary": null, "work_key": null,
             "fields": {
                 "scope": {"nested": {"enabled": true, "tags": ["b", "a", "b"]}, "queue": 1},
-                "capability_hints": ["reader", "\"", "\n"]
+                "capability_hints": ["\"", "\n", "reader"]
             },
             "tags": ["alpha", "review"], "related_to": [], "state": "active"
         }),
