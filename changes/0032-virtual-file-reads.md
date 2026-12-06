@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T063857-10095fc43eab62aeee85ed8e
 ---
 
 ## Motivation
@@ -12,10 +14,10 @@ Expose read_text, list_paths and search_text through checked ctx and direct Vaul
 
 ## Added
 
-### new:virtual-files
+### CV-032
 Read-authorized file views MUST expose stable item paths, exact historical revisions, one canonical body, and bounded directory discovery with continuation. Invalid or foreign paths and references fail with no filesystem access or mutation, and rendering excludes live ownership secrets.
 
-### new:lexical-search
+### CV-033
 Read-authorized lexical search MUST return bounded current exact references and excerpts, support kind filtering and disclose truncated excerpts and additional results.
 
 ## Modified
@@ -23,3 +25,20 @@ Read-authorized lexical search MUST return bounded current exact references and 
 ## Removed
 
 ## Decisions
+
+- `read_text` accepts a path or ItemRef as its `path` argument and returns `path`, `revision`, `text`, `truncated`, and `next_cursor`. Resume with the same target and the cursor, which can identify a UTF-8 position within a long line. The line range starts at 1 and applies to the rendered document.
+- Render item and guidance metadata as a JSON object between two `---` lines, followed immediately by the canonical body. ItemRef reads report the same historical path as the corresponding explicit history read.
+- `list_paths` returns absolute strings in `paths`. The root pattern includes the root index and guidance, and the root index links to guidance and the six kind indexes, which link to current item paths.
+- `search_text` accepts the kind in `filters.kind` and returns `items` with `ref`, `excerpt`, and `excerpt_truncated` per hit. Excerpts are contiguous text of at most 1,024 UTF-8 bytes from the matching title or body.
+- Directory and search pages expose `truncated` and nullable `next_cursor`, with search cursors scoped to the query and kind filter.
+- Malformed arguments, mismatched cursors and foreign refs return `VALIDATION_ERROR`. Unknown well-formed targets and missing revisions return `NOT_FOUND`.
+
+## Notes
+
+- Fail-first run with Monty 1.7.0 through the Fireweed Cargo eval hook. All 179 existing evals passed. The five CV-032 evals and two CV-033 evals failed on the current implementation. Direct dispatch returned `VALIDATION_ERROR` with `unknown vault operation`, and checked calls reported `TYPING_ERROR` for unresolved `ctx` members.
+- The Cargo boundary hook and `git diff --check` passed.
+- CV-032 can be implemented in the disposable `src/internal/dispatch.rs`, `src/internal/execute.rs`, and `src/internal/execute/arguments.rs` for dispatch and checked calls, with file rendering and directory traversal under `src/internal/store/`. CV-033 uses the same dispatch and argument files, with lexical lookup and pagination under `src/internal/store/`. The existing public Rust dispatch and execution methods already provide the entry points.
+## Provenance
+
+- evals 2026-12-06T06:45:52.704329Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=186 failing=7 passing=179
+

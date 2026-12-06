@@ -46,6 +46,8 @@ mod version_three;
 mod versioned_items;
 #[path = "support/versioned_revisions.rs"]
 mod versioned_revisions;
+#[path = "support/virtual_file_reads.rs"]
+mod virtual_file_reads;
 #[path = "support/work_identity.rs"]
 mod work_identity;
 
