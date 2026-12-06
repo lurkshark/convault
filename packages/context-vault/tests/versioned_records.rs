@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
 
+#[path = "support/acquisition_links.rs"]
+mod acquisition_links;
 #[path = "support/capture_identity.rs"]
 mod capture_identity;
 #[cfg(unix)]

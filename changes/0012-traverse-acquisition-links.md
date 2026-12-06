@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T001535-8eed25061feed362ecadf5e3
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Use the existing list_links operation on the Rust service and checked CLI. Deriv
 
 ## Added
 
-### new:traverse-acquisitions
+### CV-015
 list_links MUST expose each durable source_observation association once, outbound from its Source and inbound to its Observation, including both-direction queries. Return its acquisition-time endpoint revisions after either item changes. Page the combined authored and acquisition links without skips or duplicates on an unchanged vault.
 
 ## Modified
@@ -20,3 +22,23 @@ list_links MUST expose each durable source_observation association once, outboun
 ## Removed
 
 ## Decisions
+
+## Notes
+
+- `fireweed verify traverse-acquisition-links` passed the fail-first gate with
+  Monty 1.7.0. The full nextest run had 84 passing existing evals and three
+  failing CV-015 evals.
+- The Rust service returned zero outbound links for the second Source after
+  both endpoints advanced beyond their acquisition revisions. The checked CLI
+  returned one of three links with a record limit of one and no continuation.
+  With a record limit of 200 and 72 combined links exceeding the reply byte
+  budget, the Rust service returned only the 36 authored links and no
+  continuation.
+- `packages/context-vault/src/internal/store/discovery.rs` is
+  implementation-writable for reading durable acquisition edges and including
+  them with authored edges in pagination. `list_links` already routes both
+  public entry points to that file.
+## Provenance
+
+- evals 2026-12-06T00:19:23.744141Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=87 failing=3 passing=84
+
