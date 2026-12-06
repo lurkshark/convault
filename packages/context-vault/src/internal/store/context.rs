@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension, Row, Statement};
+use rusqlite::{Connection, OptionalExtension, Row, Statement, params};
 use serde_json::{Value, json};
 
 use super::{
     Store,
     capture::{DomainError, item_ref, json_column, read_item},
-    records::{read_guidance, relationships},
+    records::{Kind, read_guidance, relationships},
     vault_error,
 };
 use crate::{FixtureLimits, VaultError, VaultErrorKind};
@@ -16,7 +16,8 @@ const MAX_CONTEXT_BYTES: u64 = 256 * 1024;
 impl Store {
     pub(crate) fn get_context(
         &self,
-        task_id: &str,
+        id: &str,
+        kind: Kind,
         max_bytes: u64,
     ) -> Result<Result<Value, DomainError>, VaultError> {
         // The ceiling applies to the pack value, which fits inside the checked reply budget.
@@ -27,66 +28,156 @@ impl Store {
             [],
             |row| row.get(0),
         )?;
-        let Some(task) = read_item(&tx, task_id, None)? else {
+        let Some(subject) = read_item(&tx, id, None)? else {
             return Ok(Err(DomainError::not_found()));
         };
-        let goal_id = stored_str(&task["fields"]["goal_id"]);
-        let goal = read_item(&tx, goal_id, None)?
-            .ok_or_else(|| vault_error(VaultErrorKind::Other, "owning Goal is missing"))?;
         let guidance = read_guidance(&tx, None)?
             .ok_or_else(|| vault_error(VaultErrorKind::Other, "vault guidance is missing"))?;
-        let vault_id = stored_str(&task["vault_id"]);
-        let (open_attempt, claim_pins) = read_open_attempt(&tx, vault_id, task_id)?;
-        let (attempt_count, evidence_count) = attempt_counts(&tx, task_id)?;
-        let dependencies = stored_list(&task["fields"]["dependencies"]);
-        let mandatory = json!({
-            "snapshot_seq": snapshot_seq,
-            "subject_ref": item_ref(&task),
-            "guidance": guidance,
-            "claim_pins": claim_pins,
-            "open_attempt": open_attempt,
-            "prior_attempt_count": attempt_count,
-            "prior_attempts": [],
-            "dependency_results": [],
-            "items": [&task, &goal],
-            "included_refs": [item_ref(&task), item_ref(&goal)],
-            "next_due": task["fields"]["not_before"],
-            "omissions": [],
-            "budget_bytes": 0,
-        });
-        if with_usage_field(json_bytes(&mandatory)) > limit {
-            return Ok(Err(budget_exceeded()));
-        }
-
-        let assemble = |payload_limit| -> Result<Value, VaultError> {
-            let mut pack = Pack::new(
-                mandatory.clone(),
-                payload_limit,
-                Omissions {
-                    attempts: attempt_count,
-                    evidence: evidence_count,
-                    dependencies: dependencies.len() as u64,
-                    items: 0,
-                },
-            );
-            pack.read_attempts(&tx, vault_id, task_id, &open_attempt)?;
-            pack.read_dependencies(&tx, dependencies)?;
-            pack.read_items(&tx, vault_id, &task, &goal)?;
-            Ok(pack.finish())
+        let pack = match kind {
+            Kind::Task => task_context(&tx, &subject, guidance, snapshot_seq, limit)?,
+            Kind::Concern => concern_context(&tx, &subject, guidance, snapshot_seq, limit)?,
+            _ => unreachable!("validated context subject kind"),
         };
-        let mut value = assemble(limit)?;
-        if value["budget_bytes"].as_u64().expect("pack byte count") > limit as u64 {
-            // Allow for all four omission counters, even with 20-digit counts.
-            // Try the full budget first so a complete pack can fit exactly.
-            const OMISSION_RESERVE: usize = 256;
-            value = assemble(limit.saturating_sub(OMISSION_RESERVE))?;
-        }
         tx.commit()?;
-        if value["budget_bytes"].as_u64().expect("pack byte count") > limit as u64 {
-            return Ok(Err(budget_exceeded()));
-        }
-        Ok(Ok(value))
+        Ok(pack.ok_or_else(|| {
+            DomainError::new(
+                "BUDGET_EXCEEDED",
+                match kind {
+                    Kind::Concern => "mandatory Concern context exceeds its byte or nesting budget",
+                    _ => "mandatory Task context exceeds its byte budget",
+                },
+            )
+        }))
     }
+}
+
+fn task_context(
+    db: &Connection,
+    task: &Value,
+    guidance: Value,
+    snapshot_seq: i64,
+    limit: usize,
+) -> Result<Option<Value>, VaultError> {
+    let task_id = stored_str(&task["id"]);
+    let goal_id = stored_str(&task["fields"]["goal_id"]);
+    let goal = read_item(db, goal_id, None)?
+        .ok_or_else(|| vault_error(VaultErrorKind::Other, "owning Goal is missing"))?;
+    let vault_id = stored_str(&task["vault_id"]);
+    let (open_attempt, claim_pins) = read_open_attempt(db, vault_id, task_id)?;
+    let (attempt_count, evidence_count) = attempt_counts(db, task_id)?;
+    let dependencies = stored_list(&task["fields"]["dependencies"]);
+    let mandatory = json!({
+        "snapshot_seq": snapshot_seq,
+        "subject_ref": item_ref(task),
+        "guidance": guidance,
+        "claim_pins": claim_pins,
+        "open_attempt": open_attempt,
+        "prior_attempt_count": attempt_count,
+        "prior_attempts": [],
+        "dependency_results": [],
+        "items": [task, &goal],
+        "included_refs": [item_ref(task), item_ref(&goal)],
+        "next_due": task["fields"]["not_before"],
+        "omissions": [],
+        "budget_bytes": 0,
+    });
+    let omissions = Omissions {
+        attempts: attempt_count,
+        evidence: evidence_count,
+        dependencies: dependencies.len() as u64,
+        items: 0,
+    };
+    bounded_pack(&mandatory, limit, omissions, |pack| {
+        pack.read_attempts(db, vault_id, task_id, &open_attempt)?;
+        pack.read_dependencies(db, dependencies)?;
+        pack.read_items(db, vault_id, task, &goal)
+    })
+}
+
+fn concern_context(
+    db: &Connection,
+    concern: &Value,
+    guidance: Value,
+    snapshot_seq: i64,
+    limit: usize,
+) -> Result<Option<Value>, VaultError> {
+    if !context_item_fits_depth(concern) {
+        return Ok(None);
+    }
+    let reference = item_ref(concern);
+    let mandatory = json!({
+        "snapshot_seq": snapshot_seq,
+        "subject_ref": reference,
+        "guidance": guidance,
+        "items": [concern],
+        "included_refs": [reference],
+        "omissions": [],
+        "budget_bytes": 0,
+    });
+    bounded_pack(&mandatory, limit, Omissions::default(), |pack| {
+        read_concern_links(db, concern, pack)
+    })
+}
+
+fn read_concern_links(db: &Connection, concern: &Value, pack: &mut Pack) -> Result<(), VaultError> {
+    // Goal motivation and review decisions can cite earlier revisions of this Concern.
+    // Include the current work and Tasks owned by the resulting Goals.
+    let mut query = db.prepare(
+        "WITH linked_work(id) AS MATERIALIZED (
+             SELECT work.id FROM current_items AS current
+             JOIN item_history AS work USING (id, revision)
+             WHERE work.item ->> '$.kind' IN ('goal', 'task') AND (
+                 work.id IN (SELECT value FROM json_each(?2))
+                 OR EXISTS (SELECT 1 FROM json_each(work.item, '$.related_to') WHERE value = ?1)
+                 OR EXISTS (SELECT 1 FROM json_each(work.item, '$.fields.concern_refs')
+                            WHERE value ->> '$.id' = ?1)
+             )
+             UNION
+             SELECT goal.value ->> '$.id' FROM concern_reviews AS fact
+             JOIN json_each(fact.review, '$.goal_refs') AS goal WHERE fact.concern_id = ?1
+         )
+         SELECT history.item FROM current_items AS current
+         JOIN item_history AS history USING (id, revision)
+         WHERE current.id <> ?1 AND (
+             current.id IN (SELECT id FROM linked_work)
+             OR history.item ->> '$.fields.goal_id' IN (SELECT id FROM linked_work)
+             OR current.id IN (SELECT value FROM json_each(?2))
+             OR current.id IN (SELECT value FROM json_each(?3))
+         )
+         ORDER BY current.id",
+    )?;
+    let mut rows = query.query(params![
+        stored_str(&concern["id"]),
+        concern["related_to"].to_string(),
+        concern["fields"]["source_ids"].to_string(),
+    ])?;
+    while let Some(row) = rows.next()? {
+        pack.push_item(json_column(row, 0)?);
+    }
+    Ok(())
+}
+
+fn bounded_pack(
+    mandatory: &Value,
+    limit: usize,
+    omissions: Omissions,
+    assemble: impl Fn(&mut Pack) -> Result<(), VaultError>,
+) -> Result<Option<Value>, VaultError> {
+    if with_usage_field(json_bytes(mandatory)) > limit {
+        return Ok(None);
+    }
+    // Try the full budget first so a complete pack can fit exactly. The second
+    // pass leaves room for all four omission counters, even with 20-digit counts.
+    const OMISSION_RESERVE: usize = 256;
+    for payload_limit in [limit, limit.saturating_sub(OMISSION_RESERVE)] {
+        let mut pack = Pack::new(mandatory.clone(), payload_limit, omissions);
+        assemble(&mut pack)?;
+        let value = pack.finish();
+        if value["budget_bytes"].as_u64().expect("pack byte count") <= limit as u64 {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
 }
 
 fn read_open_attempt(
@@ -147,6 +238,7 @@ struct Pack {
     omitted: Omissions,
 }
 
+#[derive(Clone, Copy, Default)]
 struct Omissions {
     attempts: u64,
     evidence: u64,
@@ -334,10 +426,7 @@ impl Pack {
         let reference = item_ref(&item);
         let bytes = entry_bytes(&self.value["items"], &item)
             + entry_bytes(&self.value["included_refs"], &reference);
-        // A linked record can carry arbitrary nested Source/Concern scope.
-        // In worker.next the record starts at context.value.items[index].
-        let remaining_depth = FixtureLimits::default().max_result_depth - 4;
-        if fits_depth(&item, remaining_depth) && self.charge(bytes) {
+        if context_item_fits_depth(&item) && self.charge(bytes) {
             push_entry(&mut self.value["items"], item);
             push_entry(&mut self.value["included_refs"], reference);
         } else {
@@ -360,13 +449,6 @@ impl Pack {
         self.value["budget_bytes"] = json!(with_usage_field(json_bytes(&self.value)));
         self.value
     }
-}
-
-fn budget_exceeded() -> DomainError {
-    DomainError::new(
-        "BUDGET_EXCEEDED",
-        "mandatory Task context exceeds its byte budget",
-    )
 }
 
 fn item_key(item: &Value) -> (String, i64) {
@@ -394,6 +476,12 @@ fn entry_bytes(array: &Value, entry: &Value) -> usize {
 
 fn push_entry(array: &mut Value, entry: Value) {
     array.as_array_mut().expect("context array").push(entry);
+}
+
+fn context_item_fits_depth(item: &Value) -> bool {
+    // Source and Concern scopes can nest. In builtins a record starts at
+    // context.value.items[index], four levels below the guest result root.
+    fits_depth(item, FixtureLimits::default().max_result_depth - 4)
 }
 
 fn fits_depth(value: &Value, remaining: usize) -> bool {

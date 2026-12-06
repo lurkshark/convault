@@ -14,7 +14,8 @@ use crate::{VaultConnectionSettings, VaultError, VaultErrorKind, VaultInfo};
 
 #[path = "store/capture.rs"]
 mod capture;
-
+#[path = "store/changes.rs"]
+mod changes;
 #[path = "store/claims.rs"]
 mod claims;
 #[path = "store/clock.rs"]
@@ -25,13 +26,18 @@ mod context;
 mod discovery;
 #[path = "store/records.rs"]
 mod records;
+#[path = "store/reviews.rs"]
+mod reviews;
+#[path = "store/scans.rs"]
+mod scans;
 
-pub(super) use capture::{ClaimAuthority, DomainError, Mutation, MutationResult};
+pub(super) use capture::{ClaimAuthority, DomainError, Mutation, MutationRequest, MutationResult};
+pub(super) use changes::CheckpointDefinition;
 pub(super) use records::Kind;
 
 const DATABASE_FILE: &str = "vault.sqlite3";
 const APPLICATION_ID: i32 = 0x4356_4c54;
-const SCHEMA_VERSION: u32 = 8;
+const SCHEMA_VERSION: u32 = 12;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_BUSY_TIMEOUT_MS: u32 = 5_000;
 
@@ -326,6 +332,22 @@ fn migrate(tx: &rusqlite::Transaction<'_>, version: u32) -> Result<(), VaultErro
     if version < 8 {
         claims::migrate_settlement(tx)?;
         tx.pragma_update(None, "user_version", 8)?;
+    }
+    if version < 9 {
+        scans::migrate(tx)?;
+        tx.pragma_update(None, "user_version", 9)?;
+    }
+    if version < 10 {
+        reviews::migrate(tx)?;
+        tx.pragma_update(None, "user_version", 10)?;
+    }
+    if version < 11 {
+        changes::migrate(tx)?;
+        tx.pragma_update(None, "user_version", 11)?;
+    }
+    if version < 12 {
+        capture::migrate_batch_receipts(tx)?;
+        tx.pragma_update(None, "user_version", 12)?;
     }
     Ok(())
 }

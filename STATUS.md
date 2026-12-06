@@ -5,10 +5,35 @@
 | M0. Rust and Monty | Passed | Typed callback, worker interruption and clean recovery verified on macOS arm64 |
 | M1. Durable vault core | Passed | Replayed a lost capture, recovered exact history, and verified identity and revision races across processes |
 | M2. Safe worker coordination | Passed | Raced CLI claims, recovered an interrupted draft, and evaluated its Goal against exact evidence |
-| M3. Recurring intake and planning | Ready to start | Implement Source scan progress and Concern review against the durable work lifecycle |
-| M4. Files, scripts, and recovery | Pending | Stable operations, bounded batches and feed checkpoints |
+| M3. Recurring intake and planning | Passed | Recovered intake and feed positions and completed both synthetic CLI scenarios |
+| M4. Files, scripts, and recovery | Ready to start | Add bounded file views and saved scripts to the stable operations |
 
 See the [roadmap](ROADMAP.md) for milestone assignments and the [handoff validation](handoff/reviews/VALIDATION.md) for the original fixture checks.
+
+## M3 gate
+
+Each scenario initialized a local SQLite vault and launched a new checked Monty
+session through `cv exec` or `cv run` for each step. The races released two
+independent processes at the same host callback. The provider data and draft
+artifacts are synthetic.
+
+| Scenario or check | Evidence |
+| --- | --- |
+| Sentry investigation, planner convergence, worker contention, explicit Goal evaluation and later provider update | [Sentry run](evidence/m3-recurring-intake.md#sentry-investigation) |
+| Support request and follow-up, separate Concern priorities, delivered response draft | [Support run](evidence/m3-recurring-intake.md#support-response) |
+| Restart after capture, opaque cursor CAS, partial and unavailable scans, definition rebinding | [Intake run](evidence/m3-recurring-intake.md#restartable-intake) · [CV-027 evals](packages/context-vault/tests/support/source_scans.rs) |
+| Exact Assessment basis, competing interpretations, retained supersession and retraction history | [Sentry evidence](evidence/m3-recurring-intake.md#sentry-investigation) · [Assessment and review evals](packages/context-vault/tests/support/concern_reviews.rs) |
+| Scoped no-action, time-only deferral, explicit supersession and historical decisions | [Scoped reviews](evidence/m3-recurring-intake.md#scoped-reviews) · [CV-028 evals](packages/context-vault/tests/support/concern_reviews.rs) |
+| Empty filtered pages, immutable event-time matching, checkpoint CAS and reset, later writes | [Restarted planner](evidence/m3-recurring-intake.md#checkpoint-recovery) · [CV-029 evals](packages/context-vault/tests/support/checkpoint_filtered_changes.rs) |
+| Atomic work, review and checkpoint, stale completion after staging evidence, ordinary partial success | [Rollback measurements](evidence/m3-recurring-intake.md#batch-rollback) · [CV-030 evals](packages/context-vault/tests/support/atomic_batches.rs) |
+| Batch size, command allowlist, typed backward references, replay, mixed policy/work grants and lost reply | [Batch verification](changes/archive/0028-apply-atomic-batches.md) · [Grant and receipt checks](evidence/m3-recurring-intake.md#batch-rollback) |
+| Read-only planner inbox, current Concern and guidance, relevant work, bounded context and visible read errors | [Inbox verification](changes/archive/0029-read-planner-inbox.md) · [CV-031 evals](packages/context-vault/tests/support/planner_inbox.rs) |
+| First acquisition through a scan report, repeated acquisition and later delivery | [Discovery and checkpoint recovery](evidence/m3-recurring-intake.md#checkpoint-recovery) · [Scan association verification](changes/archive/0030-discover-reported-captures.md) |
+| Reads, scans, reviews and checkpoint acknowledgements leave the semantic feed quiet after the first acquisition | [Review watermark](evidence/m3-recurring-intake.md#scoped-reviews) · [Feed and acknowledgement results](evidence/m3-recurring-intake.md#checkpoint-recovery) |
+| Complete receipt after a later guest error | [Recovered event range](evidence/m3-recurring-intake.md#batch-rollback) · [Receipt verification](changes/archive/0031-retain-batch-receipt-ranges.md) |
+| M0–M2 regressions, M2 database migration, formatting, Clippy and Fireweed CI | [Gate commands and results](evidence/m3-recurring-intake.md#verification) |
+
+All 179 workspace evals passed with zero skipped at implementation commit `758fdf7`. The [scenario runner](evidence/m3_scenarios.py) reproduces the [recorded CLI outcomes](evidence/m3-scenarios.json).
 
 ## M2 gate
 

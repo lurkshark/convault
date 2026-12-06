@@ -89,6 +89,21 @@ Completing a Task or Goal MUST enforce the 256 KiB UTF-8 limit on the resulting 
 ### CV-026
 A new worker coordination mutation MUST only commit if its successful response and receipt lookup fit the fixed host callback byte budget. Oversized serialized replies return BUDGET_EXCEEDED before committing any effects. A smaller valid retry can commit and recover its exact result. Previously stored receipts retain their original values.
 
+### CV-027
+Source scan reports MUST distinguish complete, partial and unavailable coverage. Only a compatible current definition and expected progress revision may advance the scoped opaque cursor after exact Observation refs resolve. Failed advancement preserves prior coverage. A Source-bearing report establishes each missing acquisition with one discovery event pinned to its reported refs. Repeated acquisitions and other bookkeeping emit no event.
+
+### CV-028
+A planner MUST be able to record and retrieve immutable decisions scoped to the exact Concern, considered inputs and resulting Goals. A deferred reminder becomes due by time alone and clears only upon explicit same-Concern supersession. Historical decisions stay discoverable. Review bookkeeping never changes the semantic feed.
+
+### CV-029
+Filtered changes MUST advance by scanned position through an immutable fixed window. Only a checkpoint cursor may acknowledge a position for its bound consumer, filters and epoch. A CAS write stores that position and a subsequent poll opens a fresh window. Reads, receipts and acknowledgements emit no events.
+
+### CV-030
+apply_batch MUST atomically commit its allowed commands and one outer receipt or roll back every child and sequence. Typed markers can reference only earlier named results. Authorization and domain checks apply to each child. Matching retries recover the entire ordered outcome. Known batch receipts retain the same inclusive event range in the Rust and CLI execution reports as in the callback and receipt lookup, including after later guest failure.
+
+### CV-031
+planner.inbox MUST return a bounded change page from the stored consumer position, current Concern and guidance and relevant review/work context. Running it never acknowledges or mutates progress and cannot exceed read authority.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -192,3 +207,39 @@ guidance flag compares the current and claim-time guidance revisions.
 - evaluate-finished-goal: `finish_goal` reports `REVISION_CONFLICT` with `details.current_ref` for a stale Goal revision or `details.current_revision` for stale guidance. An ineligible Goal state or unfinished owned Tasks returns `VALIDATION_ERROR`.
 
 - recover-open-attempt-evidence: Use `attempt_number` and `evidence` in `open_attempt`, matching the fields on prior attempt entries. Use the same evidence report shape and report order for open and prior attempts.
+
+- record-source-scans: `get_source_progress` returns `source_id`, `stream`, `purpose`, and `parameters` alongside `progress_revision`, `cursor`, and the last acknowledged exact `source_ref`. An unbound scope has a null `source_ref`, and rebinding to a changed definition advances the same scope's CAS revision.
+
+- record-source-scans: `record_scan` returns `scan_id`, the historical payload under `report`, and host attribution in `recorded_by` and `recorded_at`. Its optional `progress` uses the same shape as `get_source_progress`, and `diagnostic` accepts text or null.
+
+- record-source-scans: Advancement uses `DEFINITION_CHANGED` for an old or inactive Source, or `continue` without a compatible binding. A stale expected progress revision against the current definition returns `CHECKPOINT_CONFLICT`.
+
+- record-source-scans: The exact Source revision serves as the definition binding. A new Source revision requires an explicit progress mode even when the edit only changes metadata.
+
+- record-source-scans: Omission and null are equivalent for the optional `source_ref`, `diagnostic`, and `progress` fields in receipt matching. The saved report retains the original field presence and Observation reference order.
+
+- record-concern-reviews: Each `list_reviews` item includes `review_id`, the decision payload under `review`, and host attribution in `recorded_by` and `recorded_at`, following the shape used for scan reports.
+
+- record-concern-reviews: An unresolved superseded review ID returns `NOT_FOUND`. A review ID belonging to another local Concern returns `VALIDATION_ERROR`.
+
+- record-concern-reviews: A new Goal that cites a historical or inactive motivating Concern returns `VALIDATION_ERROR`. Receipt replay and reuse of an existing work key still use the original creation intent.
+
+- record-concern-reviews: `record_review` returns the same attributed fact shape as `list_reviews`. Considered refs, Goal refs and superseded review IDs are normalized as sets for storage and receipt matching.
+
+- record-concern-reviews: Review pages follow insertion order. Continuation cursors are bound to the vault epoch and the query filters, with equivalent UTC cutoff spellings sharing the same scope.
+
+- checkpoint-filtered-changes: A stale expected checkpoint version returns `CHECKPOINT_CONFLICT`. A filter or processor mismatch without a reset returns `DEFINITION_CHANGED`.
+
+- checkpoint-filtered-changes: Invalid cursor scope, purpose, or position returns `VALIDATION_ERROR`. Rewinding requires a nonblank reset reason and an explicit checkpoint cursor. A valid legacy unfiltered checkpoint cursor can acknowledge an unfiltered consumer.
+
+- checkpoint-filtered-changes: An explicit `after_seq` beyond the current high water returns `VALIDATION_ERROR`.
+
+- checkpoint-filtered-changes: For an Observation item event, `source_id` can match its original exact Source reference or an acquisition recorded by that sequence. An acquisition event matches its newly associated Source.
+
+- apply-atomic-batches: The batch value is `{results: [...]}` with each child's unwrapped value in command order. The batch envelope and receipt lookup include `seq_range: {first, last}` on the receipt when the batch emits events. The bounds are inclusive and `commit_seq` is the last sequence.
+
+- apply-atomic-batches: The 512 KiB limit counts compact UTF-8 JSON for the full named batch input, including the outer `request_id`. Exceeding this limit returns `BUDGET_EXCEEDED`.
+
+- read-planner-inbox: Concern context returns current Goals and Tasks linked through Goal motivation, `related_to`, or recorded review decisions, and includes the Tasks owned by those Goals. Earlier Concern revisions still establish a link to the current Concern by identity.
+
+- retain-batch-receipt-ranges: Rust exposes the range through `MutationReceipt::seq_range() -> Option<SequenceRange>` with inclusive `first` and `last` fields. The accessor returns `None` for standalone mutations and batches that emit no events.

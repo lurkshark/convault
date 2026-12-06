@@ -1,0 +1,230 @@
+[
+  {
+    "scenario": "sentry",
+    "result": {
+      "vault": {
+        "connection": {
+          "busy_timeout_ms": 1000,
+          "foreign_keys": true,
+          "journal_mode": "wal",
+          "synchronous": "full"
+        },
+        "instance_epoch": "77b158f508f559d14f90f125bb962170",
+        "schema_version": 12,
+        "sqlite_version": "3.54.1",
+        "vault_id": "e46699bc8180f28f96214df465d6bb03"
+      },
+      "scan": "scan_3fae146e04618d16c41573932ee0d315",
+      "provider_cursor": "example-cursor-8",
+      "before": {
+        "cursor": null,
+        "parameters": {
+          "environment": "production"
+        },
+        "progress_revision": 0,
+        "purpose": "routine",
+        "source_id": "src_290105ee45414b14d408116bc25a0b1e",
+        "source_ref": null,
+        "stream": "production-unresolved"
+      },
+      "after": {
+        "cursor": "example-cursor-8",
+        "parameters": {
+          "environment": "production"
+        },
+        "progress_revision": 1,
+        "purpose": "routine",
+        "source_id": "src_290105ee45414b14d408116bc25a0b1e",
+        "source_ref": {
+          "id": "src_290105ee45414b14d408116bc25a0b1e",
+          "revision": 1,
+          "vault_id": "e46699bc8180f28f96214df465d6bb03"
+        },
+        "stream": "production-unresolved"
+      },
+      "issue": {
+        "id": "obs_78d9daa61d83618e43613336c874eaed",
+        "revision": 1,
+        "vault_id": "e46699bc8180f28f96214df465d6bb03"
+      },
+      "updated": {
+        "id": "obs_85cc49ba5f53a118b9760d56a034cbf0",
+        "revision": 1,
+        "vault_id": "e46699bc8180f28f96214df465d6bb03"
+      },
+      "diagnosis": {
+        "id": "asm_01839fff4a57dfa11d02f1c2d7b4ae19",
+        "revision": 1,
+        "vault_id": "e46699bc8180f28f96214df465d6bb03"
+      },
+      "superseded": {
+        "id": "asm_6839c9fd2142c02ddac43f355e4a6af2",
+        "revision": 2,
+        "vault_id": "e46699bc8180f28f96214df465d6bb03"
+      },
+      "retracted": {
+        "id": "asm_01839fff4a57dfa11d02f1c2d7b4ae19",
+        "revision": 2,
+        "vault_id": "e46699bc8180f28f96214df465d6bb03"
+      },
+      "planner_created": [
+        true,
+        false
+      ],
+      "planner_executions": [
+        "exec-43618-1796535477983285000-0",
+        "exec-43619-1796535477983283000-0"
+      ],
+      "worker_executions": [
+        "exec-43661-1796535478792802000-0",
+        "exec-43662-1796535478794283000-0"
+      ],
+      "winner": "worker-a",
+      "rollback_code": "REVISION_CONFLICT",
+      "rejected_plan": "CHECKPOINT_CONFLICT",
+      "rollback_watermark": 14,
+      "unchanged_rows": {
+        "current_items": 9,
+        "item_history": 13,
+        "vault_events": 14,
+        "mutation_receipts": 15
+      },
+      "completion_receipt": {
+        "changed": true,
+        "commit_seq": 16,
+        "operation": "apply_batch",
+        "replayed": false,
+        "request_id": "deliver",
+        "seq_range": {
+          "first": 15,
+          "last": 16
+        }
+      },
+      "draft": {
+        "id": "obs_213009b9527ffd31ccf915c653d17121",
+        "vault_id": "e46699bc8180f28f96214df465d6bb03",
+        "revision": 1
+      },
+      "goal": {
+        "id": "gol_be949184e7e547969b01d93de92bf83d",
+        "revision": 2,
+        "vault_id": "e46699bc8180f28f96214df465d6bb03"
+      },
+      "task_count": 2
+    }
+  },
+  {
+    "scenario": "support",
+    "result": {
+      "vault": {
+        "connection": {
+          "busy_timeout_ms": 1000,
+          "foreign_keys": true,
+          "journal_mode": "wal",
+          "synchronous": "full"
+        },
+        "instance_epoch": "aa435aef3124673d5a68425727a6fa66",
+        "schema_version": 12,
+        "sqlite_version": "3.54.1",
+        "vault_id": "9bddadf063516ceb45793d84429c83c5"
+      },
+      "inputs": [
+        {
+          "id": "obs_0bc4cb0ef1a88934575c53ce717ba493",
+          "revision": 1,
+          "vault_id": "9bddadf063516ceb45793d84429c83c5"
+        },
+        {
+          "id": "obs_6061e647b1c20c85193ccf954b45edff",
+          "revision": 1,
+          "vault_id": "9bddadf063516ceb45793d84429c83c5"
+        }
+      ],
+      "no_action": "rev_98ee14da307cb6c50e4e7005935f62a1",
+      "deferred": "rev_00594723460331bc7920ca705e77c779",
+      "review_after": "2026-12-05T19:00:00Z",
+      "due_watermark": 8,
+      "superseded_by": "rev_6ddb38c254276f0bfbcf911fd6ceba03",
+      "due_before": [],
+      "due_at": [
+        "rev_00594723460331bc7920ca705e77c779"
+      ],
+      "due_after": [],
+      "response": {
+        "id": "obs_11fa63865d18077329555a64b1e39efa",
+        "revision": 1,
+        "vault_id": "9bddadf063516ceb45793d84429c83c5"
+      },
+      "response_body": "Your export is ready. Open Settings, choose Exports, then select Download.",
+      "goal": {
+        "id": "gol_1e5762f7859d1eb5b8ec4df97cb479a5",
+        "revision": 2,
+        "vault_id": "9bddadf063516ceb45793d84429c83c5"
+      }
+    }
+  },
+  {
+    "scenario": "recovery",
+    "result": {
+      "vault": {
+        "connection": {
+          "busy_timeout_ms": 1000,
+          "foreign_keys": true,
+          "journal_mode": "wal",
+          "synchronous": "full"
+        },
+        "instance_epoch": "0d50285bcee1c83daaf1b064ecd28bf0",
+        "schema_version": 12,
+        "sqlite_version": "3.54.1",
+        "vault_id": "066efb61375b419495218e6ef2ea1ea6"
+      },
+      "fixed_high_water": 5,
+      "empty_page_scans": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "refused_continuation": "VALIDATION_ERROR",
+      "fresh_high_water": 6,
+      "association": {
+        "observation_ref": {
+          "id": "obs_f8e56561b61f6d3082d68f6473bcc450",
+          "revision": 1,
+          "vault_id": "066efb61375b419495218e6ef2ea1ea6"
+        },
+        "seq": 6,
+        "source_id": "src_4b4b03d727536d2730b8808b8a9fba4d",
+        "source_ref": {
+          "id": "src_4b4b03d727536d2730b8808b8a9fba4d",
+          "revision": 1,
+          "vault_id": "066efb61375b419495218e6ef2ea1ea6"
+        },
+        "subject_type": "source_observation"
+      },
+      "first_report_seq": 6,
+      "repeated_report_seq": null,
+      "last_poll_count": 0,
+      "denied_policy": "CAPABILITY_DENIED",
+      "ordinary_receipt": {
+        "changed": true,
+        "commit_seq": 7,
+        "operation": "create_item",
+        "replayed": false,
+        "request_id": "ordinary"
+      },
+      "confirmed_after_error": {
+        "changed": true,
+        "commit_seq": 9,
+        "operation": "apply_batch",
+        "replayed": false,
+        "request_id": "pair",
+        "seq_range": {
+          "first": 8,
+          "last": 9
+        }
+      }
+    }
+  }
+]

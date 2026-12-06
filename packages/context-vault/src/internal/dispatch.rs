@@ -3,7 +3,9 @@ use serde_json::{Map, Value, json};
 use crate::{
     ExecutionFailure, ExecutionFailureStatus, ExecutionFault, MutationReceipt, VaultError,
     VaultErrorKind, VaultGrant,
-    store::{DomainError, Kind, Mutation, MutationResult, Store},
+    store::{
+        CheckpointDefinition, DomainError, Kind, Mutation, MutationRequest, MutationResult, Store,
+    },
 };
 
 #[path = "execute/arguments.rs"]
@@ -23,7 +25,11 @@ pub(super) fn run(
     let Some(arguments) = arguments.as_object() else {
         return Ok(DomainError::validation("expected an object of named arguments").envelope());
     };
-    if !arguments::bounded_plain(arguments) {
+    if matches!(operation, Operation::ApplyBatch) {
+        if let Err(error) = arguments::validate_batch_input(arguments) {
+            return Ok(error.envelope());
+        }
+    } else if !arguments::bounded_plain(arguments) {
         return Ok(DomainError::validation("expected bounded plain arguments").envelope());
     }
     call(store, operation, arguments.clone(), actor, grants, None).map(|(value, _)| value)
@@ -48,10 +54,15 @@ pub(super) fn call(
     grants: &[VaultGrant],
     fault: Option<ExecutionFault<'_>>,
 ) -> Result<(Value, Option<MutationReceipt>), ExecutionFailure> {
-    let grant = operation.grant(&arguments);
-    if !grants.contains(&grant) {
-        return Ok((denied().envelope(), None));
-    }
+    let grant = if matches!(operation, Operation::ApplyBatch) {
+        None
+    } else {
+        let grant = operation.grant(&arguments);
+        if !grants.contains(&grant) {
+            return Ok((denied().envelope(), None));
+        }
+        Some(grant)
+    };
     let call = match arguments::parse(operation, arguments) {
         Ok(call) => call,
         Err(error) => return Ok((error.envelope(), None)),
@@ -62,25 +73,48 @@ pub(super) fn call(
             request_id,
             mutation,
         } => {
-            return match store.mutate(actor, &request_id, mutation, grant, fault) {
-                Ok(MutationResult::Success(stored)) => {
-                    Ok((stored.envelope(), Some(stored.receipt)))
-                }
-                Ok(MutationResult::Rejected(error)) => Ok((error.envelope(), None)),
-                Ok(MutationResult::NotCommitted(message)) => Err(failure(
-                    ExecutionFailureStatus::NotCommitted,
-                    "NOT_COMMITTED",
-                    message,
-                )),
-                Ok(MutationResult::Unknown(message)) => {
-                    Err(failure(ExecutionFailureStatus::Unknown, "UNKNOWN", message))
-                }
-                Err(error) => store_error(error),
-            };
+            return mutated(store.mutate(
+                actor,
+                &request_id,
+                MutationRequest::Single(mutation, grant.expect("standalone grant")),
+                grants,
+                fault,
+            ));
+        }
+        Call::ApplyBatch { request_id, batch } => {
+            return mutated(store.mutate(
+                actor,
+                &request_id,
+                MutationRequest::Batch(batch),
+                grants,
+                fault,
+            ));
         }
         Call::GetItem { id, revision } => store.get_item(&id, revision),
-        Call::GetContext { task_id, max_bytes } => {
-            return queried(store.get_context(&task_id, max_bytes));
+        Call::GetContext {
+            id,
+            kind,
+            max_bytes,
+        } => {
+            return queried(store.get_context(&id, kind, max_bytes));
+        }
+        Call::GetSourceProgress { scope } => {
+            return queried(store.get_source_progress(&scope));
+        }
+        Call::ListReviews {
+            concern_id,
+            input_id,
+            due_before,
+            limit,
+            cursor,
+        } => {
+            return queried(store.list_reviews(
+                concern_id.as_deref(),
+                input_id.as_deref(),
+                due_before.as_deref(),
+                limit,
+                cursor.as_deref(),
+            ));
         }
         Call::LookupWork {
             kind,
@@ -118,7 +152,7 @@ pub(super) fn call(
             attempt_id,
         } => store.get_claim_status(&task_id, &attempt_id, actor),
         Call::GetReceipt { request_id } => match store.get_receipt(actor, &request_id) {
-            Ok(Some(stored)) if !grants.contains(&stored.grant) => {
+            Ok(Some(stored)) if !stored.authorized(grants) => {
                 return Ok((denied().envelope(), None));
             }
             Ok(stored) => Ok(stored.map(|stored| stored.as_value())),
@@ -126,12 +160,40 @@ pub(super) fn call(
         },
         Call::Changes {
             subscription,
+            filters,
             after_seq,
             cursor,
             limit,
-        } => return queried(store.changes(&subscription, after_seq, cursor.as_deref(), limit)),
+        } => {
+            return queried(store.changes(
+                &subscription,
+                &filters,
+                after_seq,
+                cursor.as_deref(),
+                limit,
+            ));
+        }
+        Call::GetCheckpoint { definition } => return queried(store.get_checkpoint(&definition)),
     };
     queried(read.map(|value| value.ok_or_else(DomainError::not_found)))
+}
+
+fn mutated(
+    result: Result<MutationResult, VaultError>,
+) -> Result<(Value, Option<MutationReceipt>), ExecutionFailure> {
+    match result {
+        Ok(MutationResult::Success(stored)) => Ok((stored.envelope(), Some(stored.receipt))),
+        Ok(MutationResult::Rejected(error)) => Ok((error.envelope(), None)),
+        Ok(MutationResult::NotCommitted(message)) => Err(failure(
+            ExecutionFailureStatus::NotCommitted,
+            "NOT_COMMITTED",
+            message,
+        )),
+        Ok(MutationResult::Unknown(message)) => {
+            Err(failure(ExecutionFailureStatus::Unknown, "UNKNOWN", message))
+        }
+        Err(error) => store_error(error),
+    }
 }
 
 fn queried(
@@ -148,7 +210,7 @@ pub(super) fn read_envelope(value: Value) -> Value {
     json!({"ok": true, "value": value, "receipt": null})
 }
 
-fn denied() -> DomainError {
+pub(crate) fn denied() -> DomainError {
     DomainError::new(
         "CAPABILITY_DENIED",
         "operation requires a grant from the host",
@@ -180,6 +242,7 @@ fn failure(status: ExecutionFailureStatus, code: &str, message: String) -> Execu
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
+    ApplyBatch,
     CreateItem,
     SetState,
     ReviseItem,
@@ -198,13 +261,20 @@ pub(super) enum Operation {
     CompleteTask,
     FinishGoal,
     ReportAttemptEvidence,
+    GetSourceProgress,
+    RecordScan,
+    RecordReview,
+    ListReviews,
     GetReceipt,
     Changes,
+    GetCheckpoint,
+    PutCheckpoint,
 }
 
 impl Operation {
     pub(super) fn from_name(name: &str) -> Option<Self> {
         Some(match name {
+            "apply_batch" => Self::ApplyBatch,
             "create_item" => Self::CreateItem,
             "set_state" => Self::SetState,
             "revise_item" => Self::ReviseItem,
@@ -223,10 +293,31 @@ impl Operation {
             "complete_task" => Self::CompleteTask,
             "finish_goal" => Self::FinishGoal,
             "report_attempt_evidence" => Self::ReportAttemptEvidence,
+            "get_source_progress" => Self::GetSourceProgress,
+            "record_scan" => Self::RecordScan,
+            "record_review" => Self::RecordReview,
+            "list_reviews" => Self::ListReviews,
             "get_receipt" => Self::GetReceipt,
             "changes" => Self::Changes,
+            "get_checkpoint" => Self::GetCheckpoint,
+            "put_checkpoint" => Self::PutCheckpoint,
             _ => return None,
         })
+    }
+
+    fn allowed_in_batch(self) -> bool {
+        matches!(
+            self,
+            Self::CreateItem
+                | Self::ReviseItem
+                | Self::SetState
+                | Self::CompleteTask
+                | Self::FinishGoal
+                | Self::ReportAttemptEvidence
+                | Self::RecordScan
+                | Self::RecordReview
+                | Self::PutCheckpoint
+        )
     }
 
     fn grant(self, arguments: &Map<String, Value>) -> VaultGrant {
@@ -240,12 +331,16 @@ impl Operation {
                 .get("item_id")
                 .and_then(Value::as_str)
                 .and_then(Kind::from_id),
+            Self::ApplyBatch => unreachable!("batch grants come from its children"),
             Self::ReviseGuidance => return VaultGrant::Policy,
             Self::ClaimNextTask
             | Self::RenewClaim
             | Self::ReleaseClaim
             | Self::CompleteTask
             | Self::FinishGoal
+            | Self::RecordScan
+            | Self::RecordReview
+            | Self::PutCheckpoint
             | Self::ReportAttemptEvidence => return VaultGrant::Work,
             _ => return VaultGrant::Read,
         };
@@ -257,6 +352,10 @@ impl Operation {
 }
 
 enum Call {
+    ApplyBatch {
+        request_id: String,
+        batch: arguments::Batch,
+    },
     Mutate {
         request_id: String,
         mutation: Mutation,
@@ -266,8 +365,19 @@ enum Call {
         revision: Option<i64>,
     },
     GetContext {
-        task_id: String,
+        id: String,
+        kind: Kind,
         max_bytes: u64,
+    },
+    GetSourceProgress {
+        scope: Value,
+    },
+    ListReviews {
+        concern_id: Option<String>,
+        input_id: Option<String>,
+        due_before: Option<String>,
+        limit: usize,
+        cursor: Option<String>,
     },
     LookupWork {
         kind: Kind,
@@ -301,8 +411,12 @@ enum Call {
     },
     Changes {
         subscription: String,
+        filters: Map<String, Value>,
         after_seq: i64,
         cursor: Option<String>,
         limit: i64,
+    },
+    GetCheckpoint {
+        definition: CheckpointDefinition,
     },
 }

@@ -7,7 +7,7 @@ use super::{
     capture::{
         DomainError, Mutation, associate_source, item_ref, json_column, read_item, timestamp,
     },
-    claims, read_identity, vault_error,
+    changes, claims, read_identity, reviews, scans, vault_error,
 };
 use crate::{VaultError, VaultErrorKind, dispatch::arguments::item_body_fits};
 
@@ -242,6 +242,20 @@ impl Mutation {
                 evidence_refs,
                 note,
             } => claims::report_evidence(tx, actor, &task_id, &attempt_id, &evidence_refs, &note),
+            Self::RecordScan { report } => scans::record(tx, actor, report),
+            Self::RecordReview { review } => reviews::record(tx, actor, review),
+            Self::PutCheckpoint {
+                definition,
+                expected_version,
+                cursor,
+                reset_reason,
+            } => changes::put_checkpoint(
+                tx,
+                &definition,
+                expected_version,
+                &cursor,
+                reset_reason.as_deref(),
+            ),
             Self::ReviseGuidance {
                 expected_revision,
                 body,
@@ -305,6 +319,28 @@ fn create(tx: &Transaction<'_>, actor: &str, kind: Kind, mut item: Value) -> Sta
         && let Some(existing) = find_identity(tx, identity)?
     {
         return reuse(tx, kind, &item, existing);
+    }
+
+    if kind == Kind::Goal {
+        let has_inactive_motivation: bool = tx.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM json_each(?1) AS ref
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM current_items AS current
+                    JOIN item_history AS history USING (id, revision)
+                    WHERE current.id = ref.value ->> '$.id'
+                      AND current.revision = ref.value ->> '$.revision'
+                      AND history.item ->> '$.state' = 'active'
+                )
+            )",
+            [item["fields"]["concern_refs"].to_string()],
+            |row| row.get(0),
+        )?;
+        if has_inactive_motivation {
+            return Ok(Err(DomainError::validation(
+                "Goal motivation requires current active Concern revisions",
+            )));
+        }
     }
 
     if kind == Kind::Task {
@@ -701,7 +737,7 @@ pub(super) fn item_value(item: Value) -> Value {
     json!({"ref": item_ref(&item), "item": item})
 }
 
-fn next_revision(current: i64) -> Result<i64, VaultError> {
+pub(super) fn next_revision(current: i64) -> Result<i64, VaultError> {
     current
         .checked_add(1)
         .ok_or_else(|| vault_error(VaultErrorKind::Other, "revision overflow"))

@@ -16,7 +16,29 @@ use context_vault::{
 use serde_json::{Value, json};
 
 const ROUNDTRIP: &str = include_str!("../../../../handoff/runtime/scripts/roundtrip.py");
-const WORKER_NEXT: &str = include_str!("execute/worker_next.py");
+
+#[derive(Clone, Copy)]
+enum Builtin {
+    WorkerNext,
+    PlannerInbox,
+}
+
+impl Builtin {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "worker.next" => Some(Self::WorkerNext),
+            "planner.inbox" => Some(Self::PlannerInbox),
+            _ => None,
+        }
+    }
+
+    fn allows(self, grant: VaultGrant) -> bool {
+        match self {
+            Self::WorkerNext => matches!(grant, VaultGrant::Read | VaultGrant::Work),
+            Self::PlannerInbox => grant == VaultGrant::Read,
+        }
+    }
+}
 
 #[tokio::main(flavor = "current_thread")]
 pub(super) async fn run() -> ExitCode {
@@ -123,10 +145,16 @@ async fn exec(argv: impl Iterator<Item = OsString>, builtin: bool) -> ExitCode {
     let mut output = json!({
         "execution_id": report.execution_id,
         "prints": report.prints,
-        "receipts": report.receipts.into_iter().map(|receipt| json!({
-            "request_id": receipt.request_id, "operation": receipt.operation,
-            "replayed": receipt.replayed, "changed": receipt.changed, "commit_seq": receipt.commit_seq,
-        })).collect::<Vec<_>>(),
+        "receipts": report.receipts.into_iter().map(|receipt| {
+            let mut value = json!({
+                "request_id": receipt.request_id, "operation": receipt.operation,
+                "replayed": receipt.replayed, "changed": receipt.changed, "commit_seq": receipt.commit_seq,
+            });
+            if let Some(range) = receipt.seq_range() {
+                value["seq_range"] = json!({"first": range.first, "last": range.last});
+            }
+            value
+        }).collect::<Vec<_>>(),
         "unresolved_request_ids": report.unresolved_request_ids,
     });
     let status = match report.outcome {
@@ -155,7 +183,7 @@ async fn execute(
 ) -> Result<ExecutionReport, ExecutionFailure> {
     let invalid = |message: &str| exec_failure("VALIDATION_ERROR", message);
     let mut flags = BTreeMap::new();
-    let mut worker_next = false;
+    let mut program = None;
     while let Some(flag) = argv.next() {
         let key = match flag.to_str() {
             Some("--vault") => "vault",
@@ -164,8 +192,11 @@ async fn execute(
             Some("--file") if !builtin => "file",
             Some("--args") => "args",
             Some("--worker") => "worker",
-            Some("worker.next") if builtin && !worker_next => {
-                worker_next = true;
+            Some(name) if builtin && program.is_none() => {
+                program = Some(
+                    Builtin::from_name(name)
+                        .ok_or_else(|| invalid("unexpected execution option or program name"))?,
+                );
                 continue;
             }
             _ => return Err(invalid("unexpected execution option or program name")),
@@ -177,8 +208,8 @@ async fn execute(
             return Err(invalid(&format!("duplicate --{key} option")));
         }
     }
-    if builtin && !worker_next {
-        return Err(invalid("cv run requires the worker.next builtin"));
+    if builtin && program.is_none() {
+        return Err(invalid("cv run requires a builtin name"));
     }
     let required = |key: &str| {
         flags
@@ -192,10 +223,9 @@ async fn execute(
     let allow = required("allow")?
         .to_str()
         .ok_or_else(|| invalid("grants must be UTF-8"))?;
-    let grants = allow
+    let mut grants = allow
         .split(',')
         .filter(|_| !allow.is_empty())
-        .filter(|grant| !builtin || *grant != "policy")
         .map(|grant| match grant {
             "read" => Ok(VaultGrant::Read),
             "work" => Ok(VaultGrant::Work),
@@ -203,6 +233,7 @@ async fn execute(
             _ => Err(invalid("unknown grant in --allow")),
         })
         .collect::<Result<Vec<_>, _>>()?;
+    grants.retain(|&grant| program.is_none_or(|program| program.allows(grant)));
     let vault = path::absolute(required("vault")?)
         .map_err(|error| exec_failure("IO_ERROR", error.to_string()))?;
     let worker = flags
@@ -213,30 +244,50 @@ async fn execute(
 
     let mut limits = FixtureLimits::default();
     let file_source;
-    let source = if worker_next {
-        // The result wraps three independently bounded callback replies.
-        limits.max_result_bytes = 3 * limits.max_result_bytes + 1024;
-        WORKER_NEXT
-    } else {
-        let bytes = read_bounded(required("file")?, limits.max_source_bytes)?;
-        file_source =
-            String::from_utf8(bytes).map_err(|_| invalid("guest source must be UTF-8"))?;
-        &file_source
+    let source = match program {
+        // Each builtin returns several independently bounded callback replies.
+        Some(Builtin::WorkerNext) => {
+            limits.max_result_bytes = 3 * limits.max_result_bytes + 1024;
+            include_str!("execute/worker_next.py")
+        }
+        Some(Builtin::PlannerInbox) => {
+            limits.max_result_bytes = 4 * limits.max_result_bytes + 1024;
+            include_str!("execute/planner_inbox.py")
+        }
+        None => {
+            let bytes = read_bounded(required("file")?, limits.max_source_bytes)?;
+            file_source =
+                String::from_utf8(bytes).map_err(|_| invalid("guest source must be UTF-8"))?;
+            &file_source
+        }
     };
     // Leave space for whitespace in a formatted JSON file. The runner limits the compact value.
     let mut args = read_bounded(required("args")?, 1024 * 1024)?;
     normalize_integer_zero(&mut args);
     let args: Value = serde_json::from_slice(&args)
         .map_err(|error| invalid(&format!("invalid JSON args: {error}")))?;
-    if worker_next
-        && args.as_object().is_none_or(|args| {
-            args.keys()
-                .any(|key| !matches!(key.as_str(), "capabilities" | "request_id" | "max_bytes"))
-        })
-    {
-        return Err(invalid(
-            "worker.next expects an object with capabilities, request_id, and optional max_bytes",
-        ));
+    match program {
+        Some(Builtin::WorkerNext)
+            if args.as_object().is_none_or(|args| {
+                args.keys()
+                    .any(|key| !matches!(key.as_str(), "capabilities" | "request_id" | "max_bytes"))
+            }) =>
+        {
+            return Err(invalid(
+                "worker.next expects an object with capabilities, request_id, and optional max_bytes",
+            ));
+        }
+        Some(Builtin::PlannerInbox)
+            if args.as_object().is_none_or(|args| {
+                let fields = ["consumer", "processor_version", "filters", "concern_id"];
+                args.len() != fields.len() || !fields.iter().all(|key| args.contains_key(*key))
+            }) =>
+        {
+            return Err(invalid(
+                "planner.inbox expects an object with consumer, processor_version, filters, and concern_id",
+            ));
+        }
+        _ => {}
     }
 
     let mut store = VaultStore::open(&vault)
@@ -314,7 +365,7 @@ fn exec_failure(code: &str, message: impl Into<String>) -> ExecutionFailure {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run --vault DIR --actor ACTOR --allow read,work worker.next --args JSON_FILE [--worker /absolute/path]"
+        "Usage: cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run --vault DIR --actor ACTOR --allow read,work worker.next --args JSON_FILE [--worker /absolute/path]\n       cv run --vault DIR --actor ACTOR --allow read planner.inbox --args JSON_FILE [--worker /absolute/path]"
     );
     ExitCode::FAILURE
 }

@@ -17,19 +17,29 @@ use tokio::{process::Command, time::timeout};
 
 #[path = "support/acquisition_links.rs"]
 mod acquisition_links;
+#[path = "support/atomic_batches.rs"]
+mod atomic_batches;
 #[path = "support/capture_identity.rs"]
 mod capture_identity;
 #[path = "support/changes_pagination.rs"]
 mod changes_pagination;
+#[path = "support/checkpoint_filtered_changes.rs"]
+mod checkpoint_filtered_changes;
 #[path = "support/claim_eligible_work.rs"]
 mod claim_eligible_work;
+#[path = "support/concern_reviews.rs"]
+mod concern_reviews;
 #[cfg(unix)]
 #[path = "support/identity_race.rs"]
 mod identity_race;
+#[path = "support/planner_inbox.rs"]
+mod planner_inbox;
 #[path = "support/prior_identities.rs"]
 mod prior_identities;
 #[path = "support/receipt_fingerprints.rs"]
 mod receipt_fingerprints;
+#[path = "support/source_scans.rs"]
+mod source_scans;
 #[path = "support/version_three.rs"]
 mod version_three;
 #[path = "support/versioned_items.rs"]
