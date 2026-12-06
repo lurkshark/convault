@@ -1,8 +1,5 @@
 use std::{io, path::Path};
 
-pub(super) async fn verify_worker(_worker: &Path) -> io::Result<String> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "worker diagnostics unavailable",
-    ))
+pub(super) async fn verify_worker(worker: &Path) -> io::Result<String> {
+    crate::internal::validate_worker(worker).await
 }

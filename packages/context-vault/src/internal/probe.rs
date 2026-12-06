@@ -20,6 +20,8 @@ mod script_schema;
 
 #[path = "probe/admin.rs"]
 mod admin;
+#[path = "probe/delivery.rs"]
+mod delivery;
 #[path = "probe/transfer.rs"]
 mod transfer;
 
@@ -29,6 +31,7 @@ const ROUNDTRIP: &str = include_str!("../../../../handoff/runtime/scripts/roundt
 pub(super) async fn run() -> ExitCode {
     let mut argv = env::args_os().skip(1);
     match argv.next().as_deref().and_then(OsStr::to_str) {
+        Some("doctor") => delivery::doctor(argv).await,
         Some("probe") => match (argv.next(), argv.next()) {
             (Some(worker), None) => probe(Path::new(&worker)).await,
             _ => usage(),
@@ -229,11 +232,12 @@ async fn execute(
     let mut limits = FixtureLimits::default();
     let args_file = || required("args").and_then(|file| read_args(file));
     let worker_path = || {
-        flags
-            .get("worker")
-            .cloned()
-            .or_else(|| env::var_os("MONTY_BINARY"))
-            .ok_or_else(|| exec_failure("WORKER_ERROR", "set MONTY_BINARY or pass --worker"))
+        delivery::worker_path(flags.get("worker")).map_err(|mut error| {
+            // Keep the execution envelope's startup code stable. Doctor
+            // exposes the finer distinction for installation diagnostics.
+            error.code = "WORKER_ERROR".into();
+            error
+        })
     };
 
     let (mut store, worker, source, args) = if let Some(alias) = alias {
@@ -458,7 +462,7 @@ fn exec_failure(code: &str, message: impl Into<String>) -> ExecutionFailure {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: cv backup --vault DIR --output FILE\n       cv restore --vault NEW_DIR --from FILE\n       cv export --vault DIR --actor ACTOR --allow read --args JSON --output NEW_DIR\n       cv ingest --vault DIR --actor ACTOR --allow GRANTS --root DIR --file RELATIVE --operation MODE --args JSON\n       cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run ALIAS --vault DIR --actor ACTOR --allow GRANTS --args JSON_FILE [--revision REVISION] [--worker /absolute/path]"
+        "Usage: cv doctor [--worker /absolute/path]\n       cv backup --vault DIR --output FILE\n       cv restore --vault NEW_DIR --from FILE\n       cv export --vault DIR --actor ACTOR --allow read --args JSON --output NEW_DIR\n       cv ingest --vault DIR --actor ACTOR --allow GRANTS --root DIR --file RELATIVE --operation MODE --args JSON\n       cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run ALIAS --vault DIR --actor ACTOR --allow GRANTS --args JSON_FILE [--revision REVISION] [--worker /absolute/path]"
     );
     ExitCode::FAILURE
 }

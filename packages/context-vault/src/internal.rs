@@ -192,7 +192,7 @@ pub(super) async fn run_session(
     result
 }
 
-async fn validate_worker(worker: &Path) -> io::Result<()> {
+pub(super) async fn validate_worker(worker: &Path) -> io::Result<String> {
     if !worker.is_absolute() || !fs::metadata(worker)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -246,7 +246,7 @@ async fn validate_worker(worker: &Path) -> io::Result<()> {
             ),
         ));
     }
-    Ok(())
+    Ok(expected)
 }
 
 async fn execute(
