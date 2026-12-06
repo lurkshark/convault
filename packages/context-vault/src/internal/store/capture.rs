@@ -1,11 +1,16 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::{
     Store, read_identity,
     records::{Kind, item_value},
+    vault_error,
 };
-use crate::{ExecutionFault, MutationReceipt, VaultError, VaultGrant};
+use crate::{
+    ExecutionFault, MutationReceipt, VaultError, VaultErrorKind, VaultGrant,
+    dispatch::arguments::parse_legacy_mutation,
+};
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
     tx.execute_batch(
@@ -106,6 +111,46 @@ pub(super) fn migrate_associations(tx: &Transaction<'_>) -> Result<(), VaultErro
           AND obs.item ->> '$.vault_id' = source.item ->> '$.vault_id'
         ORDER BY event.seq;",
     )?;
+    Ok(())
+}
+
+pub(super) fn migrate_receipt_fingerprints(tx: &Transaction<'_>) -> Result<(), VaultError> {
+    tx.execute_batch(
+        "ALTER TABLE mutation_receipts RENAME TO receipts_v5;
+        CREATE TABLE mutation_receipts (
+            actor TEXT NOT NULL,
+            request_id TEXT NOT NULL,
+            operation TEXT NOT NULL,
+            fingerprint BLOB NOT NULL CHECK (typeof(fingerprint) = 'blob' AND length(fingerprint) = 32),
+            value TEXT NOT NULL,
+            commit_seq INTEGER REFERENCES vault_events (seq),
+            grant TEXT NOT NULL CHECK (grant IN ('work', 'policy')),
+            PRIMARY KEY (actor, request_id)
+        );",
+    )?;
+    {
+        let mut select =
+            tx.prepare("SELECT rowid, request_id, operation, arguments FROM receipts_v5")?;
+        let mut rows = select.query([])?;
+        let mut insert = tx.prepare(
+            "INSERT INTO mutation_receipts (actor, request_id, operation, fingerprint, value, commit_seq, grant)
+             SELECT actor, request_id, operation, ?1, value, commit_seq, grant
+             FROM receipts_v5 WHERE rowid = ?2",
+        )?;
+        while let Some(row) = rows.next()? {
+            let request_id: String = row.get(1)?;
+            let operation: String = row.get(2)?;
+            let mutation = parse_legacy_mutation(&operation, &request_id, json_column(row, 3)?)
+                .map_err(|error| {
+                    vault_error(
+                        VaultErrorKind::Other,
+                        format!("invalid legacy receipt arguments: {}", error.message),
+                    )
+                })?;
+            insert.execute(params![mutation.fingerprint(), row.get::<_, i64>(0)?])?;
+        }
+    }
+    tx.execute_batch("DROP TABLE receipts_v5")?;
     Ok(())
 }
 
@@ -219,53 +264,66 @@ impl Mutation {
         }
     }
 
-    fn canonical_arguments(&self) -> String {
+    fn canonical_arguments(&self) -> Value {
         match self {
-            Self::CreateItem { intent, .. } => intent.to_string(),
+            Self::CreateItem { kind, intent } => {
+                let mut arguments = intent.clone();
+                let object = arguments
+                    .as_object_mut()
+                    .expect("validated creation intent");
+                object.entry("summary").or_insert(Value::Null);
+                object.entry("work_key").or_insert(Value::Null);
+                if *kind == Kind::Task {
+                    arguments["fields"]
+                        .as_object_mut()
+                        .expect("validated Task fields")
+                        .entry("not_before")
+                        .or_insert(Value::Null);
+                }
+                arguments
+            }
             Self::ReviseItem {
                 id,
                 expected_revision,
                 changes,
-            } => json!({"item_id": id, "expected_revision": expected_revision, "changes": changes})
-                .to_string(),
+            } => {
+                let mut arguments = json!({"item_id": id, "expected_revision": expected_revision, "changes": changes});
+                // A supplied fields object replaces the entire authored subset.
+                if Kind::from_id(id) == Some(Kind::Task)
+                    && let Some(Value::Object(fields)) = arguments["changes"].get_mut("fields")
+                {
+                    fields.entry("not_before").or_insert(Value::Null);
+                }
+                arguments
+            }
             Self::SetState {
                 id,
                 expected_revision,
                 state,
                 note,
                 replacement_ref,
-            } => {
-                let mut arguments =
-                    json!({"item_id": id, "expected_revision": expected_revision, "state": state});
-                if note != "" {
-                    arguments["note"] = note.clone();
-                }
-                if !replacement_ref.is_null() {
-                    arguments["replacement_ref"] = replacement_ref.clone();
-                }
-                arguments.to_string()
-            }
+            } => json!({
+                "item_id": id, "expected_revision": expected_revision, "state": state,
+                "note": note, "replacement_ref": replacement_ref,
+                "revoke_claim": false, "reconcile": false,
+            }),
             Self::ReviseGuidance {
                 expected_revision,
                 body,
-            } => json!({"expected_revision": expected_revision, "body": body}).to_string(),
+            } => json!({"expected_revision": expected_revision, "body": body}),
         }
     }
 
-    fn matches_legacy_arguments(&self, arguments: &str) -> bool {
-        let Self::CreateItem {
-            kind: Kind::Observation,
-            intent,
-        } = self
-        else {
-            return false;
-        };
-        // V3 sorted strings by their raw bytes. V4 sorts by their canonical JSON encoding.
-        let mut legacy = intent.clone();
-        if let Some(tags) = legacy["tags"].as_array_mut() {
-            tags.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()));
-        }
-        serde_json::from_str::<Value>(arguments).is_ok_and(|stored| stored == legacy)
+    // SHA-256 over compact UTF-8 JSON [operation, arguments], with UTF-8 key
+    // order and serde_json string escaping. Exact strings and ordinary array
+    // order are preserved. Vault, actor, and request ID form the lookup scope.
+    fn fingerprint(&self) -> [u8; 32] {
+        let mut arguments = self.canonical_arguments();
+        arguments.sort_all_objects();
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &(self.operation(), arguments))
+            .expect("validated JSON and an infallible SHA-256 writer");
+        hash.finalize().into()
     }
 }
 
@@ -314,7 +372,7 @@ impl Store {
         actor: &str,
         request_id: &str,
     ) -> Result<Option<StoredReceipt>, VaultError> {
-        Ok(find_receipt(&self.0, actor, request_id)?.map(|(stored, _, _)| stored))
+        Ok(find_receipt(&self.0, actor, request_id)?.map(|(stored, _)| stored))
     }
 
     pub(crate) fn changes_after(
@@ -404,15 +462,12 @@ impl Store {
         fault: Option<ExecutionFault<'_>>,
     ) -> Result<MutationResult, VaultError> {
         let operation = mutation.operation();
-        let arguments = mutation.canonical_arguments();
+        let fingerprint = mutation.fingerprint();
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some((mut stored, original_args, legacy)) = find_receipt(&tx, actor, request_id)? {
-            let result = if stored.receipt.operation == operation
-                && (original_args == arguments
-                    || (legacy && mutation.matches_legacy_arguments(&original_args)))
-            {
+        if let Some((mut stored, original)) = find_receipt(&tx, actor, request_id)? {
+            let result = if stored.receipt.operation == operation && original == fingerprint {
                 stored.receipt.replayed = true;
                 MutationResult::Success(stored)
             } else {
@@ -429,13 +484,13 @@ impl Store {
             Err(error) => return Ok(MutationResult::Rejected(error)),
         };
         tx.execute(
-            "INSERT INTO mutation_receipts (actor, request_id, operation, arguments, value, commit_seq, grant)
+            "INSERT INTO mutation_receipts (actor, request_id, operation, fingerprint, value, commit_seq, grant)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 actor,
                 request_id,
                 operation,
-                arguments,
+                fingerprint,
                 value.to_string(),
                 seq,
                 if grant == VaultGrant::Policy { "policy" } else { "work" },
@@ -509,10 +564,10 @@ fn find_receipt(
     db: &Connection,
     actor: &str,
     request_id: &str,
-) -> Result<Option<(StoredReceipt, String, bool)>, VaultError> {
+) -> Result<Option<(StoredReceipt, [u8; 32])>, VaultError> {
     Ok(db
         .query_row(
-            "SELECT operation, arguments, value, commit_seq, grant, legacy FROM mutation_receipts
+            "SELECT operation, fingerprint, value, commit_seq, grant FROM mutation_receipts
          WHERE actor = ?1 AND request_id = ?2",
             params![actor, request_id],
             |row| {
@@ -533,7 +588,7 @@ fn find_receipt(
                         commit_seq: seq,
                     },
                 };
-                Ok((stored, row.get(1)?, row.get(5)?))
+                Ok((stored, row.get(1)?))
             },
         )
         .optional()?)

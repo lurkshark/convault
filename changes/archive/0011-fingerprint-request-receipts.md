@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: impl
+phase: applied
 run: 20261205T235037-80ef594c1ab26cf92c638deb
 ---
 
@@ -54,6 +54,7 @@ Each successful mutation MUST persist its operation name and a fixed-size SHA-25
 - audit 2026-12-05T23:55:57.148324Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-06T00:04:03.098593Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=84 failing=4 passing=80
 - audit 2026-12-06T00:04:28.160791Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-06T00:05:57.607332Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=84 failing=0 passing=84
 
 ## Audit
 

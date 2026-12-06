@@ -50,6 +50,9 @@ Creating an Observation MUST deduplicate by external service, namespace, object 
 ### CV-013
 Concurrent planners MUST converge on one Goal per vault work key and one Task per owning Goal and work key. Reuse compares normalized original creation intent including authored fields, sets, defaults, relationships, state and scope. A match returns current work without overwriting later edits. Different intent returns WORK_KEY_CONFLICT with the existing exact ref. Terminal work retains its key, freezes its definition and cannot reopen. A terminal Goal rejects new Tasks. Existing work is discoverable through lookup_work.
 
+### CV-014
+Each successful mutation MUST persist its operation name and a fixed-size SHA-256 digest of the canonical operation and arguments as its replay identity. Upgrading existing receipts preserves their original results and actor namespaces. Matching retries after an edit return the original result. A changed semantic argument or operation under the same key returns IDEMPOTENCY_CONFLICT.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -103,3 +106,13 @@ Concurrent planners MUST converge on one Goal per vault work key and one Task pe
 - converge-vault-identities: When earlier writes produced duplicate identities, future creates and work lookups resolve to the earliest committed item. Earlier IDs, revisions, and receipts stay recoverable.
 
 - converge-vault-identities: Upgrading to schema 5 appends one association event for each validated original Source reference, preserving the original event sequence numbers and receipt values.
+
+- fingerprint-request-receipts: Hash the compact UTF-8 JSON array `[operation, arguments]` with the canonical
+operation name first, the normalized semantic arguments object second,
+lexicographic UTF-8 object key order, and `serde_json` string escaping.
+Persist the 32 raw SHA-256 bytes as a SQLite BLOB.
+
+- fingerprint-request-receipts: Represent omitted create `summary`, unused `work_key`, absent Task
+`not_before`, and absent state-change `replacement_ref` as JSON null in
+the digest input. Include the default empty note and false state-change flags,
+and include only supplied fields within revision patches.

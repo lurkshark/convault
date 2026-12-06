@@ -213,6 +213,34 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
     }
 }
 
+pub(crate) fn parse_legacy_mutation(
+    operation: &str,
+    request_id: &str,
+    stored_arguments: Value,
+) -> Result<Mutation, DomainError> {
+    let operation = Operation::from_name(operation).ok_or_else(|| invalid("unknown operation"))?;
+    // Persisted arguments include normalized defaults and an outer object. The
+    // original call's byte budget does not apply to this representation.
+    let mut remaining = usize::MAX;
+    if !charge_value(&stored_arguments, 0, usize::MAX, &mut remaining) {
+        return Err(invalid("expected plain arguments"));
+    }
+    let Value::Object(mut values) = stored_arguments else {
+        return Err(invalid("expected an object of named arguments"));
+    };
+    if values
+        .insert("request_id".into(), json!(request_id))
+        .is_some()
+    {
+        return Err(invalid("unexpected request ID in stored arguments"));
+    }
+    // Parsing restores current set order, including V3's raw-byte-sorted strings.
+    let Call::Mutate { mutation, .. } = parse(operation, values)? else {
+        return Err(invalid("receipt must refer to a mutation"));
+    };
+    Ok(mutation)
+}
+
 fn invalid(message: &'static str) -> DomainError {
     DomainError::validation(message)
 }
@@ -450,6 +478,7 @@ fn canonical_set(
     if !items.iter().all(valid) {
         return Err(invalid("invalid set member"));
     }
+    items.iter_mut().for_each(Value::sort_all_objects);
     items.sort_by_cached_key(Value::to_string);
     items.dedup();
     if items.len() > limit {
