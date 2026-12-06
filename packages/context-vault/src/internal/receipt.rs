@@ -8,8 +8,12 @@ pub struct MutationReceipt {
     pub replayed: bool,
     pub changed: bool,
     pub commit_seq: Option<u64>,
+    pub(crate) first_seq: Option<u64>,
 }
 
-pub(super) fn seq_range(_receipt: &MutationReceipt) -> Option<SequenceRange> {
-    None
+pub(super) fn seq_range(receipt: &MutationReceipt) -> Option<SequenceRange> {
+    Some(SequenceRange {
+        first: receipt.first_seq?,
+        last: receipt.commit_seq?,
+    })
 }

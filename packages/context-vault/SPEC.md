@@ -99,7 +99,7 @@ A planner MUST be able to record and retrieve immutable decisions scoped to the 
 Filtered changes MUST advance by scanned position through an immutable fixed window. Only a checkpoint cursor may acknowledge a position for its bound consumer, filters and epoch. A CAS write stores that position and a subsequent poll opens a fresh window. Reads, receipts and acknowledgements emit no events.
 
 ### CV-030
-apply_batch MUST atomically commit its allowed commands and one outer receipt or roll back every child and sequence. Typed markers can reference only earlier named results. Authorization and domain checks apply to each child. Matching retries recover the entire ordered outcome.
+apply_batch MUST atomically commit its allowed commands and one outer receipt or roll back every child and sequence. Typed markers can reference only earlier named results. Authorization and domain checks apply to each child. Matching retries recover the entire ordered outcome. Known batch receipts retain the same inclusive event range in the Rust and CLI execution reports as in the callback and receipt lookup, including after later guest failure.
 
 ### CV-031
 planner.inbox MUST return a bounded change page from the stored consumer position, current Concern and guidance and relevant review/work context. Running it never acknowledges or mutates progress and cannot exceed read authority.
@@ -241,3 +241,5 @@ guidance flag compares the current and claim-time guidance revisions.
 - apply-atomic-batches: The 512 KiB limit counts compact UTF-8 JSON for the full named batch input, including the outer `request_id`. Exceeding this limit returns `BUDGET_EXCEEDED`.
 
 - read-planner-inbox: Concern context returns current Goals and Tasks linked through Goal motivation, `related_to`, or recorded review decisions, and includes the Tasks owned by those Goals. Earlier Concern revisions still establish a link to the current Concern by identity.
+
+- retain-batch-receipt-ranges: Rust exposes the range through `MutationReceipt::seq_range() -> Option<SequenceRange>` with inclusive `first` and `last` fields. The accessor returns `None` for standalone mutations and batches that emit no events.

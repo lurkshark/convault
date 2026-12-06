@@ -709,7 +709,6 @@ pub(crate) struct StoredReceipt {
     value: Value,
     pub receipt: MutationReceipt,
     grants: ReceiptGrants,
-    first_seq: Option<u64>,
 }
 
 impl StoredReceipt {
@@ -733,8 +732,8 @@ impl StoredReceipt {
             "replayed": receipt.replayed, "changed": receipt.changed,
             "commit_seq": receipt.commit_seq
         });
-        if let Some(first) = self.first_seq {
-            result["seq_range"] = json!({"first": first, "last": receipt.commit_seq});
+        if let Some(range) = receipt.seq_range() {
+            result["seq_range"] = json!({"first": range.first, "last": range.last});
         }
         result
     }
@@ -797,13 +796,13 @@ impl Store {
         let stored = StoredReceipt {
             value,
             grants,
-            first_seq: first_seq.map(|seq| seq as u64),
             receipt: MutationReceipt {
                 request_id: request_id.into(),
                 operation: operation.into(),
                 replayed: false,
                 changed: commit_seq.is_some(),
                 commit_seq: commit_seq.map(|seq| seq as u64),
+                first_seq: first_seq.map(|seq| seq as u64),
             },
         };
         if check_reply_budget
@@ -919,7 +918,6 @@ fn find_receipt(
                 grants.policy |= additional_policy.unwrap_or(false);
                 let stored = StoredReceipt {
                     grants,
-                    first_seq,
                     value: json_column(row, 2)?,
                     receipt: MutationReceipt {
                         request_id: request_id.into(),
@@ -927,6 +925,7 @@ fn find_receipt(
                         changed: seq.is_some(),
                         replayed: false,
                         commit_seq: seq,
+                        first_seq,
                     },
                 };
                 Ok((stored, row.get(1)?))

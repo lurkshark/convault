@@ -145,10 +145,16 @@ async fn exec(argv: impl Iterator<Item = OsString>, builtin: bool) -> ExitCode {
     let mut output = json!({
         "execution_id": report.execution_id,
         "prints": report.prints,
-        "receipts": report.receipts.into_iter().map(|receipt| json!({
-            "request_id": receipt.request_id, "operation": receipt.operation,
-            "replayed": receipt.replayed, "changed": receipt.changed, "commit_seq": receipt.commit_seq,
-        })).collect::<Vec<_>>(),
+        "receipts": report.receipts.into_iter().map(|receipt| {
+            let mut value = json!({
+                "request_id": receipt.request_id, "operation": receipt.operation,
+                "replayed": receipt.replayed, "changed": receipt.changed, "commit_seq": receipt.commit_seq,
+            });
+            if let Some(range) = receipt.seq_range() {
+                value["seq_range"] = json!({"first": range.first, "last": range.last});
+            }
+            value
+        }).collect::<Vec<_>>(),
         "unresolved_request_ids": report.unresolved_request_ids,
     });
     let status = match report.outcome {
