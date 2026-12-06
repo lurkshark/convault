@@ -8,23 +8,109 @@ by the caller.
 
 ## Install the CLI and worker
 
-Build from the locked workspace with Rust 1.98.0. Wheel installation uses
-`uv` and Python 3.11 or later. The source installer puts
-`cv` and the pinned Monty 1.7.0 worker in the same prefix. Use a fresh prefix with no `bin` directory. The release checks
-cover macOS arm64 and Debian Linux arm64.
+The source installer builds `cv` from the workspace lockfile and installs it
+alongside the Monty 1.7.0 worker. The release checks cover macOS arm64 and
+Debian Linux arm64. [Platform and release evidence](STATUS.md#m4-gate)
+
+- Install Rust 1.98.0 with `rustup toolchain install 1.98.0 --profile minimal`
+  if needed. The bundled SQLite build needs a C compiler and linker. Use the
+  Xcode Command Line Tools on macOS or `build-essential` on Debian.
+  [Rustup installation](https://rust-lang.org/tools/install/)
+- For the default worker install, install `uv` and make Python 3.11 or later
+  discoverable by `uv`. Check with `uv python find '>=3.11'` and use
+  `uv python install 3.11` if an interpreter is needed.
+  [uv installation](https://docs.astral.sh/uv/getting-started/installation/)
+- The first install downloads Cargo dependencies and the pinned
+  `pydantic-monty-runtime==1.7.0` wheel unless they are already cached.
+
+If you need a checkout, run `git clone https://github.com/lurkshark/convault.git`
+and `cd convault`. From the checkout root, choose a writable prefix without an
+existing `bin` entry. Use a new prefix for another installation.
 
 ```sh
-install_dir=$(mktemp -d)
+install_dir="$HOME/.local/context-vault"
 sh packages/context-vault/src/internal/install.sh "$install_dir"
-"$install_dir/bin/cv" doctor
+export PATH="$install_dir/bin:$PATH"
+env -u MONTY_BINARY cv doctor
 ```
 
-`cv doctor` reports the linked SQLite version and the resolved worker's
-version and SHA-256. `cv exec` and `cv run` use `--worker` first,
-then `MONTY_BINARY`, then `monty` beside the installed `cv` executable.
-The two overrides take absolute paths. An invalid override is an error.
-Pass a matching absolute worker path as the installer's second argument
-to use a native binary you already have.
+Add the installed `bin` directory to your shell startup file to keep `cv`
+on `PATH` in new terminals. If you already have a matching native worker,
+pass its absolute path as the installer's second argument. That install
+path needs only the Rust and C build tools.
+
+### Check worker resolution
+
+`cv doctor` reports the CLI version and build target, linked SQLite version,
+and the resolved worker's path, version and SHA-256. It can run from any
+directory. `cv doctor`, `cv exec` and `cv run` select the first configured
+worker in this order.
+
+1. The absolute path passed to `--worker`.
+2. The absolute path in `MONTY_BINARY`.
+3. The `monty` binary beside the resolved `cv` executable.
+
+An invalid override stops worker resolution. If `env -u MONTY_BINARY cv
+doctor` succeeds while `cv doctor` fails, update or unset `MONTY_BINARY`.
+For `WORKER_NOT_FOUND`, check the selected path. For `WORKER_MISMATCH`,
+select a worker that reports `monty-runtime 1.7.0`.
+
+## Initialize a vault
+
+Choose a persistent local directory for your own data. `cv init` creates
+`vault.sqlite3` there or reopens an existing vault. `cv info` prints the
+vault ID, instance epoch, schema version and effective SQLite settings.
+Both commands run without a Monty worker.
+
+```sh
+vault_dir="$HOME/.local/share/context-vault/default"
+cv init --vault "$vault_dir"
+cv info --vault "$vault_dir"
+```
+
+Each invocation selects its vault with `--vault`. For checked programs,
+`--actor` identifies the caller and `--allow` supplies its grants. Use
+`read` for inspection, `work` for work and evidence mutations, and
+`policy` for editing Sources, Concerns and vault guidance. A fresh vault
+starts with empty guidance at revision 1. Use `ctx.revise_guidance` with
+the policy grant to set instructions shared by agents in that vault.
+[CLI and capability contract](handoff/docs/03-api-and-execution.md#1-cli-and-capability-boundary)
+
+## Capture and replay
+
+From the checkout root, use the installed CLI to capture a synthetic
+Observation twice against a scratch vault. The later CLI examples use
+the same scratch directory in `work_dir`.
+
+```sh
+work_dir=$(mktemp -d)
+cv init --vault "$work_dir/vault"
+cat > "$work_dir/input.json" <<'JSON'
+{
+  "title": "Support excerpt",
+  "captured_text": "The upload timed out.",
+  "provenance": {
+    "origin": {
+      "service": "desk",
+      "namespace": "demo",
+      "object_type": "ticket",
+      "external_id": "47",
+      "provider_version": "1",
+      "selector": "whole"
+    }
+  },
+  "request_id": "capture-47"
+}
+JSON
+for attempt in 1 2; do
+  cv exec --vault "$work_dir/vault" --actor intake --allow read,work \
+    --file handoff/examples/capture.py --args "$work_dir/input.json"
+done
+```
+
+On the second execution, the same actor, request ID and arguments return
+the original item, exact ref and commit sequence with `replayed` set to
+`true`. [Capture and replay evidence](STATUS.md#m1-gate)
 
 ## Read files and run saved scripts
 
@@ -35,7 +121,7 @@ same read to continue a long document. `ctx.list_paths` accepts patterns
 such as `/observations/*`. `ctx.search_text` finds a literal phrase, with
 optional kind filtering. Both lookups report whether another page remains.
 
-Save a named script with `ctx.save_script` and work grant. Use expected
+Save a named script with `ctx.save_script` and the work grant. Use expected
 revision 0 for creation and the current revision for an update. Set
 `max_capabilities` to the grants the script needs. To invoke a saved
 revision, supply the alias and a JSON file with arguments. The caller's
@@ -98,48 +184,24 @@ Tasks and prior attempts before accepting new work. Use work-authorized
 nonempty reconciliation note. Reconcile each Task and its Goal separately
 after verifying relevant provider state.
 
-
-## Capture and replay
-
-From the checkout, set `MONTY_BINARY` to the absolute path of a matching worker.
-On a fresh Cargo cache, run `cargo fetch --locked` first.
-
-```sh
-export MONTY_BINARY=/absolute/path/to/monty
-cargo build --locked --offline --bin cv
-work_dir=$(mktemp -d)
-target/debug/cv init --vault "$work_dir/vault"
-cat > "$work_dir/input.json" <<'JSON'
-{"title":"Support excerpt","captured_text":"The upload timed out.","provenance":{"origin":{"service":"desk","namespace":"demo","object_type":"ticket","external_id":"47","provider_version":"1","selector":"whole"}},"request_id":"capture-47"}
-JSON
-for attempt in 1 2; do
-  target/debug/cv exec --vault "$work_dir/vault" --actor intake --allow read,work \
-    --file handoff/examples/capture.py --args "$work_dir/input.json"
-done
-```
-
-The second process returns the same item, exact ref and commit sequence with
-`replayed=true`. Use `cv info --vault DIR` to inspect the vault identity,
-schema version and linked SQLite settings. The runtime probe is also available
-as `target/debug/cv probe "$MONTY_BINARY"`. [Milestone evidence](STATUS.md)
-
 ## Claim work and recover an interrupted call
 
-Poll with a stable request ID and the worker's capability hints. With the
-vault and matching Monty worker selected as above, run the reserved builtin
-from a fresh CLI process.
+Poll the vault with a stable request ID and the worker's capability hints.
+The scratch vault from the capture example has no Tasks, so this poll
+returns an empty claim.
 
 ```sh
 cat > "$work_dir/poll.json" <<'JSON'
 {"capabilities":["draft"],"request_id":"worker-a-poll-1"}
 JSON
-target/debug/cv run --vault "$work_dir/vault" --actor worker-a --allow read,work \
-  worker.next --args "$work_dir/poll.json"
+cv run worker.next --vault "$work_dir/vault" --actor worker-a --allow read,work \
+  --args "$work_dir/poll.json"
 ```
 
 Inspect the execution report's `value.executable` before acting. A successful
-empty poll has a null claim. Use a fresh request ID for the next poll. When a
-reply is lost, retry the original poll with the same actor and arguments.
+empty poll has `value.claim.value` set to `null`. Use a fresh request ID for
+the next poll. When a reply is lost, retry the original poll with the same
+actor and arguments.
 For a Task-specific allocation, pass its exact pre-claim `task_ref` in the
 poll arguments with `worker.next` revision 2. If the Task changes or becomes
 ineligible before the claim, the poll returns empty.
@@ -168,8 +230,8 @@ For planning, pass the consumer name, filters, processor version and Concern ID
 in a JSON args file. The reserved builtin opens a fresh read-only session.
 
 ```sh
-target/debug/cv run --vault "$work_dir/vault" --actor planner --allow read \
-  planner.inbox --args "$work_dir/inbox.json"
+cv run planner.inbox --vault "$work_dir/vault" --actor planner --allow read \
+  --args "$work_dir/inbox.json"
 ```
 
 Use the page's `next_cursor` to finish its fixed window. To acknowledge a
@@ -195,14 +257,32 @@ candidates, per-profile queue previews, and independent continuations.
 Revalidate the referenced Goal and Task state before acting.
 [Arguments, response fields and pagination](handoff/docs/08-coordination-brief.md)
 
-The [roadmap](ROADMAP.md) defines the implementation milestones and their acceptance gates.
+## Development setup
 
+Use the pinned Rust toolchain and put cargo-nextest 0.9.150, Python 3.9 or
+later, and Fireweed 0.3.x on `PATH` for the repository checks. The
+[Cargo recipe](.fireweed/recipes/rust-cargo.md) covers nextest and the
+Fireweed hooks. In a fresh checkout, fetch the locked dependencies before
+running the offline checks. Set `MONTY_BINARY` so the workspace-built
+test binaries can use the worker installed above.
+
+```sh
+cargo fetch --locked
+export MONTY_BINARY="$install_dir/bin/monty"
+cargo check --locked --offline --workspace
+cargo nextest run --locked --offline --workspace
+fireweed check
+```
+
+From a committed checkout, `fireweed doctor --no-agent` exercises the Cargo
+hooks and recovery canaries in a scratch worktree. Run
+`cv probe "$MONTY_BINARY"` to check the Rust-to-Monty callback round trip
+with the installed CLI.
+
+## Project references
+
+- [Roadmap and milestone acceptance gates](ROADMAP.md)
 - [Consolidated design](handoff/context-vault-design.md)
 - [Scheduled coordination addendum](handoff/context-vault-coordination-addendum.md)
 - [Handoff package and contracts](handoff/README.md)
 - [Repository conventions](SYSTEM.md)
-
-For development, use Rust 1.98.0, cargo-nextest 0.9.150, Python 3.9+ for the
-hooks, and Fireweed 0.3.x. Run `cargo check --locked --offline --workspace` and
-`fireweed check`. From a committed checkout, `fireweed doctor --no-agent`
-exercises the Cargo hooks and recovery canaries in a scratch worktree.
