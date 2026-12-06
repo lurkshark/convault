@@ -23,6 +23,8 @@ mod capture_identity;
 mod changes_pagination;
 #[path = "support/claim_eligible_work.rs"]
 mod claim_eligible_work;
+#[path = "support/concern_reviews.rs"]
+mod concern_reviews;
 #[cfg(unix)]
 #[path = "support/identity_race.rs"]
 mod identity_race;
