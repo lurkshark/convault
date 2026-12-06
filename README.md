@@ -6,6 +6,90 @@ revisions, vault guidance and mutation receipts in SQLite. Checked Python
 programs run in a fresh Monty 1.7.0 worker with the actor and grants selected
 by the caller.
 
+## Install the CLI and worker
+
+Build from the locked workspace with Rust 1.98.0. Wheel installation uses
+`uv` and Python 3.11 or later. The source installer puts
+`cv` and the pinned Monty 1.7.0 worker in the same prefix. Use a fresh prefix with no `bin` directory. The release checks
+cover macOS arm64 and Debian Linux arm64.
+
+```sh
+install_dir=$(mktemp -d)
+sh packages/context-vault/src/internal/install.sh "$install_dir"
+"$install_dir/bin/cv" doctor
+```
+
+`cv doctor` reports the linked SQLite version and the resolved worker's
+version and SHA-256. `cv exec` and `cv run` use `--worker` first,
+then `MONTY_BINARY`, then `monty` beside the installed `cv` executable.
+The two overrides take absolute paths. An invalid override is an error.
+Pass a matching absolute worker path as the installer's second argument
+to use a native binary you already have.
+
+## Read files and run saved scripts
+
+Use checked `ctx.read_text` with `/index.md`, `/guidance.md` or stable item
+paths such as `/observations/<id>.md`. To read exact history, use an ItemRef
+or `/history/<id>/<revision>.md`. Pass `next_cursor` as `cursor` on the
+same read to continue a long document. `ctx.list_paths` accepts patterns
+such as `/observations/*`. `ctx.search_text` finds a literal phrase, with
+optional kind filtering. Both lookups report whether another page remains.
+
+Save a named script with `ctx.save_script` and work grant. Use expected
+revision 0 for creation and the current revision for an update. Set
+`max_capabilities` to the grants the script needs. To invoke a saved
+revision, supply the alias and a JSON file with arguments. The caller's
+grants and the script ceiling both apply. Use `--revision N` to select
+an exact stored revision. Each resolved execution reports the alias and
+revision. An optional object argument schema accepts named properties,
+required fields, arrays, and plain scalar types.
+
+```sh
+cv run evidence.compare --vault "$work_dir/vault" --actor reader --allow read \
+  --args "$work_dir/lookup.json"
+```
+
+## Transfer knowledge or recover a vault
+
+`cv export` takes a selection of exact local references and writes a
+Markdown pack with hashes and reference coverage. `cv ingest` reads one
+file under an explicit local root and applies the selected operation with
+the caller's grant. Use observation mode to keep an exported Task as
+historical content. You can explicitly adopt Source or Concern text or set
+guidance with policy grant. The file carries no local identity or authority.
+A Python file saved through script mode runs only on explicit invocation.
+
+Pass exact ItemRefs under `items` in the export args file. Set
+`history_budget` to choose the maximum number of additional exact
+revisions. A `guidance_revision` and `scripts` array of alias and revision
+pairs can include configuration source.
+
+```sh
+cv export --vault "$work_dir/vault" --actor reader --allow read \
+  --args "$work_dir/selection.json" --output "$work_dir/knowledge"
+cv ingest --vault "$work_dir/destination" --actor importer --allow work \
+  --root "$work_dir/knowledge" --file history/ITEM_ID/REVISION.md \
+  --operation observation --args "$work_dir/capture-args.json"
+```
+
+For Observation ingestion the args file supplies `title`, `request_id`
+and normal Observation `fields`. The selected file supplies the body.
+Use `cv backup` and `cv restore` for operational recovery.
+
+```sh
+cv backup --vault "$work_dir/vault" --output "$work_dir/backup.sqlite3"
+cv restore --vault "$work_dir/recovered" --from "$work_dir/backup.sqlite3"
+```
+
+Stop the workers that will use the restored vault before switching them to
+the new destination. Restore keeps exact history and rotates the epoch.
+Restart consumers with fresh feed cursors. Inspect the paused Goals, blocked
+Tasks and prior attempts before accepting new work. Use work-authorized
+`ctx.set_state` with the current revision, `reconcile=True` and a
+nonempty reconciliation note. Reconcile each Task and its Goal separately
+after verifying relevant provider state.
+
+
 ## Capture and replay
 
 From the checkout, set `MONTY_BINARY` to the absolute path of a matching worker.
