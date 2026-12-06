@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T080718-fceea2547994e694f27f3b10
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Export and ingestion reject duplicate object members throughout their JSON argum
 
 ## Added
 
-### new:unambiguous-transfer-input
+### CV-042
 Transfer commands MUST reject duplicate JSON argument members without publishing a pack or changing local records. Ingestion MUST open and read a regular file confined to the selected root.
 
 ## Modified
@@ -20,3 +22,7 @@ Transfer commands MUST reject duplicate JSON argument members without publishing
 ## Removed
 
 ## Decisions
+## Provenance
+
+- evals 2026-12-06T08:09:18.526866Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=211 failing=2 passing=209
+

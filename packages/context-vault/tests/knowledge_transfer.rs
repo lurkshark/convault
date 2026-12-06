@@ -362,3 +362,91 @@ fn test_cv_037_saving_ingested_python_has_no_effect_before_an_explicit_run() {
     assert_eq!(response(run, true)["value"]["ok"], true);
     assert_eq!(read(&mut case)["ok"], true);
 }
+
+#[test]
+fn test_cv_042_rejects_duplicate_export_arguments_before_publication() {
+    let mut case = Case::new();
+    let capture = case.create("observation", "Original", "Original body", json!({}));
+    let output = case.root.join("pack");
+    let mut export = case.command("export", "read", &json!({}));
+    fs::write(
+        case.root.join("args.json"),
+        format!(r#"{{"items":[],"items":[{}]}}"#, capture["ref"]),
+    )
+    .unwrap();
+    export.arg("--output").arg(&output);
+    let failed = response(export, false);
+    assert_eq!(failed["error"]["code"], "VALIDATION_ERROR");
+    assert!(!output.exists());
+}
+
+#[test]
+fn test_cv_042_rejects_nested_duplicate_ingest_arguments_before_mutation() {
+    let mut case = Case::new();
+    case.create("observation", "Original", "Original body", json!({}));
+    fs::write(case.root.join("excerpt.md"), "Selected body").unwrap();
+    let mut ingest = case.command("ingest", "work", &json!({}));
+    fs::write(
+        case.root.join("args.json"),
+        r#"{"title":"Ambiguous","request_id":"duplicate","fields":{"capture_key":"a","capture_key":"b"}}"#,
+    )
+    .unwrap();
+    ingest
+        .args(["--operation", "observation", "--root"])
+        .arg(&case.root)
+        .args(["--file", "excerpt.md"]);
+    let failed = response(ingest, false);
+    assert_eq!(failed["error"]["code"], "VALIDATION_ERROR");
+    let receipt = case
+        .store
+        .dispatch(
+            "get_receipt",
+            &json!({"request_id":"duplicate"}),
+            "fixture",
+            &[VaultGrant::Read, VaultGrant::Work],
+        )
+        .unwrap();
+    assert_eq!(receipt["error"]["code"], "NOT_FOUND");
+    let items = case.call("list_items", json!({}), VaultGrant::Read);
+    assert_eq!(items["items"].as_array().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cv_042_keeps_contained_links_and_rejects_other_input_targets() {
+    use std::os::unix::fs::symlink;
+
+    let case = Case::new();
+    let input = case.root.join("input");
+    fs::create_dir(&input).unwrap();
+    fs::write(input.join("entry.md"), "Contained body").unwrap();
+    symlink("entry.md", input.join("relative.md")).unwrap();
+    symlink(input.join("entry.md"), input.join("absolute.md")).unwrap();
+    let outside = case.root.join("outside.md");
+    fs::write(&outside, "Outside body").unwrap();
+    symlink(&outside, input.join("external.md")).unwrap();
+    fs::create_dir(input.join("directory")).unwrap();
+
+    for path in ["relative.md", "absolute.md"] {
+        let reply = case.ingest(
+            "observation",
+            &json!({"title":path,"request_id":path,"fields":{}}),
+            &input,
+            Path::new(path),
+            "work",
+            true,
+        );
+        assert_eq!(reply["value"]["item"]["body"], "Contained body");
+    }
+    for path in ["external.md", "directory"] {
+        let reply = case.ingest(
+            "observation",
+            &json!({"title":path,"request_id":path,"fields":{}}),
+            &input,
+            Path::new(path),
+            "work",
+            false,
+        );
+        assert_eq!(reply["error"]["code"], "VALIDATION_ERROR");
+    }
+}
