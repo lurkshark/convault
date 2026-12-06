@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T074850-51d9cdd4b90de9b8d91c4ac2
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Provide a reproducible locked source release installation for macOS arm64 and Li
 
 ## Added
 
-### new:installed-worker
+### CV-041
 An installed CLI MUST resolve a matching Monty worker in documented precedence order from explicit absolute paths or a colocated executable, and report linked SQLite, worker identity and actionable startup failures.
 
 ## Modified
@@ -20,3 +22,14 @@ An installed CLI MUST resolve a matching Monty worker in documented precedence o
 ## Removed
 
 ## Decisions
+
+- Use `cv doctor [--worker /absolute/path]` without a vault. It reports the CLI version, build target, linked SQLite version and verified worker path, version and SHA-256. Missing worker and incompatible version diagnostics use `WORKER_NOT_FOUND` and `WORKER_MISMATCH` respectively.
+- The POSIX source installer takes a fresh prefix and optionally an absolute native worker path. Its default worker comes from the pinned platform wheel. Build the CLI with the workspace lockfile and place it with the verified worker under the prefix's `bin` directory.
+
+## Notes
+
+- The production CLI evals copy a real host binary and worker into a clean prefix and run outside the checkout with an empty environment apart from the installed path. The retained Rust version check delegates to an implementation-writable stub until the existing bounded startup probe is shared with diagnostics.
+## Provenance
+
+- evals 2026-12-06T07:50:22.09646Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=208 failing=2 passing=206
+

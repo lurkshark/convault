@@ -29,6 +29,8 @@ mod recovery_api;
 mod session;
 #[path = "internal/store.rs"]
 mod store;
+#[path = "internal/worker_check.rs"]
+mod worker_check;
 
 pub use receipt::MutationReceipt;
 
@@ -429,4 +431,14 @@ pub async fn run_fixture_interruptible(
         interrupt,
     )
     .await
+}
+
+/// Verify an absolute path to the compatible Monty worker and report its version.
+pub async fn verify_worker(worker: &Path) -> io::Result<String> {
+    worker_check::verify_worker(worker).await
+}
+
+/// Report the version of the linked SQLite engine.
+pub fn linked_sqlite_version() -> &'static str {
+    rusqlite::version()
 }
