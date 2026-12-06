@@ -139,12 +139,11 @@ save_script stores alias, description, code, expected_revision (0 for creation),
 
 The CLI run command validates arguments, intersects the script ceiling with invocation capabilities, and invokes the exact inline execution path in a fresh session. The program can import ctx, but cannot invoke another saved script, open another vault, or start an interpreter. Store revisioned source; do not persist Monty heaps. Script catalog changes stay outside the item/guidance semantic feed in v1; a runner resolves and records the selected script revision at each invocation. Maximums limit scripts, and never authorize a caller that lacks a capability.
 
-The saved-script catalog includes these builtins:
+The saved-script catalog includes three builtins.
 
 - **worker.next**: claim, verify current ownership, and return bounded context or explicit recovery information.
 - **planner.inbox**: retrieve a bounded change page, current Concern/guidance, and relevant existing review/work context without acknowledging progress.
-
-- **coordinator.brief**: compose bounded Source coverage, Goal work, and Concern and review reads with a read ceiling. See [its arguments and response](08-coordination-brief.md).
+- **coordinator.brief** composes bounded Source coverage, Goal work, and Concern and review reads with a read ceiling. See [its arguments and response](08-coordination-brief.md).
 
 The planner builtin has read maximum. worker.next has read/work maximum and requires a new request ID for each genuinely new poll.
 

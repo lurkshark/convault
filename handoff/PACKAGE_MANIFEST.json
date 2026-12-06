@@ -61,8 +61,8 @@
     },
     {
       "path": "docs/03-api-and-execution.md",
-      "bytes": 23571,
-      "sha256": "30ca63c53f1f49477c46ab2dd3b6920d4f61ed2a8b94ba68e6a2044fd2f50a79"
+      "bytes": 23570,
+      "sha256": "f0ad11eac8398e0dec5a925bcf2a2464e4054cdb685d3f29ce5988ebfe988695"
     },
     {
       "path": "docs/04-storage-and-workers.md",

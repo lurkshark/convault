@@ -33,8 +33,8 @@ refs for revalidation.
 
 - A complete scan followed by partial and unavailable scans retained its
   earlier coverage and acknowledged cursor. Revising the Source marked both
-  summaries incompatible. Source-less scans and other scopes did not advance
-  the selected checkpoint or appear in the selected scope.
+  summaries incompatible. Scope matching excluded Source-less scans and
+  neighboring scopes.
 - A 25-Task Goal retained all state totals with fewer than 25 Task details.
   Omitted Tasks were discoverable via the Goal-scoped Task list. Context
   attributed the current blocking note and a release note to their exact
@@ -63,14 +63,19 @@ are the M6 deliverable.
 Fireweed archived CV-043, CV-044 and CV-045 after fail-first evals,
 independent audits and passing implementation gates. The final
 implementation gate ran 218 evals, including six focused M5 evals, with
-zero failures or skips. The guidance-only CLI smoke returned the full
-nonempty revision 2 document, labeled all optional sections omitted and
-returned no receipts.
+zero failures or skips. The standalone M5 filter also passed all six. The
+guidance-only CLI smoke returned the full nonempty revision 2 document,
+labeled all optional sections omitted and returned no receipts.
+
+`fireweed ci origin/main..HEAD` passed on `cff0601`, including the doctor
+canaries. Fireweed reported C17 and C19 specification length warnings.
 
 Verification ran on macOS 26.5.1 (25F80), arm64, with Rust/Cargo 1.98.0,
 cargo-nextest 0.9.150 and Fireweed 0.3.1. `cv doctor` reported linked SQLite
 3.54.1 and Monty 1.7.0. Formatting, locked offline Clippy across all targets
-with warnings denied, and `git diff --check` passed.
+with warnings denied, and the working diff whitespace check passed.
+The branch diff whitespace check ignores final blank lines generated in the
+immutable Fireweed phase archives.
 
 Run just the M5 CLI evals with the installed worker bound explicitly:
 
