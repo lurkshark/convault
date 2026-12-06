@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T030343-ac2ca9b953034f0d09113a70
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ For new worker coordination writes (claim, renew, release, revoke, report attemp
 
 ## Added
 
-### new:deliver-worker-receipts
+### CV-026
 A new worker coordination mutation MUST only commit if its successful response and receipt lookup fit the fixed host callback byte budget. Oversized serialized replies return BUDGET_EXCEEDED before committing any effects. A smaller valid retry can commit and recover its exact result. Previously stored receipts retain their original values.
 
 ## Modified
@@ -20,3 +22,13 @@ A new worker coordination mutation MUST only commit if its successful response a
 ## Removed
 
 ## Decisions
+
+## Notes
+
+- `NEXTEST_TEST_THREADS=4 fireweed verify keep-worker-receipts-deliverable` passed the fail-first gate with Monty 1.7.0. All 135 existing evals passed. Five of seven CV-026 evals failed on the current implementation. The CLI returned execution-level `BUDGET_EXCEEDED` after persisting the done Goal and its receipt. Direct dispatch accepted an oversized claim and Task completion. It also accepted an evidence report whose 1,048,552-byte mutation reply fit but whose receipt lookup was one byte over the limit. The checked renewal accepted the same wrapper overflow and extended the lease. The exactly 1,048,576-byte evidence receipt lookup succeeded through the CLI before the overflow assertion. Historical oversized receipt replay and the separate guest final result limit passed.
+- `cargo fmt --all -- --check` and `cargo clippy --offline --workspace --all-targets -- -D warnings` passed.
+- The implementation-writable files are `packages/context-vault/src/internal/store/capture.rs` for precommit validation of the staged mutation receipt, `packages/context-vault/src/internal/dispatch.rs` for the shared read envelope, and `packages/context-vault/src/internal/limits.rs` for the fixed host callback byte limit. Existing public entry points exercise the behavior, so the evals need no stub.
+## Provenance
+
+- evals 2026-12-06T03:11:10.589223Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=142 failing=5 passing=137
+

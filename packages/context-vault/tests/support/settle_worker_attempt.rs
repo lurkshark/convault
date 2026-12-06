@@ -26,6 +26,106 @@ const RESULT_NOTE: &str = "Confirmed the artifact.\r\n\n- Café receipt";
 const RELEASE_NOTE: &str = "Provider asked us to retry after approval.";
 
 #[tokio::test]
+async fn test_cv_026_oversized_settlements_preserve_the_current_attempt() {
+    let case = initialized();
+    let goal = make_goal(&case, "settlement-goal");
+    let body = format!("{BODY}{}", "\u{1}".repeat(150_000));
+    let task = make_task(
+        &case,
+        &goal,
+        "settlement-task",
+        json!({}),
+        json!({"body": body}),
+    );
+    let claim = claim_live(&case);
+    let claimed = claimed_record(&claim);
+    let baseline = case.events().await;
+    let status = status_args(&claim);
+    let before = case.read(STATUS, &status).await;
+    assert_eq!(before["status"], "current");
+
+    let mut completion = complete_args(&claim, json!([]));
+    completion["result_note"] = json!(format!("{RESULT_NOTE}{}", "\u{1}".repeat(30_000)));
+    let mut release = release_args(&claim);
+    release["request_id"] = json!("r".repeat(160_000));
+    let mut revoke = transition(&claimed, "blocked", &"v".repeat(160_000));
+    revoke["revoke_claim"] = json!(true);
+
+    for (operation, args) in [
+        ("complete_task", completion),
+        ("release_claim", release),
+        ("set_state", revoke),
+    ] {
+        let reply = direct(&case, ACTOR, &[Work], operation, &args);
+        assert_eq!(
+            reply["error"]["code"].as_str(),
+            Some("BUDGET_EXCEEDED"),
+            "{operation} returned ok={}",
+            reply["ok"]
+        );
+        assert_error(&reply, "BUDGET_EXCEEDED");
+        let request = json!({"request_id": args["request_id"]});
+        assert_error(
+            &direct(&case, ACTOR, &[Read, Work], "get_receipt", &request),
+            "NOT_FOUND",
+        );
+        let after = case.read(STATUS, &status).await;
+        for key in ["status", "owned_by_caller", "expires_at"] {
+            assert_eq!(after[key], before[key], "{operation} changed {key}");
+        }
+        assert!(
+            case.get(id(&task), None).await == claimed,
+            "{operation} altered the Task"
+        );
+        let revision = json!({"item_id": id(&task), "revision": 3});
+        assert_error(&case.call(&[Read], GET, &revision).await, "NOT_FOUND");
+        assert_eq!(case.events().await, baseline);
+    }
+}
+
+#[tokio::test]
+async fn test_cv_026_checked_oversized_renewal_leaves_expiry_unchanged() {
+    let case = initialized();
+    work(&case);
+    let claim = claim_at(&case, ACTOR, "renewal-claim", START).await;
+    let mut args = renew_args(&claim);
+    args["lease_seconds"] = json!(60);
+    let before = run_at(&case, ACTOR, &[Work], RENEW, &args, START).await;
+    let before = &before["value"];
+    assert_instant(&success(before)["expires_at"], EXPIRY);
+    let receipt = case.call(&[Read, Work], RECEIPT, &args).await;
+    success(&receipt);
+    let limit = FixtureLimits::default().max_result_bytes;
+    let request_size = args["request_id"].as_str().unwrap().len();
+    let padding = limit - serde_json::to_vec(&receipt).unwrap().len() + 1;
+    let key_len = request_size + padding;
+    assert!(serde_json::to_vec(before).unwrap().len() + padding <= limit);
+    args["key_len"] = json!(key_len);
+    let renew = RENEW.replace(r#"args["request_id"]"#, r#""k" * args["key_len"]"#);
+    let feed = case.events().await;
+    let halfway = "2024-07-01T12:00:30Z";
+    let report = run_at(&case, ACTOR, &[Work], &renew, &args, halfway).await;
+    let reply = &report["value"];
+    assert_eq!(
+        reply["error"]["code"].as_str(),
+        Some("BUDGET_EXCEEDED"),
+        "renewal returned ok={} with expiry {}",
+        reply["ok"],
+        reply["value"]["expires_at"]
+    );
+    rejected(&report, "BUDGET_EXCEEDED");
+    assert_eq!(report["unresolved_request_ids"], json!([]));
+    let status = read_at(&case, ACTOR, STATUS, &status_args(&claim), halfway).await;
+    assert_status(&status, &claim, "current", true, "active", halfway);
+    let request = json!({"request_id": "k".repeat(key_len)});
+    assert_error(
+        &direct(&case, ACTOR, &[Read, Work], "get_receipt", &request),
+        "NOT_FOUND",
+    );
+    assert_eq!(case.events().await, feed);
+}
+
+#[tokio::test]
 async fn test_cv_025_task_result_one_byte_over_keeps_claim_available_for_exact_limit_retry() {
     let case = initialized();
     let (goal, previous_task) = work(&case);

@@ -1,5 +1,8 @@
 use super::{recover_worker_context::recover_draft, *};
 
+#[path = "keep_worker_receipts_deliverable.rs"]
+mod keep_worker_receipts_deliverable;
+
 const PLANNER: &str = "acceptance-planner";
 const FINISH: &str = r#"
 ctx.finish_goal(args["goal_id"], expected_revision=args["expected_revision"],
