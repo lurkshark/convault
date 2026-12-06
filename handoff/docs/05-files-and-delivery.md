@@ -21,7 +21,7 @@ Title edits do not rename paths. Start with direct `read_text`, `list_paths`, an
 
 The rendered document contains generated metadata/frontmatter followed by the canonical body, displayed once. A Task's action and expected-result headings are body conventions, not mirrors of JSON prose fields. Similarly, guidance is one Markdown document, not a separate structured instruction string plus independently editable body. An optional authored summary is useful for discovery but never substitutes for the operative body.
 
-Historical reads accept an explicit `ItemRef`; their rendering visibly names the revision. Current coordination state and historical provenance remain distinct. The current state of a prerequisite controls eligibility even when an old reference explains how the Task was planned. A historic text snapshot must not reveal a claim token or imply its past owner can still act.
+Pass an exact `ItemRef` to `read_text` or use `/history/<id>/<revision>.md`. Both forms render the same historical revision and visibly name it. The current state of a prerequisite controls eligibility even when an old reference explains how the Task was planned. A historic text snapshot must not reveal a claim token or imply its past owner can still act.
 
 Edits go through semantic host operations with expected revisions. There is no first-release `write_text` that silently rewrites arbitrary frontmatter, changes workflow state, mutates immutable captures, or modifies guidance without configuration authority. A future parser can provide familiar write syntax only if it delegates to those same operations.
 

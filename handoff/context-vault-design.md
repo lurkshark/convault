@@ -2,7 +2,7 @@
 
 **Version 0.4 · December 5, 2026**
 
-This is the reading copy of the implementation handoff. The companion ooda-context-handoff.zip includes the complete guest declarations, schemas, synthetic fixtures, Python examples, body templates, Rust integration scaffold, validator, and manifest. Rust is the required host language. The scaffold has not been compiled in this environment.
+This is the archived December 5 reading copy of the implementation handoff. For current guest declarations and CLI commands, see the [handoff index](README.md) and the [repository usage guide](../README.md).
 
 
 ---

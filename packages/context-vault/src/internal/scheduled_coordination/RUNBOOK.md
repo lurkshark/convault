@@ -24,7 +24,9 @@ See the [brief arguments and
 continuations](../../../../../handoff/docs/08-coordination-brief.md).
 The runner binds `brief_args` from the configured streams, profile list,
 section limits, persisted sweep cursors and this pass's UTC due cutoff.
-Each `poll_args` contains the allocated worker's capabilities and request ID.
+Each `poll_args` contains the allocated worker's capabilities, request ID and
+exact `task_ref` from the queue and attempt-budget check. This uses
+`worker.next` revision 2 or later.
 Supply this document and configuration to the external agent harness at each
 tick. The harness owns the timer, provider tools, state storage and worker
 lifetimes.
@@ -93,11 +95,11 @@ and tighter budgets. It runs independently of any production harness.
    capacity and every fresh claim attempt against the cycle budget. Set
    the attempt limit and backoff against the same Task. Diagnose and
    explicitly block exhausted work or a capability gap when appropriate.
-   Use `worker.next` for an allocated profile. If the allocation needs a
-   particular Goal, use the Goal-scoped `claim_next_task` path with the
-   same ownership and context checks as `worker.next`. A peek is advisory
-   and cannot reserve a Task. Before a poll, check that its scope excludes
-   work outside the allocation's retry budget. After durable worker results,
+   Use `worker.next` with the exact Task ref whose attempt count fits the
+   allocation's retry budget. A peek is advisory. If the Task changes or
+   stops qualifying before claim, the scoped poll returns empty. Check
+   the latest state and budget again before submitting a fresh request.
+   After durable worker results,
    revisit the affected Goals and any genuinely affected Concerns while
    follow-up budget remains. Stop when useful work ends or a budget is
    reached. End new allocations at the deadline and renew live work through
@@ -107,7 +109,9 @@ and tighter budgets. It runs independently of any production harness.
    candidates and outstanding results separately from feed checkpoints.
    Acknowledge a feed page using its checkpoint cursor and expected
    checkpoint version only after every corresponding effect or disposition
-   is durable. A bounded batch may include that acknowledgement. When a
+   is durable. Advance through scanned positions even if a final filtered
+   page has no matches. Leave the checkpoint alone when nothing new was
+   scanned. A bounded batch may include that acknowledgement. When a
    page is unfinished, keep the checkpoint and replay with deduplication.
    Poll from the stored checkpoint after completed acknowledgement to open
    a fresh window. When a recovered page ends before the current high

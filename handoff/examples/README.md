@@ -4,7 +4,7 @@ All IDs, evidence, provider versions, tokens, timestamps, and policies here are 
 
 records.json contains returned-record fixtures, including all six kinds and one claimed Task. It is not an executable queue import. guidance.json is the separate example guidance surface. intake_report.json and review.json illustrate operational fact shapes. complete_with_evidence.json illustrates one transaction that creates evidence and completes a live Task; its token is explicitly fake.
 
-The five Python files target contracts/context_api.pyi. They import the proposed ctx module and receive args from the caller. They are examples for the future implementation, not commands that can run directly against this package.
+The five Python files target `contracts/context_api.pyi`. Run them with `cv exec --file` and bind the example inputs using `--args`. The Rust host supplies `ctx` and applies the vault, actor and grants from the command line.
 
 - capture.py stores material the agent already retrieved.
 - assessment.py stores a reusable interpretation with exact basis.
@@ -12,7 +12,7 @@ The five Python files target contracts/context_api.pyi. They import the proposed
 - planner_inbox.py retrieves candidates without acknowledging progress.
 - worker_next.py claims, checks live ownership, and retrieves context while preserving recoverable claim information on failure.
 
-Use worker_next.py with a fresh request ID for each new poll. A repeated request ID replays the historical result, including a previous empty queue. Check current ownership again immediately before any long-delayed or consequential external action; context retrieval itself can take time. Such checks still cannot provide exactly-once guarantees for unrelated external tools.
+Use `worker_next.py` with a fresh request ID for each new poll. Pass an exact `task_ref` for a Task-specific allocation. The example checks live ownership both before and after context retrieval. Recheck ownership immediately before a consequential external action. A repeated request ID replays the historical result, including a previous empty poll.
 
 A WORK_KEY_CONFLICT requires reading the existing record and deciding how to update it. The planner example intentionally does not fabricate a new key on conflict. Add genuinely new occurrences with explicit occurrence keys.
 

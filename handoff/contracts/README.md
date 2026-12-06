@@ -1,6 +1,6 @@
 # Contract map
 
-These files specify a proposed application API, not a completed implementation.
+These files describe the Context Vault guest API and its data shapes. See the [implementation status](../../STATUS.md) for verification against the Rust host.
 
 - context_api.pyi: functions in the guest ctx module. Host validation remains authoritative; returning dict values is deliberate to keep the Monty boundary simple.
 - record.schema.json: returned item envelopes for the six kinds. The authored fields accepted by create_item are the subset in chapter 03. Host-owned fields cannot be injected through creation, updates, imports, or batch markers.
@@ -24,6 +24,8 @@ All calls use the envelope in chapter 03. Item-returning get/create/revise/set-s
 Read pages use {items, next_cursor, truncated}; a null next_cursor means the scan is exhausted under that endpoint's pagination semantics. changes additionally supplies high_water, scanned_through, complete, subscription, and an always-present checkpoint_cursor. Its next_cursor continues an unfinished fixed window; checkpoint_cursor is the resumable last-scanned position accepted by put_checkpoint and by a new changes poll. Context packs supply subject_ref, items, guidance, snapshot_seq, included_refs, omissions, next_due, and budget_bytes.
 
 Claim values use {task, task_ref, goal_ref, attempt_id, token, expires_at, guidance_revision}; an empty queue yields null. get_claim_status uses {status, owned_by_caller, expires_at, checked_at, goal_state}. Only a current status with owned_by_caller=true is executable. Claim tokens never enter normal item/history/search/export results.
+
+For a scoped poll, supply the exact pre-claim Task ref as `task_ref` in `claim_next_task` or `worker.next` revision 2. The returned `task_ref` identifies the post-claim revision.
 
 Guidance uses {body, revision, updated_at, updated_by}. Script reads return alias, revision, description, code, args_schema, max_capabilities, and host metadata. Script writes return the same definition plus receipt. A request ID supplied to get_receipt is scoped to the current actor; privileged cross-actor diagnostic access is not part of the guest API.
 

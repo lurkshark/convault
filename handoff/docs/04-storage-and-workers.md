@@ -59,11 +59,13 @@ Request identity is separate from intended-work identity. Stable Goal work keys 
 
 Order candidates deterministically by explicit priority, creation sequence, and ID. Retire an expired attempt before creating its successor. Persist one current attempt with a cryptographically random opaque token, owner, absolute UTC deadline, and attempt number. Commit the claim, Task revision/history, change, and receipt together. Recommend a ten-minute default lease, configurable within bounded limits; the lease is not the duration of a database transaction.
 
+A scoped poll passes an exact pre-claim `task_ref`. The transaction checks that revision and eligibility together. If an intervening claim or edit has changed the Task revision, the poll records an empty result. A Task's exact revision lets a runner apply an attempt budget to the same state it authorizes for dispatch.
+
 The attempt pins the exact post-claim Task `ItemRef` returned to the worker, the Goal `ItemRef`, and the vault-guidance revision supplied at claim time. Historical item snapshots exclude secret claim tokens. The claim response contains the token; ordinary item reads, text views, search, exports, and other actors' receipt reads do not. Actor labels identify cooperating local invocations and request namespaces; they are not authenticated human identities or an operating-system security boundary.
 
 `get_claim_status(task_id, attempt_id)` returns current/expired/replaced/completed/revoked/released status, `owned_by_caller`, expiration, check time, and current Goal state, without a token. Ownership compares the attempt's recorded actor with the caller even for historical attempts. `current` additionally requires the attempt to be the active claim with a deadline strictly later than host time.
 
-The worker builtin checks that status is current and owned before presenting a claim as executable. Otherwise it returns `recovery_required`. Claiming and context retrieval are separate calls: if retrieval fails after the claim commits, its receipt remains recoverable. Reusing an old empty-queue receipt also returns the old empty result; a new poll needs a new request ID.
+The worker builtin checks live ownership before loading context and again after a successful context read. A claim whose owner loses live authority or cannot read context returns `recovery_required` and retains its receipt. Replaying an empty poll returns the original empty result. Use a new request ID for a new poll.
 
 The status is a point-in-time observation. Host wall-clock jumps can affect expiry recognition, and no local check fences the agent's unrelated external tools. A replaced token can never regain authority over the current Task, even if the clock later changes.
 

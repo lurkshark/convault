@@ -116,10 +116,10 @@ class Vault:
         return outcome["ref"]
 
 
-def task(vault, goal, name, intent, capabilities, **fields):
+def task(vault, goal, name, intent, capabilities, *, priority=1, **fields):
     return vault.create("task", name, intent, dict(
         goal_id=goal["id"], basis=[], dependencies=[], required_capabilities=capabilities,
-        priority=1, **fields,
+        priority=priority, **fields,
     ), work_key=name)
 
 
@@ -277,7 +277,8 @@ class Cycle:
                 self.save()
         retry_page = any(event["seq"] not in self.state["disposed"] for event in pending["items"])
         if not retry_page:
-            if pending["items"] or not pending["complete"]:
+            # This feed issues the same checkpoint cursor for an unchanged position.
+            if pending["scanned_through"] > 0 and pending["checkpoint_cursor"] != checkpoint["cursor"]:
                 self.state["ack"] = dict(
                     args, expected_version=checkpoint["version"], cursor=pending["checkpoint_cursor"],
                     request_id=f"ack-intake-{checkpoint['version']}",
@@ -355,8 +356,9 @@ class Cycle:
         details, = [task for task in self.vault.context(goal)["tasks"] if task["task_ref"] == expected]
         if details["attempt_count"] >= self.config["max_automatic_attempts_per_task"]:
             return "attempt budget"
-        args = {"capabilities": profile["capabilities"], "request_id": request_id}
-        self.state["polls"][actor] = {"operation": "worker.next", "args": args, "task": expected}
+        args = {"capabilities": profile["capabilities"], "request_id": request_id,
+                "task_ref": expected}
+        self.state["polls"][actor] = {"operation": "worker.next", "args": args}
         self.save()
         self.started += 1
         result = self.vault.guest(args, alias="worker.next", actor=actor, drop_reply=lose_reply)
@@ -368,7 +370,7 @@ class Cycle:
         assert value["executable"], f"{actor} received no executable work"
         assert value["status"]["value"]["owned_by_caller"], f"{actor} has no live ownership"
         claim = value["claim"]["value"]
-        assert claim["task_ref"]["id"] == self.state["polls"][actor]["task"]["id"]
+        assert claim["task_ref"]["id"] == self.state["polls"][actor]["args"]["task_ref"]["id"]
         receipt = value["claim"]["receipt"]
         assert receipt["replayed"] == replay
         self.state["polls"][actor]["receipt"] = receipt
@@ -470,7 +472,11 @@ class Cycle:
                 assert not timed and not due
                 report["tasks"]["blocker"] = self.plan_unmet()
                 goal, planned = plan
+                unallocated = task(self.vault, goals["follow-up"], "unallocated",
+                                   "Triage a separate trace.", ["verify"], priority=2)
                 self.verify_and_review(goal, planned)
+                unallocated_item = self.vault.call("get_item", {"item_id": unallocated["id"]}, grants="read")
+                report["tasks"]["unallocated_task_state"] = unallocated_item["item"]["state"]
                 report["goals"]["created"].append("incident")
                 report["goals"]["completed"].append("incident")
                 report["goals"]["changed"].append("follow-up")
@@ -512,9 +518,12 @@ class Cycle:
                 report["concerns"]["due"] = ["time-review"]
                 report["tasks"]["newly_eligible"] = "timed"
                 report["goals"]["waiting"].remove("timed-goal")
+                _, report["caught_up_feed"] = self.consume()
 
             report["sources"] = self.source_report()
             if phase == "catch-up":
+                self.vault.create("observation", "unrelated", "This evidence is outside the feed filter.",
+                                  {"capture_key": "unrelated"})
                 end = self.vault.call("changes", {
                     "subscription": "evidence-watermark", "filters": {}, "limit": 1,
                 }, grants="read")

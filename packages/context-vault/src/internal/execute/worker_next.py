@@ -14,6 +14,7 @@ claim = ctx.claim_next_task(
     capabilities=args.get("capabilities"),
     request_id=args.get("request_id"),
     lease_seconds=600,
+    task_ref=args.get("task_ref"),
 )
 result: dict[str, Any] = {"claim": claim, "executable": False}
 if claim["ok"] and claim["value"] is not None:

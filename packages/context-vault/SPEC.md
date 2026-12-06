@@ -105,7 +105,7 @@ apply_batch MUST atomically commit its allowed commands and one outer receipt or
 planner.inbox MUST return a bounded change page from the stored consumer position, current Concern and guidance and relevant review/work context. Running it never acknowledges or mutates progress and cannot exceed read authority.
 
 ### CV-032
-Read-authorized file views MUST expose stable item paths, exact historical revisions, one canonical body, and bounded directory discovery with continuation. Invalid or foreign paths and references fail with no filesystem access or mutation, and rendering excludes live ownership secrets.
+Read-authorized file views MUST expose stable item paths, exact historical revisions, one canonical body, and bounded directory discovery with continuation. Checked `read_text` accepts a virtual path or exact local ItemRef. Invalid or foreign paths and references fail with no filesystem access or mutation, and rendering excludes live ownership secrets.
 
 ### CV-033
 Read-authorized lexical search MUST return bounded current exact references and excerpts, support kind filtering and disclose truncated excerpts and additional results.
@@ -151,6 +151,15 @@ A coordination brief MUST expose bounded, exact Concern–Goal links independent
 
 ### CV-047
 The external coordination recipe MUST demonstrate bounded intake, planning, dispatch and evidence-based follow-up in one cycle, then resume unfinished scope and unknown mutations in a fresh coordinator process from runner state with the original request identity. Its report MUST distinguish observed outcomes, omissions, current waits and unresolved recovery, including newer feed scope beyond a recovered page's acknowledgement.
+
+### CV-048
+Callers MUST be able to restrict a new claim to one eligible current Task revision atomically. An unavailable selection returns an empty poll. Invalid selectors fail validation. Poll receipts bind the selector and preserve earlier unscoped outcomes.
+
+### CV-049
+The latest `worker.next` MUST support the exact Task selector and preserve the live ownership and context checks. Revision 1 remains runnable with its original unscoped interface. The scheduled recipe MUST constrain new polls to the Task revision checked for the allocation.
+
+### CV-050
+The scheduled coordination recipe MUST acknowledge newly scanned feed positions after durable disposition even when a completed filtered page has no matches. A poll with no additional scanned positions leaves the checkpoint version unchanged.
 
 ## Decisions
 

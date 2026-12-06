@@ -204,7 +204,15 @@ impl Mutation {
                 capabilities,
                 goal_id,
                 lease_seconds,
-            } => claims::claim(tx, actor, &capabilities, goal_id.as_deref(), lease_seconds),
+                task_ref,
+            } => claims::claim(
+                tx,
+                actor,
+                &capabilities,
+                goal_id.as_deref(),
+                lease_seconds,
+                task_ref.as_ref(),
+            ),
             Self::RenewClaim {
                 claim,
                 lease_seconds,

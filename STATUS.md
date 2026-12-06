@@ -12,6 +12,28 @@
 
 See the [roadmap](ROADMAP.md) for milestone assignments and the [handoff validation](handoff/reviews/VALIDATION.md) for the original fixture checks.
 
+## Code and handoff review
+
+- [CV-048 and CV-049](changes/archive/0044-bind-worker-allocation.md) bind a
+  scheduled claim to the exact Task revision checked against the attempt
+  budget. The real CLI fixture claimed the allocated Task and left a
+  higher-priority Task ready. Direct and CLI evals covered stale selections,
+  receipt replay, and compatibility with `worker.next` revision 1.
+- [CV-050](changes/archive/0045-acknowledge-empty-final-feed-page.md) advances
+  the scheduled checkpoint by scanned position. At 00:06 on the fixture
+  clock, zero events matched and the checkpoint advanced from version 2 to 3.
+  A second poll at the same watermark kept version 3.
+- [CV-032 clarification](changes/archive/0046-align-handoff-with-cli.md)
+  records the existing checked Markdown read by exact ItemRef. The 33 guest
+  declarations matched the runtime. The handoff validator verified 46 file
+  digests and ran 14 checked Monty sessions with synthetic callbacks. A
+  separate real CLI smoke test covered initialization, info, Markdown reads,
+  `worker.next`, export, backup and restore.
+
+The manual Fireweed implementation gates passed all 223 workspace evals
+on macOS arm64 with Rust 1.98.0 and Monty 1.7.0. Formatting and strict Clippy
+checks passed.
+
 ## M6 gate
 
 [CV-047](changes/archive/0042-scheduled-coordination.md) adds a

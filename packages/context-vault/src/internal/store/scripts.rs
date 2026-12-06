@@ -13,7 +13,7 @@ use crate::{VaultError, VaultGrant};
 struct Builtin {
     alias: &'static str,
     description: &'static str,
-    code: &'static str,
+    sources: &'static [&'static str],
     max_capabilities: &'static [&'static str],
 }
 
@@ -21,30 +21,36 @@ const BUILTINS: [Builtin; 3] = [
     Builtin {
         alias: "coordinator.brief",
         description: "Read bounded intake coverage, Goal work, and Concern review candidates.",
-        code: include_str!("../execute/coordinator_brief.py"),
+        sources: &[include_str!("../execute/coordinator_brief.py")],
         max_capabilities: &["read"],
     },
     Builtin {
         alias: "planner.inbox",
         description: "Read the planner inbox and its current context.",
-        code: include_str!("../execute/planner_inbox.py"),
+        sources: &[include_str!("../execute/planner_inbox.py")],
         max_capabilities: &["read"],
     },
     Builtin {
         alias: "worker.next",
         description: "Claim eligible work and retrieve its context.",
-        code: include_str!("../execute/worker_next.py"),
+        sources: &[
+            include_str!("../execute/worker_next_v1.py"),
+            include_str!("../execute/worker_next.py"),
+        ],
         max_capabilities: &["read", "work"],
     },
 ];
 
 impl Builtin {
-    fn definition(&self) -> Value {
-        json!({
-            "alias": self.alias, "revision": 1, "description": self.description,
-            "code": self.code, "max_capabilities": self.max_capabilities,
+    fn definition(&self, revision: Option<i64>) -> Option<Value> {
+        let revision = revision.unwrap_or(self.sources.len() as i64);
+        let index = usize::try_from(revision.checked_sub(1)?).ok()?;
+        let code = self.sources.get(index)?;
+        Some(json!({
+            "alias": self.alias, "revision": revision, "description": self.description,
+            "code": code, "max_capabilities": self.max_capabilities,
             "args_schema": null, "builtin": true,
-        })
+        }))
     }
 }
 
@@ -146,9 +152,7 @@ pub(super) fn read(
     revision: Option<i64>,
 ) -> Result<Option<Value>, VaultError> {
     if let Some(entry) = builtin(alias) {
-        return Ok(revision
-            .is_none_or(|revision| revision == 1)
-            .then(|| entry.definition()));
+        return Ok(entry.definition(revision));
     }
     Ok(db
         .query_row(
@@ -192,7 +196,9 @@ impl Store {
                 |row| {
                     let alias = row.get_ref(0)?.as_str()?;
                     if let Some(entry) = builtin(alias) {
-                        Ok(entry.definition())
+                        Ok(entry
+                            .definition(None)
+                            .expect("builtin has a current revision"))
                     } else {
                         json_column(row, 1)
                     }
