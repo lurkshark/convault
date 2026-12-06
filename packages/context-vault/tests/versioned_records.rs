@@ -17,6 +17,8 @@ use tokio::{process::Command, time::timeout};
 
 #[path = "support/acquisition_links.rs"]
 mod acquisition_links;
+#[path = "support/atomic_batches.rs"]
+mod atomic_batches;
 #[path = "support/capture_identity.rs"]
 mod capture_identity;
 #[path = "support/changes_pagination.rs"]
