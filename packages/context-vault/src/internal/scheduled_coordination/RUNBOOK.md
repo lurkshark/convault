@@ -101,7 +101,8 @@ and tighter budgets. It runs independently of any production harness.
    revisit the affected Goals and any genuinely affected Concerns while
    follow-up budget remains. Stop when useful work ends or a budget is
    reached. End new allocations at the deadline and renew live work through
-   its owner or arrange explicit cancellation and recovery.
+   its owner or arrange explicit cancellation and recovery. Schedule
+   renewals before each lease expires, including between coordinator ticks.
 7. **Persist progress and report.** Store sweep continuations, unfinished
    candidates and outstanding results separately from feed checkpoints.
    Acknowledge a feed page using its checkpoint cursor and expected
@@ -109,8 +110,10 @@ and tighter budgets. It runs independently of any production harness.
    is durable. A bounded batch may include that acknowledgement. When a
    page is unfinished, keep the checkpoint and replay with deduplication.
    Poll from the stored checkpoint after completed acknowledgement to open
-   a fresh window. When restore or subscription changes invalidate positions,
-   inspect the vault identity and epoch, reset sweep and due cursors, and
+   a fresh window. When a recovered page ends before the current high
+   water, report the newer range as pending. When restore or subscription
+   changes invalidate positions, inspect the vault identity and epoch,
+   reset sweep and due cursors, and
    explicitly establish or reset the feed subscription with a reason and a
    deliberate replay boundary. Keep restored holds and unresolved effects
    for reconciliation. Emit a concise report to runner history with Source
@@ -124,8 +127,13 @@ and tighter budgets. It runs independently of any production harness.
 Before a mutation, durably record its actor, operation, request ID and
 canonical arguments. Persist a confirmed receipt and resulting refs. If the
 reply is uncertain, recover by looking up or replaying the exact request
-under the same actor and arguments. For claims, confirm live ownership again
-after replay. A fresh queue poll gets a new request ID even when the previous
+under the same actor and arguments. Use `get_receipt` first when the current
+allocation cannot authorize a new claim. Without a confirmed receipt, a
+replayed poll may still create a claim, so leave it pending until an
+allocation allows that outcome. Confirm live ownership again after a
+claim replay. If ownership expired or was revoked, keep the historical
+receipt and reconcile possible external effects before allocating another
+attempt. A fresh queue poll gets a new request ID even when the previous
 poll returned no work. Keep a suspect external action unresolved until its
 owner can check the provider by a stable marker or other direct evidence.
 Claim expiry, a runner restart and a filtered listing leave that check due.
@@ -167,6 +175,8 @@ MONTY_BINARY=/absolute/path/to/monty \
   python3 -IB "$recipe/demo.py" "$PWD/target/debug/cv" "$recipe/fixture.json"
 ```
 
-The fixture creates a temporary vault and runner journal and emits JSON to
-stdout. It uses scripted decisions and synthetic provider inputs with the
-real CLI. See [observed results](../../../../../STATUS.md#m6-gate).
+On macOS or Linux, the fixture creates a temporary vault and runner journal
+and emits JSON to stdout. Each tick and the overlap contender run in a
+fresh coordinator process. The fixture uses scripted decisions and
+synthetic provider inputs with the real CLI.
+See [observed results](../../../../../STATUS.md#m6-gate).

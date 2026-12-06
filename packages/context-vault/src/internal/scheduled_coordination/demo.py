@@ -8,10 +8,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 
 START = datetime(2030, 1, 1, tzinfo=timezone.utc)
+PHASES = ("initial", "resume", "catch-up", "time-only")
 SOURCE_CURSOR = "fixture-source-cursor-1"
 PLAN = Path(__file__).resolve().parents[5] / "handoff/examples/plan_goal.py"
 BLOCKER = (
@@ -126,6 +128,13 @@ def review(concern, inputs, decision, rationale, **extra):
                 goal_refs=[], supersedes_review_ids=[]) | extra
 
 
+def scan(vault, source, outcome, description, evidence=(), *, purpose="routine", **extra):
+    vault.call("record_scan", dict(report=dict(
+        source_ref=source, stream="updates", purpose=purpose, parameters={},
+        outcome=outcome, coverage=description, observation_refs=list(evidence), **extra,
+    ), request_id=f"scan-{purpose}-{outcome}"))
+
+
 def setup(vault, config):
     vault.cli(["init"])
     fields = {"scope": {}, "capability_hints": []}
@@ -142,6 +151,7 @@ def setup(vault, config):
                 for name, body in [
                     ("incident-input", "The validation has started failing."),
                     ("heartbeat", "The provider heartbeat is normal."),
+                    ("later-heartbeat", "A direct check confirms the provider is still responding."),
                 ]]
     goal_bodies = {
         "external": "Accept a direct provider receipt confirming delivery.",
@@ -150,7 +160,7 @@ def setup(vault, config):
     }
     goals = {name: vault.create("goal", name, body, {"basis": [], "concern_refs": []}, work_key=name)
              for name, body in goal_bodies.items()}
-    due = instant(2 * config["cadence_seconds"])
+    due = instant((len(PHASES) - 1) * config["cadence_seconds"])
     tasks = {
         "external": task(vault, goals["external"], "external-delivery", "Deliver if pending.", ["deliver"]),
         "timed": task(vault, goals["timed-goal"], "timed", "Check after the delay.", ["verify"],
@@ -211,13 +221,6 @@ class Cycle:
         self.save()
         return page
 
-    def scan(self, outcome, description, evidence=(), **extra):
-        self.vault.call("record_scan", dict(report=dict(
-            source_ref=self.fixture["source"], stream="updates", purpose="routine",
-            parameters={}, outcome=outcome, coverage=description, observation_refs=list(evidence),
-            **extra,
-        ), request_id=f"scan-{outcome}"))
-
     def source_report(self):
         source = self.brief(["sources"], streams=[self.fixture["stream"]])["sources"]["items"][0]
         latest, complete = source["latest_scan"], source["latest_complete"]
@@ -262,11 +265,11 @@ class Cycle:
                 plan, replayed = self.plan_incident(ref)
                 assert replayed or not handled
             elif not handled:
-                assert ref == self.fixture["evidence"][1]
+                assert ref in self.fixture["evidence"][1:]
                 self.vault.call("record_review", dict(
                     review=review(self.fixture["concerns"]["incident-review"], [ref], "no_action",
                                   "A healthy heartbeat adds no work."),
-                    request_id="disposition-heartbeat",
+                    request_id=f"disposition-heartbeat-{event['seq']}",
                 ))
             if not handled:
                 fresh += 1
@@ -287,7 +290,7 @@ class Cycle:
         version = self.vault.call("get_checkpoint", args, grants="read")["version"]
         return plan, {"events": len(pending["items"]), "replayed_plan": replayed,
                       "checkpoint_version": version, "remaining_in_page": retry_page,
-                      "more_feed_scope": retry_page or not pending["complete"],
+                      "more_feed_scope": retry_page or pending["scanned_through"] < page["high_water"],
                       "semantic_high_water": page["high_water"]}
 
     def acknowledge(self):
@@ -362,7 +365,8 @@ class Cycle:
 
     def claim_result(self, actor, result, *, replay):
         value = result["value"]
-        assert value["executable"] and value["status"]["value"]["owned_by_caller"], value
+        assert value["executable"], f"{actor} received no executable work"
+        assert value["status"]["value"]["owned_by_caller"], f"{actor} has no live ownership"
         claim = value["claim"]["value"]
         assert claim["task_ref"]["id"] == self.state["polls"][actor]["task"]["id"]
         receipt = value["claim"]["receipt"]
@@ -408,8 +412,13 @@ class Cycle:
 
     def recover_external(self):
         poll = self.state["polls"]["delivery"]
+        # Receipt inspection itself cannot create a new claim, even if the
+        # original poll never committed.
+        recorded = self.vault.call("get_receipt", {"request_id": poll["args"]["request_id"]},
+                                   actor="delivery")
         result = self.vault.guest(poll["args"], alias=poll["operation"], actor="delivery")
         claim = self.claim_result("delivery", result, replay=True)
+        assert recorded["value"]["attempt_id"] == claim["attempt_id"]
         status_args = dict(task_id=claim["task_ref"]["id"], attempt_id=claim["attempt_id"])
         live = self.vault.call("get_claim_status", status_args, actor="delivery", grants="read")
         assert live["status"] == "current" and live["owned_by_caller"]
@@ -452,8 +461,9 @@ class Cycle:
             }
             overlap = None
             if phase == "initial":
-                self.scan("partial", "One page returned before the provider stopped responding.",
-                          self.fixture["evidence"])
+                scan(self.vault, self.fixture["source"], "partial",
+                     "One page returned before the provider stopped responding.",
+                     self.fixture["evidence"][:2])
             plan, report["feed"] = self.consume()
 
             if phase == "initial":
@@ -474,7 +484,9 @@ class Cycle:
                 report["tasks"]["still_claimed"].append("external-delivery")
                 report["goals"]["waiting"].append("external")
                 report["recovery"] = {"pending_claim": "external-poll", "pending_effect": "external-delivery"}
-                overlap = coalesce_tick(self.root, self.cycle_start + self.config["cadence_seconds"])
+                contender = run_child(self.vault.cv, self.root, "overlap")
+                assert contender["pid"] != os.getpid()
+                overlap = contender["result"]
             elif phase == "resume":
                 assert occupied == 1 and not timed and not due
                 assert self.vault.context(goals["external"])["task_totals"]["live_claims"] == occupied
@@ -483,7 +495,9 @@ class Cycle:
                 report["recovery"] = self.recover_external()
                 report["tasks"]["cancelled"].append("external-delivery")
                 report["goals"]["completed"].append("external")
-            else:
+            elif phase == "catch-up":
+                assert occupied == 0 and not timed and not due
+            elif phase == "time-only":
                 assert occupied == 0 and timed["task_ref"] == tasks["timed"]
                 reminder, = due
                 assert reminder["review_id"] == self.fixture["reminder"]
@@ -500,7 +514,7 @@ class Cycle:
                 report["goals"]["waiting"].remove("timed-goal")
 
             report["sources"] = self.source_report()
-            if phase == "resume":
+            if phase == "catch-up":
                 end = self.vault.call("changes", {
                     "subscription": "evidence-watermark", "filters": {}, "limit": 1,
                 }, grants="read")
@@ -524,37 +538,56 @@ def coalesce_tick(root, scheduled_at):
             "outstanding_allocations": len(before["polls"])}
 
 
+def run_child(cv, root, phase):
+    process = subprocess.run(
+        [sys.executable, "-IB", Path(__file__).resolve(), cv, root / "config.json",
+         "--fixture-child", root, phase],
+        check=True, stdout=subprocess.PIPE, text=True, timeout=60,
+    )
+    return json.loads(process.stdout)
+
+
 def demonstrate(cv, config, root):
     vault = Vault(cv, root)
     vault.seconds = -60
     fixture = setup(vault, config)
     path = root / "runner.json"
+    save_json(root / "config.json", config)
+    save_json(root / "fixture.json", fixture)
     save_json(path, {"sweep": {"goals": None, "concerns": None},
                      "seen": {"goals": [], "concerns": []}, "polls": {}, "claim_receipts": [],
                      "ack": None, "feed": None, "disposed": [], "plan": None})
-    first = Cycle(vault, root, fixture, config, 0)
-    vault.seconds = -60
-    first.scan("complete", "baseline", progress={
+    scan(vault, fixture["source"], "complete", "baseline", progress={
         "expected_progress_revision": 0, "cursor_after": SOURCE_CURSOR, "progress_mode": "boundary",
         "progress_note": "Complete within the baseline fixture boundary.",
     })
-    vault.seconds = 0
-    initial, overlap = first.run("initial")
+    first = run_child(cv, root, "initial")
+    _, overlap = first["result"]
+
+    # This association lands beyond the initial page's fixed high water.
+    vault.seconds = config["cadence_seconds"] - 1
+    scan(vault, fixture["source"], "complete", "Direct heartbeat check.", fixture["evidence"][2:],
+         purpose="investigation")
 
     # A separate provider actor achieved the outcome during the gap. The
     # filtered list is empty, while an exact lookup returns the effect marker.
     save_json(root / "provider.json", {"listing": [], "objects": {
         "external-delivery": {"status": "resolved", "effect_ids": ["fixture-delivery-1"]},
     }})
-    resumed, _ = Cycle(Vault(cv, root), root, fixture, config, 1).run("resume")
-    idle, _ = Cycle(Vault(cv, root), root, fixture, config, 2).run("time-only")
-    assert resumed["feed"]["semantic_high_water_at_end"] == idle["feed"]["semantic_high_water"]
+    children = [first] + [run_child(cv, root, phase) for phase in PHASES[1:]]
+    cycles = [child["result"][0] for child in children]
+    coordinator_pids = {child["pid"] for child in children}
+    catch_up, idle = cycles[-2:]
+    assert catch_up["feed"]["semantic_high_water_at_end"] == idle["feed"]["semantic_high_water"]
     assert idle["feed"]["events"] == 0
     seen = read_json(path)["seen"]
     return {
         "mode": "deterministic fixture",
-        "cycles": [initial, resumed, idle],
+        "cycles": cycles,
         "overlap": overlap,
+        "independent_coordinator_processes": (
+            len(coordinator_pids) == len(children) and os.getpid() not in coordinator_pids
+        ),
         "sweep": {
             "remaining_stable_goals": sorted({"follow-up", "timed-goal"} - set(seen["goals"])),
             "remaining_stable_concerns": sorted(set(fixture["concerns"]) - set(seen["concerns"])),
@@ -566,9 +599,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cv", type=Path)
     parser.add_argument("config", type=Path)
+    parser.add_argument("--fixture-child", nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    cv, config = args.cv.resolve(), read_json(args.config)
+    if args.fixture_child:
+        directory, phase = args.fixture_child
+        root = Path(directory)
+        if phase == "overlap":
+            result = coalesce_tick(root, config["cadence_seconds"])
+        else:
+            fixture = read_json(root / "fixture.json")
+            result = Cycle(Vault(cv, root), root, fixture, config, PHASES.index(phase)).run(phase)
+        print(json.dumps({"pid": os.getpid(), "result": result}))
+        return
     with TemporaryDirectory(prefix="cv-scheduled-fixture-") as directory:
-        print(json.dumps(demonstrate(args.cv.resolve(), read_json(args.config), Path(directory)), indent=2))
+        print(json.dumps(demonstrate(cv, config, Path(directory)), indent=2))
 
 
 if __name__ == "__main__":

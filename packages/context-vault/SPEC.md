@@ -150,7 +150,7 @@ The saved coordinator.brief MUST report bounded, independently resumable guidanc
 A coordination brief MUST expose bounded, exact Concern–Goal links independently of authored body sizes and distinguish check times from unexamined scope.
 
 ### CV-047
-The external coordination recipe MUST demonstrate bounded intake, planning, dispatch and evidence-based follow-up in one cycle, then resume unfinished scope and unknown mutations from runner state with the original request identity. Its report MUST distinguish observed outcomes, omissions, current waits and unresolved recovery.
+The external coordination recipe MUST demonstrate bounded intake, planning, dispatch and evidence-based follow-up in one cycle, then resume unfinished scope and unknown mutations in a fresh coordinator process from runner state with the original request identity. Its report MUST distinguish observed outcomes, omissions, current waits and unresolved recovery, including newer feed scope beyond a recovered page's acknowledgement.
 
 ## Decisions
 
