@@ -343,7 +343,7 @@ fn settle_attempt(operation: Operation, mut args: Arguments) -> Result<Call, Dom
         }
         Operation::CompleteTask => {
             let result_note = args.required_string("result_note")?;
-            if result_note.len() > MAX_AUTHORED_BODY_BYTES {
+            if !item_body_fits(&result_note) {
                 return Err(invalid("result note exceeds the authored body limit"));
             }
             Mutation::CompleteTask {
@@ -367,7 +367,7 @@ fn finish_goal(mut args: Arguments) -> Result<Call, DomainError> {
         return Err(invalid("expected a Goal ID"));
     }
     let completion_note = args.required_string("completion_note")?;
-    if completion_note.trim().is_empty() || completion_note.len() > MAX_AUTHORED_BODY_BYTES {
+    if completion_note.trim().is_empty() || !item_body_fits(&completion_note) {
         return Err(invalid(
             "completion note must be nonblank and within the authored body limit",
         ));
@@ -626,9 +626,13 @@ fn authored_title(value: Value) -> Result<Value, DomainError> {
 fn authored_body(value: Value) -> Result<Value, DomainError> {
     value
         .as_str()
-        .is_some_and(|text| !text.is_empty() && text.len() <= MAX_AUTHORED_BODY_BYTES)
+        .is_some_and(|text| !text.is_empty() && item_body_fits(text))
         .then_some(value)
         .ok_or_else(|| invalid("invalid item body"))
+}
+
+pub(crate) fn item_body_fits(body: &str) -> bool {
+    body.len() <= MAX_AUTHORED_BODY_BYTES
 }
 
 fn summary(value: Value) -> Result<Value, DomainError> {

@@ -8,7 +8,7 @@ use super::{
     capture::{ClaimAuthority, DomainError, item_ref, read_item},
     clock::UtcInstant,
     read_identity,
-    records::{Staged, edit_current, update_at, validate_exact_refs},
+    records::{Staged, completed_body, edit_current, update_at, validate_exact_refs},
     vault_error,
 };
 use crate::{VaultError, VaultErrorKind};
@@ -304,8 +304,11 @@ pub(super) fn complete(
                 .any(|key| goal["fields"][*key] != pinned_goal["fields"][*key]);
         let guidance_changed = current_guidance_revision(tx)? != attempt.guidance_revision;
 
-        let body = task["body"].as_str().expect("stored Task body");
-        task["body"] = json!(format!("{body}\n\n## Result\n\n{result_note}"));
+        let body = match completed_body(&task, "Result", result_note) {
+            Ok(body) => body,
+            Err(error) => return Ok(Err(error)),
+        };
+        task["body"] = body;
         task["fields"]["result_refs"] = result_refs;
         task["state"] = json!("done");
         let (mut value, seq) = settle(tx, actor, task, &now, "completed", None)?;

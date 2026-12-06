@@ -9,7 +9,7 @@ use super::{
     },
     claims, read_identity, vault_error,
 };
-use crate::{VaultError, VaultErrorKind};
+use crate::{VaultError, VaultErrorKind, dispatch::arguments::item_body_fits};
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
     tx.execute_batch(
@@ -630,13 +630,31 @@ fn finish_goal(
         return Ok(Err(error));
     }
 
-    let body = string(&goal["body"]);
-    goal["body"] = json!(format!("{body}\n\n## Completion\n\n{completion_note}"));
+    let body = match completed_body(&goal, "Completion", completion_note) {
+        Ok(body) => body,
+        Err(error) => return Ok(Err(error)),
+    };
+    goal["body"] = body;
     goal["fields"]["evaluated_ref"] = item_ref(&goal);
     goal["fields"]["guidance_revision"] = json!(expected_guidance_revision);
     goal["fields"]["result_refs"] = result_refs;
     goal["state"] = json!("done");
     update(tx, actor, goal, "state_change")
+}
+
+pub(super) fn completed_body(
+    item: &Value,
+    heading: &str,
+    note: &str,
+) -> Result<Value, DomainError> {
+    let original = string(&item["body"]);
+    let body = format!("{original}\n\n## {heading}\n\n{note}");
+    if !item_body_fits(&body) {
+        return Err(DomainError::validation(
+            "completed item body exceeds 256 KiB",
+        ));
+    }
+    Ok(Value::String(body))
 }
 
 fn update(tx: &Transaction<'_>, actor: &str, item: Value, change: &str) -> Staged {
