@@ -6,6 +6,14 @@ revisions, vault guidance and mutation receipts in SQLite. Checked Python
 programs run in a fresh Monty 1.7.0 worker with the actor and grants selected
 by the caller.
 
+## Set up an agent
+
+From the shell the agent will use, start with `cv --help` and
+`cv help setup`. The installed guide walks through a scratch-vault
+check and the persistent vault path, actor and grants to give the agent.
+Use `cv help ctx` for the checked Python API and
+`cv COMMAND --help` for individual commands.
+
 ## Install the CLI and worker
 
 The source installer builds `cv` from the workspace lockfile and installs it
