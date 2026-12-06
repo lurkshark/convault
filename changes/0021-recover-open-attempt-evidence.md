@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: audit
+phase: impl
 run: 20261206T023935-af864d2338c04010557e959f
 ---
 
@@ -31,7 +31,11 @@ Use `attempt_number` and `evidence` in `open_attempt`, matching the fields on pr
 - The replay eval uses a local simulated provider whose draft creation loses its reply. A fresh CLI invocation uses the original poll key after another actor edits the Observation. The eval looks up the draft using the marker from the exact revision in the returned pack.
 - The implementation-writable file `packages/context-vault/src/internal/store/context.rs` owns the snapshot, attempt reports, exact record selection, and budget accounting. The existing `get_context` entry points already reach this file.
 - `cargo clippy --all-targets --offline --locked -- -D warnings` passed.
+## Audit
+
+No findings; checked CV-023
 ## Provenance
 
 - evals 2026-12-06T02:44:29.125992Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=129 failing=3 passing=126
+- audit 2026-12-06T02:44:52.770639Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
