@@ -30,6 +30,34 @@ The second process returns the same item, exact ref and commit sequence with
 schema version and linked SQLite settings. The runtime probe is also available
 as `target/debug/cv probe "$MONTY_BINARY"`. [Milestone evidence](STATUS.md)
 
+## Claim work and recover an interrupted call
+
+Poll with a stable request ID and the worker's capability hints. With the
+vault and matching Monty worker selected as above, run the reserved builtin
+from a fresh CLI process.
+
+```sh
+cat > "$work_dir/poll.json" <<'JSON'
+{"capabilities":["draft"],"request_id":"worker-a-poll-1"}
+JSON
+target/debug/cv run --vault "$work_dir/vault" --actor worker-a --allow read,work \
+  worker.next --args "$work_dir/poll.json"
+```
+
+Inspect the execution report's `value.executable` before acting. A successful
+empty poll has a null claim. Use a fresh request ID for the next poll. When a
+reply is lost, retry the original poll with the same actor and arguments.
+The builtin replays its receipt, checks the attempt's current ownership and
+reads a bounded context pack. A failed context read leaves the claim
+recoverable. Keep the token with its owner.
+
+Before submitting a draft, record the intended provider marker as attempt
+evidence. After an interruption, the successor can read the prior attempt,
+find the draft by its marker and verify the URL against late evidence.
+Completing the Task preserves those exact evidence refs. A separate
+`finish_goal` call evaluates the Goal against a specific guidance revision.
+[Interrupted draft walkthrough](evidence/m2-interrupted-action.md)
+
 The [roadmap](ROADMAP.md) defines the five milestones and their acceptance gates.
 
 - [Consolidated design](handoff/context-vault-design.md)
