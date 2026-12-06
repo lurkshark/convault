@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T101536-b9ca882928001711f339a59d
 ---
 
 ## Motivation
@@ -14,7 +16,7 @@ Expose blocker details in Task context too. For a currently blocked Task, use th
 
 ## Added
 
-### new:goal-coordination-context
+### CV-044
 Goal context MUST report snapshot-coherent, exact all-Task totals and bounded, token-free Task details with usable omissions. Goal and Task context MUST expose applicable authored blocking evidence with provenance and identify unknown explanations.
 
 ## Modified
@@ -22,3 +24,7 @@ Goal context MUST report snapshot-coherent, exact all-Task totals and bounded, t
 ## Removed
 
 ## Decisions
+## Provenance
+
+- evals 2026-12-06T10:17:09.170252Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=215 failing=2 passing=213
+
