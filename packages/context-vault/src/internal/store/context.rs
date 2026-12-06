@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Row};
 use serde_json::{Value, json};
 
 use super::{
@@ -40,7 +40,7 @@ impl Store {
         let guidance = read_guidance(&tx, None)?
             .ok_or_else(|| vault_error(VaultErrorKind::Other, "vault guidance is missing"))?;
         let vault_id = stored_str(&task["vault_id"]);
-        let claim_pins = claim_pins(&tx, vault_id, task_id)?;
+        let claim_pins = current_claim_pins(&tx, vault_id, task_id)?;
         let (attempt_count, evidence_count) = prior_counts(&tx, task_id)?;
         let dependencies = stored_list(&task["fields"]["dependencies"]);
         let mandatory = json!({
@@ -72,7 +72,7 @@ impl Store {
                     items: 0,
                 },
             );
-            pack.read_prior_attempts(&tx, task_id)?;
+            pack.read_prior_attempts(&tx, vault_id, task_id)?;
             pack.read_dependencies(&tx, dependencies)?;
             pack.read_items(&tx, vault_id, &task, &goal)?;
             Ok(pack.finish())
@@ -92,26 +92,32 @@ impl Store {
     }
 }
 
-fn claim_pins(db: &Connection, vault_id: &str, task_id: &str) -> Result<Option<Value>, VaultError> {
+fn current_claim_pins(
+    db: &Connection,
+    vault_id: &str,
+    task_id: &str,
+) -> Result<Option<Value>, VaultError> {
     Ok(db
         .query_row(
             "SELECT task_revision, goal_id, goal_revision, guidance_revision
              FROM task_attempts WHERE task_id = ?1 AND status = 'current'",
             [task_id],
-            |row| {
-                Ok(json!({
-                    "task_ref": {
-                        "vault_id": vault_id, "id": task_id, "revision": row.get::<_, i64>(0)?,
-                    },
-                    "goal_ref": {
-                        "vault_id": vault_id, "id": row.get_ref(1)?.as_str()?,
-                        "revision": row.get::<_, i64>(2)?,
-                    },
-                    "guidance_revision": row.get::<_, i64>(3)?,
-                }))
-            },
+            |row| claim_pins(row, vault_id, task_id),
         )
         .optional()?)
+}
+
+fn claim_pins(row: &Row<'_>, vault_id: &str, task_id: &str) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "task_ref": {
+            "vault_id": vault_id, "id": task_id, "revision": row.get::<_, i64>("task_revision")?,
+        },
+        "goal_ref": {
+            "vault_id": vault_id, "id": row.get_ref("goal_id")?.as_str()?,
+            "revision": row.get::<_, i64>("goal_revision")?,
+        },
+        "guidance_revision": row.get::<_, i64>("guidance_revision")?,
+    }))
 }
 
 fn prior_counts(db: &Connection, task_id: &str) -> Result<(u64, u64), VaultError> {
@@ -167,9 +173,15 @@ impl Pack {
         true
     }
 
-    fn read_prior_attempts(&mut self, db: &Connection, task_id: &str) -> Result<(), VaultError> {
+    fn read_prior_attempts(
+        &mut self,
+        db: &Connection,
+        vault_id: &str,
+        task_id: &str,
+    ) -> Result<(), VaultError> {
         let mut attempts = db.prepare(
-            "SELECT attempt_id, attempt_number, owner, status, expires_at, closed_seq, close_note
+            "SELECT attempt_id, attempt_number, owner, status, expires_at, closed_seq, close_note,
+                    task_revision, goal_id, goal_revision, guidance_revision
              FROM task_attempts WHERE task_id = ?1 AND status <> 'current'
              ORDER BY attempt_number DESC",
         )?;
@@ -188,6 +200,7 @@ impl Pack {
                 "expires_at": row.get::<_, String>(4)?,
                 "closed_seq": row.get::<_, Option<i64>>(5)?,
                 "close_note": row.get::<_, Option<String>>(6)?, "evidence": [],
+                "claim_pins": claim_pins(row, vault_id, task_id)?,
             });
             if !self.push("prior_attempts", attempt) {
                 break;

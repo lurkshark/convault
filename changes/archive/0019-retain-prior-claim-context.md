@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: impl
+phase: applied
 run: 20261206T021924-1cb55ce49e311447b59b5cac
 ---
 
@@ -28,6 +28,7 @@ Each prior attempt returned in a Task context pack MUST identify its own exact p
 - `NEXTEST_TEST_THREADS=4 fireweed verify retain-prior-claim-context --json` passed the evals gate with Monty 1.7.0. All 124 existing evals passed. Both CV-022 evals failed at the assertion for `prior_attempts[].claim_pins`, which the baseline omitted.
 - The CLI eval passes only the predecessor's pins to a fresh read-only invocation to recover the exact Task, Goal, and guidance bytes. The budget eval uses two closed attempts to check per-attempt pins, the exact byte limit, and omission accounting one byte below that limit.
 - The existing `get_context` dispatch reaches `packages/context-vault/src/internal/store/context.rs`. This implementation-writable file owns the snapshot query, attempt entries, and byte accounting.
+- The implementation gate passed with `NEXTEST_TEST_THREADS=4 fireweed verify retain-prior-claim-context --json`. All 126 evals passed, including exact byte recovery from a fresh read-only CLI invocation, token redaction, and omission accounting at the byte limit.
 ## Audit
 
 No findings; checked CV-022
@@ -35,4 +36,5 @@ No findings; checked CV-022
 
 - evals 2026-12-06T02:22:04.603882Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=126 failing=2 passing=124
 - audit 2026-12-06T02:22:30.054085Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-06T02:24:10.022635Z agent=python3 fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=126 failing=0 passing=126
 
