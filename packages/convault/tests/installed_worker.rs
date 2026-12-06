@@ -344,3 +344,27 @@ fn test_cv_051_installed_cli_runs_the_printed_setup_example() {
     assert_eq!(report["value"]["value"]["body"], "");
     assert_eq!(report["receipts"], serde_json::json!([]));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a macOS host that permits applying a child network sandbox"]
+fn test_cv_051_help_succeeds_with_network_access_denied() {
+    let tmp = Temp::new();
+    for args in [
+        ["--help"].as_slice(),
+        &["exec", "--help"],
+        &["help", "setup"],
+        &["help", "ctx"],
+    ] {
+        let output = Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", "(version 1) (allow default) (deny network*)"])
+            .arg(env!("CARGO_BIN_EXE_cv"))
+            .args(args)
+            .current_dir(&tmp.0)
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(!output.stdout.is_empty() && output.stderr.is_empty());
+    }
+}
