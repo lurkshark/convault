@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 #[path = "execute/script_schema.rs"]
 mod script_schema;
 
+#[path = "probe/transfer.rs"]
+mod transfer;
+
 const ROUNDTRIP: &str = include_str!("../../../../handoff/runtime/scripts/roundtrip.py");
 
 #[tokio::main(flavor = "current_thread")]
@@ -34,6 +37,7 @@ pub(super) async fn run() -> ExitCode {
             }
             _ => usage(),
         },
+        Some(command @ ("export" | "ingest")) => transfer::run(command, argv),
         Some("exec") => exec(argv, false).await,
         Some("run") => exec(argv, true).await,
         _ => usage(),
@@ -359,6 +363,40 @@ fn validate_builtin_args(alias: &str, args: &Value) -> Result<(), ExecutionFailu
     Err(exec_failure("VALIDATION_ERROR", message))
 }
 
+fn parse_flags<'a>(
+    mut argv: impl Iterator<Item = OsString>,
+    allowed: &'a [&'a str],
+) -> Result<BTreeMap<&'a str, OsString>, ExecutionFailure> {
+    let mut flags = BTreeMap::new();
+    while let Some(flag) = argv.next() {
+        let key = allowed
+            .iter()
+            .copied()
+            .find(|key| flag == *key)
+            .ok_or_else(|| exec_failure("VALIDATION_ERROR", "unexpected command option"))?;
+        let value = argv
+            .next()
+            .ok_or_else(|| exec_failure("VALIDATION_ERROR", format!("missing value for {key}")))?;
+        if flags.insert(key, value).is_some() {
+            return Err(exec_failure(
+                "VALIDATION_ERROR",
+                format!("duplicate {key} option"),
+            ));
+        }
+    }
+    Ok(flags)
+}
+
+fn flag_value<'a>(
+    flags: &'a BTreeMap<&str, OsString>,
+    name: &str,
+) -> Result<&'a OsStr, ExecutionFailure> {
+    flags
+        .get(name)
+        .map(OsString::as_os_str)
+        .ok_or_else(|| exec_failure("VALIDATION_ERROR", format!("missing {name} option")))
+}
+
 fn normalize_integer_zero(json: &mut [u8]) {
     // serde_json represents bare -0 as a float. Keep it an integer and preserve
     // byte offsets for parse errors. Decimal and exponent forms stay floats.
@@ -417,7 +455,7 @@ fn exec_failure(code: &str, message: impl Into<String>) -> ExecutionFailure {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "Usage: cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run ALIAS --vault DIR --actor ACTOR --allow GRANTS --args JSON_FILE [--revision REVISION] [--worker /absolute/path]"
+        "Usage: cv export --vault DIR --actor ACTOR --allow read --args JSON --output NEW_DIR\n       cv ingest --vault DIR --actor ACTOR --allow GRANTS --root DIR --file RELATIVE --operation MODE --args JSON\n       cv probe /absolute/path/to/monty\n       cv init --vault DIR\n       cv info --vault DIR\n       cv exec --vault DIR --actor ACTOR --allow GRANTS --file FILE --args JSON_FILE [--worker /absolute/path]\n       cv run ALIAS --vault DIR --actor ACTOR --allow GRANTS --args JSON_FILE [--revision REVISION] [--worker /absolute/path]"
     );
     ExitCode::FAILURE
 }

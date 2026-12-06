@@ -116,6 +116,12 @@ Saved scripts MUST have immutable source revisions, compare-and-swap edits, rese
 ### CV-035
 An explicit named invocation MUST resolve one revision, report it after resolution, validate bound args, and run in the ordinary fresh session with the intersection of caller grants and script ceiling. Catalog reads and saves do not execute source.
 
+### CV-036
+Knowledge export MUST publish a bounded manifest and readable files from one committed watermark with origin, hashes and exact-reference coverage. Missing historical references remain visible with their exact revisions. Files exclude operational secrets.
+
+### CV-037
+Ingestion MUST accept only explicit bounded local content mappings through normal authorization and validators. Imported text confers no local identity, revision, workflow state, policy authority or automatic execution.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -287,3 +293,9 @@ guidance flag compares the current and claim-time guidance revisions.
 - save-and-run-scripts: An omitted or null schema accepts the same plain bound values as inline execution. A schema mismatch returns `VALIDATION_ERROR` before Python starts.
 
 - save-and-run-scripts: A resolved `cv run` reports top-level `alias` and `revision`, including after argument validation, worker selection, typing, or guest failure. An unresolved alias or revision returns `NOT_FOUND` without reporting a resolved revision.
+
+- exchange-markdown-knowledge: The export request accepts `items`, `history_budget`, optional `guidance_revision` and optional `scripts` with alias and exact revision. Exported Markdown uses the same frontmatter as virtual reads. References omitted by the expansion budget are named in the manifest and in the referring document's generated metadata.
+
+- exchange-markdown-knowledge: Ingestion treats the selected file as literal UTF-8 and supplies its body or code to the selected ordinary operation. Ingestion rejects a caller-supplied body, code or kind. Creation by ingestion creates an ordinary local record in its default state. Input paths are relative to the selected root and pass containment checks before reading.
+
+- exchange-markdown-knowledge: The pack is an application profile named `context-vault-markdown` at version 1. Its manifest names the origin vault and snapshot epoch, export time, watermark, exact selection, file paths with SHA-256, and exact-reference resolution. A limit or missing selection does not publish the destination. Select up to 64 item refs and 16 script revisions, with up to 128 additional historical items and up to 8 MiB total pack bytes.

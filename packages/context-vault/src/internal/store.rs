@@ -26,6 +26,8 @@ mod context;
 mod discovery;
 #[path = "store/files.rs"]
 pub(super) mod files;
+#[path = "store/knowledge_snapshot.rs"]
+mod knowledge_snapshot;
 #[path = "store/records.rs"]
 mod records;
 #[path = "store/reviews.rs"]
@@ -151,10 +153,24 @@ fn create_database(vault: &Path, path: &Path) -> Result<(), VaultError> {
     }
 }
 
-struct StagingDirectory(PathBuf);
+pub(crate) struct StagingDirectory(PathBuf);
 
 impl StagingDirectory {
-    fn new(vault: &Path) -> io::Result<Self> {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn publish_directory(&self, destination: &Path) -> io::Result<()> {
+        // Reserve the path with create_dir so a concurrent publisher cannot overwrite it.
+        fs::create_dir(destination)?;
+        if let Err(error) = fs::rename(&self.0, destination) {
+            let _ = fs::remove_dir(destination);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn new(vault: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let sequence = NEXT.fetch_add(1, Ordering::Relaxed);

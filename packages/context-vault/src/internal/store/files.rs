@@ -226,21 +226,13 @@ impl Store {
             ReadTarget::History { id, revision, .. } => read_item(&tx, id, Some(*revision))?,
         };
         tx.commit()?;
-        let Some(mut record) = record else {
+        let Some(record) = record else {
             return Ok(Err(DomainError::not_found()));
         };
         let revision = record["revision"]
             .as_i64()
             .expect("stored document revision");
-        let body = record
-            .as_object_mut()
-            .expect("stored document")
-            .remove("body")
-            .expect("stored canonical body");
-        let document = format!(
-            "---\n{record}\n---\n{}",
-            body.as_str().expect("stored Markdown")
-        );
+        let document = markdown_document(record);
         let lines = document
             .split_inclusive('\n')
             .skip((position.line - 1) as usize);
@@ -570,4 +562,16 @@ fn invalid_cursor() -> DomainError {
 
 fn budget_exceeded(message: &'static str) -> DomainError {
     DomainError::new("BUDGET_EXCEEDED", message)
+}
+
+pub(crate) fn markdown_document(mut record: Value) -> String {
+    let body = record
+        .as_object_mut()
+        .expect("stored document")
+        .remove("body")
+        .expect("stored canonical body");
+    format!(
+        "---\n{record}\n---\n{}",
+        body.as_str().expect("stored Markdown")
+    )
 }

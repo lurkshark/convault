@@ -817,6 +817,10 @@ pub(super) struct Relationship<'a> {
 }
 
 impl Relationship<'_> {
+    pub(super) fn target(&self) -> &Value {
+        self.target
+    }
+
     pub(super) fn id(&self) -> &str {
         self.identity()
             .unwrap_or_else(|| string(&self.target["id"]))

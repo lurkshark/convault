@@ -1,7 +1,7 @@
 ---
 audit_rounds: 2
 module: context-vault
-phase: impl
+phase: applied
 run: 20261206T071227-65087a6f75ba8fdcaaeccc20
 ---
 
@@ -45,6 +45,7 @@ Ingestion MUST accept only explicit bounded local content mappings through norma
 - audit 2026-12-06T07:29:39.241223Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-06T07:32:37.150647Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=203 failing=4 passing=199
 - audit 2026-12-06T07:33:27.455197Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-06T07:37:01.787314Z agent=manual fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=203 failing=0 passing=203
 
 ## Audit
 
