@@ -314,4 +314,33 @@ async fn test_cv_044_goal_projects_live_and_expired_claims_and_result_provenance
             .to_string()
             .contains(second_claim["token"].as_str().unwrap())
     );
+
+    // The expired first Task is now the only candidate. A release note comes
+    // from the settling attempt, with the Task revision produced by release.
+    let reclaimed = case.command(ACTOR, &[Work],
+        "ctx.claim_next_task(goal_id=args['goal_id'], capabilities=[], request_id='m5-reclaim')",
+        &item_args, &worker()).env("CV_TEST_NOW", "2030-01-01T00:00:12Z").output().await.unwrap();
+    let reclaimed = execution_report(reclaimed);
+    let owned = success(&reclaimed["value"]);
+    let release_args = json!({"task_id": id(&task), "attempt_id": owned["attempt_id"],
+        "token": owned["token"]});
+    let released = case.command(ACTOR, &[Work],
+        "ctx.release_claim(args['task_id'], attempt_id=args['attempt_id'], token=args['token'], disposition='blocked', note='Reason: required input unavailable', request_id='m5-release-blocked')",
+        &release_args, &worker()).env("CV_TEST_NOW", "2030-01-01T00:00:13Z").output().await.unwrap();
+    let released = execution_report(released);
+    let released_ref = &success(&released["value"])["ref"];
+    let pack = case
+        .ok(
+            ACTOR,
+            &[Read],
+            "ctx.get_context(args['id'])",
+            &json!({"id": id(&task)}),
+        )
+        .await;
+    let blocker = &pack["blocker"];
+    assert_eq!(blocker["source"], "attempt_close");
+    assert_eq!(&blocker["task_ref"], released_ref);
+    assert_eq!(blocker["attempt_id"], owned["attempt_id"]);
+    assert_eq!(blocker["author"], ACTOR);
+    assert_eq!(blocker["text"], "Reason: required input unavailable");
 }
