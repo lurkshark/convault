@@ -7,7 +7,7 @@ use crate::{
     store::{CheckpointDefinition, ClaimAuthority, DomainError, Kind, Mutation},
 };
 
-use super::{Call, Operation};
+use super::{Call, Directory, Operation, ReadTarget, TextSlice};
 
 #[path = "batch.rs"]
 mod batch;
@@ -55,6 +55,12 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::ListItems => (&[], &["filters", "limit", "cursor"]),
         Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
         Operation::ReadGuidance => (&[], &["revision"]),
+        Operation::ReadText => (
+            &["path"],
+            &["start_line", "max_lines", "max_bytes", "cursor"],
+        ),
+        Operation::ListPaths => (&["pattern"], &["limit", "cursor"]),
+        Operation::SearchText => (&["query"], &["filters", "limit", "cursor"]),
         Operation::ReviseGuidance => (&[], &["expected_revision", "body", "request_id"]),
         Operation::PeekNextTask => (&[], &["capabilities", "goal_id"]),
         Operation::ClaimNextTask => (
@@ -315,6 +321,20 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         Operation::ReadGuidance => Ok(Call::ReadGuidance {
             revision: args.revision()?,
         }),
+        Operation::ReadText => read_text(args),
+        Operation::ListPaths => {
+            let pattern = args.0.remove("pattern").unwrap_or_else(|| json!("/*"));
+            Ok(Call::ListPaths {
+                directory: Directory::parse(
+                    pattern
+                        .as_str()
+                        .ok_or_else(|| invalid("expected a virtual directory pattern"))?,
+                )?,
+                limit: args.page_limit()?,
+                cursor: args.cursor()?,
+            })
+        }
+        Operation::SearchText => search_text(args),
         Operation::PeekNextTask => {
             let (capabilities, goal_id) = task_selection(&mut args)?;
             Ok(Call::PeekNextTask {
@@ -340,6 +360,54 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             mutation: parse_mutation(operation, args)?,
         }),
     }
+}
+
+fn read_text(mut args: Arguments) -> Result<Call, DomainError> {
+    let target = match args.take("path") {
+        Value::String(path) => ReadTarget::parse(&path)?,
+        reference => {
+            exact_ref(&reference, None)?;
+            ReadTarget::History {
+                id: reference["id"].as_str().expect("validated item ID").into(),
+                revision: positive_revision(&reference["revision"])?,
+                vault_id: reference["vault_id"].as_str().map(str::to_owned),
+            }
+        }
+    };
+    let cursor = args.cursor()?;
+    if cursor.is_some() && args.0.contains_key("start_line") {
+        return Err(invalid("cursor and start_line are mutually exclusive"));
+    }
+    Ok(Call::ReadText {
+        target,
+        slice: TextSlice {
+            start_line: args.positive_integer("start_line", 1)?,
+            max_lines: args.positive_integer("max_lines", 200)?,
+            max_bytes: args.positive_integer("max_bytes", 32_768)?,
+            cursor,
+        },
+    })
+}
+
+fn search_text(mut args: Arguments) -> Result<Call, DomainError> {
+    let kind = match args.take("filters") {
+        Value::Null => None,
+        Value::Object(filters) if filters.is_empty() => None,
+        Value::Object(filters) if filters.len() == 1 => Some(
+            filters
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(Kind::from_name)
+                .ok_or_else(|| invalid("invalid search kind filter"))?,
+        ),
+        _ => return Err(invalid("search filters may specify only kind")),
+    };
+    Ok(Call::SearchText {
+        query: args.required_string("query")?,
+        kind,
+        limit: args.page_limit()?,
+        cursor: args.cursor()?,
+    })
 }
 
 fn parse_mutation(operation: Operation, mut args: Arguments) -> Result<Mutation, DomainError> {
@@ -734,6 +802,14 @@ impl Arguments {
             return Err(invalid("lease_seconds must be from 60 to 3600"));
         }
         Ok(lease_seconds)
+    }
+
+    fn positive_integer(&mut self, key: &str, default: i64) -> Result<i64, DomainError> {
+        let integer = self.integer_or_default(key, default)?;
+        if integer <= 0 {
+            return Err(invalid("text slice limits and start_line must be positive"));
+        }
+        Ok(integer)
     }
 
     fn page_limit(&mut self) -> Result<usize, DomainError> {
@@ -1139,7 +1215,7 @@ fn nonempty_string(value: &Value) -> bool {
     value.as_str().is_some_and(|text| !text.is_empty())
 }
 
-fn is_item_id(id: &str) -> bool {
+pub(crate) fn is_item_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() > 4
         && bytes[..3].iter().all(u8::is_ascii_lowercase)

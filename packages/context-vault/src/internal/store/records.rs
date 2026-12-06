@@ -144,7 +144,7 @@ impl Kind {
         }
     }
 
-    fn prefix(self) -> &'static str {
+    pub(super) fn prefix(self) -> &'static str {
         match self {
             Self::Source => "src",
             Self::Observation => "obs",

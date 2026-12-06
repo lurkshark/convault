@@ -5,6 +5,7 @@ use crate::{
     VaultErrorKind, VaultGrant,
     store::{
         CheckpointDefinition, DomainError, Kind, Mutation, MutationRequest, MutationResult, Store,
+        files::{Directory, ReadTarget, TextSlice},
     },
 };
 
@@ -137,6 +138,22 @@ pub(super) fn call(
             return queried(store.list_links(&id, &direction, limit, cursor.as_deref()));
         }
         Call::ReadGuidance { revision } => store.read_guidance(revision),
+        Call::ReadText { target, slice } => return queried(store.read_text(&target, &slice)),
+        Call::ListPaths {
+            directory,
+            limit,
+            cursor,
+        } => {
+            return queried(store.list_paths(directory, limit, cursor.as_deref()));
+        }
+        Call::SearchText {
+            query,
+            kind,
+            limit,
+            cursor,
+        } => {
+            return queried(store.search_text(&query, kind, limit, cursor.as_deref()));
+        }
         Call::PeekNextTask {
             capabilities,
             goal_id,
@@ -252,6 +269,9 @@ pub(super) enum Operation {
     ListItems,
     ListLinks,
     ReadGuidance,
+    ReadText,
+    ListPaths,
+    SearchText,
     ReviseGuidance,
     PeekNextTask,
     ClaimNextTask,
@@ -284,6 +304,9 @@ impl Operation {
             "list_items" => Self::ListItems,
             "list_links" => Self::ListLinks,
             "read_guidance" => Self::ReadGuidance,
+            "read_text" => Self::ReadText,
+            "list_paths" => Self::ListPaths,
+            "search_text" => Self::SearchText,
             "revise_guidance" => Self::ReviseGuidance,
             "peek_next_task" => Self::PeekNextTask,
             "claim_next_task" => Self::ClaimNextTask,
@@ -397,6 +420,21 @@ enum Call {
     },
     ReadGuidance {
         revision: Option<i64>,
+    },
+    ReadText {
+        target: ReadTarget,
+        slice: TextSlice,
+    },
+    ListPaths {
+        directory: Directory,
+        limit: usize,
+        cursor: Option<String>,
+    },
+    SearchText {
+        query: String,
+        kind: Option<Kind>,
+        limit: usize,
+        cursor: Option<String>,
     },
     PeekNextTask {
         capabilities: Value,

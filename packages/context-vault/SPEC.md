@@ -104,6 +104,12 @@ apply_batch MUST atomically commit its allowed commands and one outer receipt or
 ### CV-031
 planner.inbox MUST return a bounded change page from the stored consumer position, current Concern and guidance and relevant review/work context. Running it never acknowledges or mutates progress and cannot exceed read authority.
 
+### CV-032
+Read-authorized file views MUST expose stable item paths, exact historical revisions, one canonical body, and bounded directory discovery with continuation. Invalid or foreign paths and references fail with no filesystem access or mutation, and rendering excludes live ownership secrets.
+
+### CV-033
+Read-authorized lexical search MUST return bounded current exact references and excerpts, support kind filtering and disclose truncated excerpts and additional results.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -243,3 +249,21 @@ guidance flag compares the current and claim-time guidance revisions.
 - read-planner-inbox: Concern context returns current Goals and Tasks linked through Goal motivation, `related_to`, or recorded review decisions, and includes the Tasks owned by those Goals. Earlier Concern revisions still establish a link to the current Concern by identity.
 
 - retain-batch-receipt-ranges: Rust exposes the range through `MutationReceipt::seq_range() -> Option<SequenceRange>` with inclusive `first` and `last` fields. The accessor returns `None` for standalone mutations and batches that emit no events.
+
+- virtual-file-reads: `read_text` accepts a path or ItemRef as its `path` argument and returns `path`, `revision`, `text`, `truncated`, and `next_cursor`. Resume with the same target and the cursor, which can identify a UTF-8 position within a long line. The line range starts at 1 and applies to the rendered document.
+
+- virtual-file-reads: Render item and guidance metadata as a JSON object between two `---` lines, followed immediately by the canonical body. ItemRef reads report the same historical path as the corresponding explicit history read.
+
+- virtual-file-reads: `list_paths` returns absolute strings in `paths`. The root pattern includes the root index and guidance, and the root index links to guidance and the six kind indexes, which link to current item paths.
+
+- virtual-file-reads: `search_text` accepts the kind in `filters.kind` and returns `items` with `ref`, `excerpt`, and `excerpt_truncated` per hit. Excerpts are contiguous text of at most 1,024 UTF-8 bytes from the matching title or body.
+
+- virtual-file-reads: Directory and search pages expose `truncated` and nullable `next_cursor`, with search cursors scoped to the query and kind filter.
+
+- virtual-file-reads: Malformed arguments, mismatched cursors and foreign refs return `VALIDATION_ERROR`. Unknown well-formed targets and missing revisions return `NOT_FOUND`.
+
+- virtual-file-reads: A text cursor pins the item or guidance revision from its first slice. Generated indexes report `revision: null` and read current directory membership on each page.
+
+- virtual-file-reads: A text cursor supplies the starting position, so an explicit `start_line` with a cursor is invalid. Slice limits must be positive, and a byte budget too small for the next whole UTF-8 character returns `BUDGET_EXCEEDED`.
+
+- virtual-file-reads: Lexical matching is case-sensitive. Search returns one hit per item in item ID order and takes the excerpt from the title when both the title and body match.

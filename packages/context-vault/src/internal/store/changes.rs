@@ -375,32 +375,38 @@ impl<'a> CursorScope<'a> {
     }
 
     fn signature(&self, cursor: Cursor) -> String {
-        // HMAC-SHA-256 authenticates the entire scope and the token purpose.
-        let mut inner_pad = [0x36; 64];
-        let mut outer_pad = [0x5c; 64];
-        for (index, byte) in self.key.iter().enumerate() {
-            inner_pad[index] ^= byte;
-            outer_pad[index] ^= byte;
-        }
-        let mut inner = Sha256::new().chain_update(inner_pad);
-        serde_json::to_writer(
-            &mut inner,
-            &(
-                &self.vault_id,
-                &self.epoch,
-                self.subscription,
-                self.filters,
-                cursor.position,
-                cursor.high_water,
-            ),
-        )
-        .expect("cursor claims serialize into a SHA-256 writer");
-        let digest = Sha256::new()
-            .chain_update(outer_pad)
-            .chain_update(inner.finalize())
-            .finalize();
-        format!("{digest:x}")
+        sign_cursor(&self.key, |inner| {
+            serde_json::to_writer(
+                inner,
+                &(
+                    &self.vault_id,
+                    &self.epoch,
+                    self.subscription,
+                    self.filters,
+                    cursor.position,
+                    cursor.high_water,
+                ),
+            )
+            .expect("cursor claims serialize into a SHA-256 writer");
+        })
     }
+}
+
+pub(super) fn sign_cursor(key: &[u8; 32], write_claims: impl FnOnce(&mut Sha256)) -> String {
+    // HMAC-SHA-256 authenticates the scope, position and purpose of a cursor.
+    let mut inner_pad = [0x36; 64];
+    let mut outer_pad = [0x5c; 64];
+    for (index, byte) in key.iter().enumerate() {
+        inner_pad[index] ^= byte;
+        outer_pad[index] ^= byte;
+    }
+    let mut inner = Sha256::new().chain_update(inner_pad);
+    write_claims(&mut inner);
+    let digest = Sha256::new()
+        .chain_update(outer_pad)
+        .chain_update(inner.finalize())
+        .finalize();
+    format!("{digest:x}")
 }
 
 fn invalid_cursor() -> DomainError {

@@ -24,6 +24,8 @@ mod clock;
 mod context;
 #[path = "store/discovery.rs"]
 mod discovery;
+#[path = "store/files.rs"]
+pub(super) mod files;
 #[path = "store/records.rs"]
 mod records;
 #[path = "store/reviews.rs"]
