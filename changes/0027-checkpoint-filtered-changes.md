@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: audit
+phase: impl
 run: 20261206T043106-81a7edcdca2712f09d2d2aa0
 ---
 
@@ -31,7 +31,11 @@ Filtered changes MUST advance by scanned position through an immutable fixed win
 - `NEXTEST_TEST_THREADS=4 fireweed verify checkpoint-filtered-changes` passed the fail-first gate with Monty 1.7.0. All 155 existing evals passed. The six CV-029 evals failed because the feed rejects nonempty filters, the checked `ctx` module lacks `get_checkpoint`, and the unfiltered reader accepts a legacy checkpoint whose position exceeds the event stream's high water.
 - The evals exercise the existing `VaultStore::dispatch` and checked `cv exec` entry points. Implement dispatch and checked signatures in `src/internal/dispatch.rs`, `src/internal/execute.rs`, and `src/internal/execute/arguments.rs`. The feed reader and receipt transaction are in `src/internal/store/capture.rs`, and item discovery is in `src/internal/store/discovery.rs`. The schema migration entry point is in `src/internal/store.rs`. These files are implementation-writable and the existing public entry points require no stub.
 - The Rust boundary hook, `cargo fmt --all -- --check`, `cargo clippy --offline --workspace --all-targets -- -D warnings`, and `git diff --check` passed.
+## Audit
+
+No findings; checked CV-029
 ## Provenance
 
 - evals 2026-12-06T04:37:06.354667Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=161 failing=6 passing=155
+- audit 2026-12-06T04:37:26.720745Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
