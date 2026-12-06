@@ -7,7 +7,7 @@ use super::{
     capture::{
         DomainError, Mutation, associate_source, item_ref, json_column, read_item, timestamp,
     },
-    changes, claims, read_identity, reviews, scans, vault_error,
+    changes, claims, read_identity, reviews, scans, scripts, vault_error,
 };
 use crate::{VaultError, VaultErrorKind, dispatch::arguments::item_body_fits};
 
@@ -260,6 +260,10 @@ impl Mutation {
                 expected_revision,
                 body,
             } => revise_guidance(tx, actor, expected_revision, &body),
+            Self::SaveScript {
+                expected_revision,
+                definition,
+            } => scripts::save(tx, actor, expected_revision, definition),
             Self::ReviseItem {
                 id,
                 expected_revision,

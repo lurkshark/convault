@@ -110,6 +110,12 @@ Read-authorized file views MUST expose stable item paths, exact historical revis
 ### CV-033
 Read-authorized lexical search MUST return bounded current exact references and excerpts, support kind filtering and disclose truncated excerpts and additional results.
 
+### CV-034
+Saved scripts MUST have immutable source revisions, compare-and-swap edits, reserved builtins, bounded discovery, and a declaration of capabilities no greater than those of the work-authorized save invocation.
+
+### CV-035
+An explicit named invocation MUST resolve one revision, report it after resolution, validate bound args, and run in the ordinary fresh session with the intersection of caller grants and script ceiling. Catalog reads and saves do not execute source.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -267,3 +273,17 @@ guidance flag compares the current and claim-time guidance revisions.
 - virtual-file-reads: A text cursor supplies the starting position, so an explicit `start_line` with a cursor is invalid. Slice limits must be positive, and a byte budget too small for the next whole UTF-8 character returns `BUDGET_EXCEEDED`.
 
 - virtual-file-reads: Lexical matching is case-sensitive. Search returns one hit per item in item ID order and takes the excerpt from the title when both the title and body match.
+
+- save-and-run-scripts: Script aliases begin with an ASCII lowercase letter and contain at most 64 bytes of ASCII lowercase letters, digits, dots, hyphens, and underscores. `worker.next` and `planner.inbox` are read-only catalog entries at application revision 1, and saving either alias returns `VALIDATION_ERROR`.
+
+- save-and-run-scripts: `save_script` uses the ordinary actor-scoped `request_id` receipt contract, with `max_capabilities` treated as a set. A stale save returns `REVISION_CONFLICT` with `details.current_revision` (zero for an absent alias), and missing definitions or revisions return `NOT_FOUND`.
+
+- save-and-run-scripts: `list_scripts` uses the ordinary bounded `{items, next_cursor, truncated}` page with a default limit of 50 and a maximum of 200 entries. Each entry exposes the current definition, and a page including its callback envelope fits within 1 MiB of compact JSON.
+
+- save-and-run-scripts: The virtual file adapter lists `/scripts/index.md` and `/scripts/<alias>.py` under `/scripts/*` and links the scripts index from `/index.md`. A source path returns the exact Python text and its revision through the ordinary `read_text` slice envelope.
+
+- save-and-run-scripts: A supplied `args_schema` must be a JSON Schema object with root `type: "object"`, at most 8 KiB in compact UTF-8 JSON and at most eight nested schema levels below the root. Each schema node has one `type` from `null`, `boolean`, `integer` (signed 64-bit), `string`, `array`, or `object`. Object nodes may use `properties` (named child schemas), `required` (distinct declared names), and boolean `additionalProperties` (default true). Array nodes use `items` (one child schema). Reject every other keyword or shape at save with `VALIDATION_ERROR`.
+
+- save-and-run-scripts: An omitted or null schema accepts the same plain bound values as inline execution. A schema mismatch returns `VALIDATION_ERROR` before Python starts.
+
+- save-and-run-scripts: A resolved `cv run` reports top-level `alias` and `revision`, including after argument validation, worker selection, typing, or guest failure. An unresolved alias or revision returns `NOT_FOUND` without reporting a resolved revision.

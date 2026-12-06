@@ -6,6 +6,7 @@ use crate::{
     store::{
         CheckpointDefinition, DomainError, Kind, Mutation, MutationRequest, MutationResult, Store,
         files::{Directory, ReadTarget, TextSlice},
+        scripts,
     },
 };
 
@@ -74,6 +75,20 @@ pub(super) fn call(
             request_id,
             mutation,
         } => {
+            if let Mutation::SaveScript { definition, .. } = &mutation
+                && !definition["max_capabilities"]
+                    .as_array()
+                    .expect("validated capability list")
+                    .iter()
+                    .all(|capability| {
+                        capability
+                            .as_str()
+                            .and_then(scripts::grant_named)
+                            .is_some_and(|grant| grants.contains(&grant))
+                    })
+            {
+                return Ok((denied().envelope(), None));
+            }
             return mutated(store.mutate(
                 actor,
                 &request_id,
@@ -138,6 +153,10 @@ pub(super) fn call(
             return queried(store.list_links(&id, &direction, limit, cursor.as_deref()));
         }
         Call::ReadGuidance { revision } => store.read_guidance(revision),
+        Call::ReadScript { alias, revision } => store.read_script(&alias, revision),
+        Call::ListScripts { limit, cursor } => {
+            return queried(store.list_scripts(limit, cursor.as_deref()));
+        }
         Call::ReadText { target, slice } => return queried(store.read_text(&target, &slice)),
         Call::ListPaths {
             directory,
@@ -269,6 +288,9 @@ pub(super) enum Operation {
     ListItems,
     ListLinks,
     ReadGuidance,
+    SaveScript,
+    ReadScript,
+    ListScripts,
     ReadText,
     ListPaths,
     SearchText,
@@ -304,6 +326,9 @@ impl Operation {
             "list_items" => Self::ListItems,
             "list_links" => Self::ListLinks,
             "read_guidance" => Self::ReadGuidance,
+            "save_script" => Self::SaveScript,
+            "read_script" => Self::ReadScript,
+            "list_scripts" => Self::ListScripts,
             "read_text" => Self::ReadText,
             "list_paths" => Self::ListPaths,
             "search_text" => Self::SearchText,
@@ -363,6 +388,7 @@ impl Operation {
             | Self::FinishGoal
             | Self::RecordScan
             | Self::RecordReview
+            | Self::SaveScript
             | Self::PutCheckpoint
             | Self::ReportAttemptEvidence => return VaultGrant::Work,
             _ => return VaultGrant::Read,
@@ -420,6 +446,14 @@ enum Call {
     },
     ReadGuidance {
         revision: Option<i64>,
+    },
+    ReadScript {
+        alias: String,
+        revision: Option<i64>,
+    },
+    ListScripts {
+        limit: usize,
+        cursor: Option<String>,
     },
     ReadText {
         target: ReadTarget,

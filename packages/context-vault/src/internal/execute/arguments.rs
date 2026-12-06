@@ -4,13 +4,15 @@ use serde_json::{Map, Value, json};
 use crate::{
     FixtureErrorKind, FixtureLimit, FixtureLimits,
     limits::{CallBudget, ExecutionError, execution_error_kind},
-    store::{CheckpointDefinition, ClaimAuthority, DomainError, Kind, Mutation},
+    store::{CheckpointDefinition, ClaimAuthority, DomainError, Kind, Mutation, scripts},
 };
 
 use super::{Call, Directory, Operation, ReadTarget, TextSlice};
 
 #[path = "batch.rs"]
 mod batch;
+#[path = "script_schema.rs"]
+mod script_schema;
 pub(super) use batch::validate_input as validate_batch_input;
 pub(crate) use batch::{Batch, charge_result as charge_batch_result};
 
@@ -55,6 +57,19 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::ListItems => (&[], &["filters", "limit", "cursor"]),
         Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
         Operation::ReadGuidance => (&[], &["revision"]),
+        Operation::SaveScript => (
+            &["alias"],
+            &[
+                "expected_revision",
+                "description",
+                "code",
+                "max_capabilities",
+                "request_id",
+                "args_schema",
+            ],
+        ),
+        Operation::ReadScript => (&["alias"], &["revision"]),
+        Operation::ListScripts => (&[], &["limit", "cursor"]),
         Operation::ReadText => (
             &["path"],
             &["start_line", "max_lines", "max_bytes", "cursor"],
@@ -321,6 +336,14 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         Operation::ReadGuidance => Ok(Call::ReadGuidance {
             revision: args.revision()?,
         }),
+        Operation::ReadScript => Ok(Call::ReadScript {
+            alias: args.script_alias()?,
+            revision: args.revision()?,
+        }),
+        Operation::ListScripts => Ok(Call::ListScripts {
+            limit: args.page_limit()?,
+            cursor: args.cursor()?,
+        }),
         Operation::ReadText => read_text(args),
         Operation::ListPaths => {
             let pattern = args.0.remove("pattern").unwrap_or_else(|| json!("/*"));
@@ -415,6 +438,7 @@ fn parse_mutation(operation: Operation, mut args: Arguments) -> Result<Mutation,
         Operation::CreateItem => create(args),
         Operation::SetState => set_state(args),
         Operation::ReviseItem => revise(args),
+        Operation::SaveScript => save_script(args),
         Operation::ReviseGuidance => {
             let Value::String(body) = args.take("body") else {
                 return Err(invalid("guidance body must be a string"));
@@ -450,6 +474,43 @@ fn parse_mutation(operation: Operation, mut args: Arguments) -> Result<Mutation,
         Operation::PutCheckpoint => put_checkpoint(args),
         _ => Err(invalid("expected a mutation operation")),
     }
+}
+
+fn save_script(mut args: Arguments) -> Result<Mutation, DomainError> {
+    let alias = args.script_alias()?;
+    if scripts::is_reserved(&alias) {
+        return Err(invalid("builtin script aliases are reserved"));
+    }
+    let expected_revision = args
+        .take("expected_revision")
+        .as_i64()
+        .filter(|revision| *revision >= 0)
+        .ok_or_else(|| invalid("expected_revision must be a nonnegative integer"))?;
+    let Value::String(description) = args.take("description") else {
+        return Err(invalid("script description must be a string"));
+    };
+    let Value::String(code) = args.take("code") else {
+        return Err(invalid("script code must be a string"));
+    };
+    if code.len() > FixtureLimits::default().max_source_bytes {
+        return Err(invalid("script source exceeds 64 KiB"));
+    }
+    let max_capabilities = canonical_set(args.take("max_capabilities"), 3, |value| {
+        value.as_str().and_then(scripts::grant_named).is_some()
+    })?;
+    let args_schema = args.take("args_schema");
+    if !script_schema::validate(&args_schema, None) {
+        return Err(invalid(
+            "args_schema must use the supported object schema subset within 8 KiB and eight levels",
+        ));
+    }
+    Ok(Mutation::SaveScript {
+        expected_revision,
+        definition: json!({
+            "alias": alias, "description": description, "code": code,
+            "max_capabilities": max_capabilities, "args_schema": args_schema,
+        }),
+    })
 }
 
 fn get_source_progress(args: Arguments) -> Result<Call, DomainError> {
@@ -776,6 +837,14 @@ impl Arguments {
             return Err(invalid("expected a Task ID"));
         }
         Ok(id.as_str().expect("validated Task ID").into())
+    }
+
+    fn script_alias(&mut self) -> Result<String, DomainError> {
+        let alias = self.required_string("alias")?;
+        if !scripts::valid_alias(&alias) {
+            return Err(invalid("invalid script alias"));
+        }
+        Ok(alias)
     }
 
     fn revision(&mut self) -> Result<Option<i64>, DomainError> {

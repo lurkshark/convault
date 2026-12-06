@@ -275,6 +275,10 @@ pub(crate) enum Mutation {
         expected_revision: i64,
         body: String,
     },
+    SaveScript {
+        expected_revision: i64,
+        definition: Value,
+    },
     ClaimNextTask {
         capabilities: Value,
         goal_id: Option<String>,
@@ -345,6 +349,7 @@ impl Mutation {
                 | Self::RecordScan { .. }
                 | Self::RecordReview { .. }
                 | Self::PutCheckpoint { .. }
+                | Self::SaveScript { .. }
         )
     }
 
@@ -354,6 +359,7 @@ impl Mutation {
             Self::ReviseItem { .. } => "revise_item",
             Self::SetState { .. } => "set_state",
             Self::ReviseGuidance { .. } => "revise_guidance",
+            Self::SaveScript { .. } => "save_script",
             Self::ClaimNextTask { .. } => "claim_next_task",
             Self::RenewClaim { .. } => "renew_claim",
             Self::ReleaseClaim { .. } => "release_claim",
@@ -414,6 +420,14 @@ impl Mutation {
                 expected_revision,
                 body,
             } => json!({"expected_revision": expected_revision, "body": body}),
+            Self::SaveScript {
+                expected_revision,
+                definition,
+            } => {
+                let mut arguments = definition.clone();
+                arguments["expected_revision"] = json!(expected_revision);
+                arguments
+            }
             Self::ClaimNextTask {
                 capabilities,
                 goal_id,

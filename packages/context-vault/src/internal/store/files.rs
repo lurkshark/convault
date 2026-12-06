@@ -7,20 +7,26 @@ use super::{
     changes::sign_cursor,
     discovery::{LIST_ITEMS_BYTE_BUDGET, QueryResult},
     records::{Kind, read_guidance},
+    scripts,
 };
 use crate::{VaultError, dispatch::arguments::is_item_id};
 
 const ROOT_INDEX: &str = "/index.md";
 const GUIDANCE: &str = "/guidance.md";
+const SCRIPTS_INDEX: &str = "/scripts/index.md";
 const MAX_EXCERPT_BYTES: usize = 1024;
 // A UTF-8 text byte can require up to six bytes in the callback's JSON string.
 const MAX_TEXT_BYTES: usize = LIST_ITEMS_BYTE_BUDGET / 6;
 const KIND_PATHS: &str = "SELECT ?1 || '/' || id || '.md' FROM current_items
      WHERE id GLOB ?2 ORDER BY id LIMIT ?3 OFFSET ?4";
+const SCRIPT_PATHS: &str = "SELECT ?1 || '/' || alias || '.py' FROM (
+     SELECT alias FROM current_scripts UNION ALL SELECT value FROM json_each(?2)
+     ) ORDER BY alias LIMIT ?3 OFFSET ?4";
 
 pub(crate) enum ReadTarget {
     Index(Directory),
     Guidance,
+    Script(String),
     Current {
         kind: Kind,
         id: String,
@@ -38,6 +44,14 @@ impl ReadTarget {
         match (parts.next(), parts.next(), parts.next(), parts.next()) {
             (Some("index.md"), None, None, None) => Ok(Self::Index(Directory::Root)),
             (Some("guidance.md"), None, None, None) => Ok(Self::Guidance),
+            (Some("scripts"), Some("index.md"), None, None) => Ok(Self::Index(Directory::Scripts)),
+            (Some("scripts"), Some(file), None, None) => {
+                let alias = file
+                    .strip_suffix(".py")
+                    .filter(|alias| scripts::valid_alias(alias))
+                    .ok_or_else(invalid_path)?;
+                Ok(Self::Script(alias.into()))
+            }
             (Some("history"), Some(id), Some(file), None) if is_item_id(id) => {
                 let revision = file
                     .strip_suffix(".md")
@@ -80,6 +94,7 @@ impl ReadTarget {
         match self {
             Self::Index(directory) => directory.index_path(),
             Self::Guidance => GUIDANCE.into(),
+            Self::Script(alias) => format!("/scripts/{alias}.py"),
             Self::Current { kind, id } => format!("/{kind}s/{id}.md", kind = kind.name()),
             Self::History { id, revision, .. } => format!("/history/{id}/{revision}.md"),
         }
@@ -90,6 +105,7 @@ impl ReadTarget {
 pub(crate) enum Directory {
     Root,
     Kind(Kind),
+    Scripts,
 }
 
 impl Directory {
@@ -100,6 +116,7 @@ impl Directory {
         let dir = pattern.strip_suffix("/*").ok_or_else(invalid_path)?;
         let mut parts = path_components(dir)?;
         match (parts.next(), parts.next()) {
+            (Some("scripts"), None) => Ok(Self::Scripts),
             (Some(name), None) if let Some(kind) = directory_kind(name) => Ok(Self::Kind(kind)),
             _ => Err(DomainError::not_found()),
         }
@@ -109,6 +126,15 @@ impl Directory {
         match self {
             Self::Root => ROOT_INDEX.into(),
             Self::Kind(kind) => format!("/{}s/index.md", kind.name()),
+            Self::Scripts => SCRIPTS_INDEX.into(),
+        }
+    }
+
+    fn path_query(self) -> (&'static str, String, String) {
+        match self {
+            Self::Kind(kind) => (KIND_PATHS, directory_path(kind), kind_glob(kind)),
+            Self::Scripts => (SCRIPT_PATHS, "/scripts".into(), scripts::builtin_aliases()),
+            Self::Root => unreachable!("the root index uses fixed paths"),
         }
     }
 }
@@ -178,6 +204,24 @@ impl Store {
                 return Ok(result);
             }
             ReadTarget::Guidance => read_guidance(&tx, position.revision)?,
+            ReadTarget::Script(alias) => {
+                let definition = scripts::read(&tx, alias, position.revision)?;
+                tx.commit()?;
+                let Some(definition) = definition else {
+                    return Ok(Err(DomainError::not_found()));
+                };
+                let lines = definition["code"]
+                    .as_str()
+                    .expect("stored Python source")
+                    .split_inclusive('\n')
+                    .skip((position.line - 1) as usize);
+                return page.render(
+                    lines.map(Ok),
+                    &path,
+                    definition["revision"].as_i64(),
+                    &scope,
+                );
+            }
             ReadTarget::Current { id, .. } => read_item(&tx, id, position.revision)?,
             ReadTarget::History { id, revision, .. } => read_item(&tx, id, Some(*revision))?,
         };
@@ -225,12 +269,13 @@ impl Store {
                 offset,
                 limit,
             )?,
-            Directory::Kind(kind) => {
-                let mut query = tx.prepare(KIND_PATHS)?;
+            Directory::Kind(_) | Directory::Scripts => {
+                let (sql, directory_path, selector) = directory.path_query();
+                let mut query = tx.prepare(sql)?;
                 let rows = query.query_map(
                     params![
-                        directory_path(kind),
-                        kind_glob(kind),
+                        directory_path,
+                        selector,
                         limit as i64 + 1,
                         (offset - 1).max(0)
                     ],
@@ -394,18 +439,24 @@ impl TextPage {
                         Kind::ALL
                             .into_iter()
                             .map(|kind| index_link(&Directory::Kind(kind).index_path())),
-                    );
+                    )
+                    .chain(std::iter::once(index_link(SCRIPTS_INDEX)));
                 let lines = lines.skip((self.position.line - 1) as usize);
                 self.render(lines.map(Ok), path, None, scope)
             }
-            Directory::Kind(kind) => {
-                let heading =
-                    (self.position.line == 1).then(|| Ok(format!("# {}s\n", kind.name())));
-                let mut query = db.prepare(KIND_PATHS)?;
+            Directory::Kind(_) | Directory::Scripts => {
+                let heading = (self.position.line == 1).then(|| {
+                    Ok(match directory {
+                        Directory::Kind(kind) => format!("# {}s\n", kind.name()),
+                        _ => "# Scripts\n".into(),
+                    })
+                });
+                let (sql, directory_path, selector) = directory.path_query();
+                let mut query = db.prepare(sql)?;
                 let rows = query.query_map(
                     params![
-                        directory_path(kind),
-                        kind_glob(kind),
+                        directory_path,
+                        selector,
                         self.lines_left.saturating_add(1),
                         (self.position.line - 2).max(0)
                     ],
