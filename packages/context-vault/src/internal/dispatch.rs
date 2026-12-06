@@ -138,10 +138,14 @@ fn queried(
     result: Result<Result<Value, DomainError>, VaultError>,
 ) -> Result<(Value, Option<MutationReceipt>), ExecutionFailure> {
     match result {
-        Ok(Ok(value)) => Ok((json!({"ok": true, "value": value, "receipt": null}), None)),
+        Ok(Ok(value)) => Ok((read_envelope(value), None)),
         Ok(Err(error)) => Ok((error.envelope(), None)),
         Err(error) => store_error(error),
     }
+}
+
+pub(super) fn read_envelope(value: Value) -> Value {
+    json!({"ok": true, "value": value, "receipt": null})
 }
 
 fn denied() -> DomainError {

@@ -86,6 +86,9 @@ Task context MUST fit the smaller of the requested byte budget and 256 KiB, incl
 ### CV-025
 Completing a Task or Goal MUST enforce the 256 KiB UTF-8 limit on the resulting canonical body, including its generated heading. A body exactly at the limit succeeds. Overflow returns VALIDATION_ERROR and leaves state, claim, history, feed and receipt untouched.
 
+### CV-026
+A new worker coordination mutation MUST only commit if its successful response and receipt lookup fit the fixed host callback byte budget. Oversized serialized replies return BUDGET_EXCEEDED before committing any effects. A smaller valid retry can commit and recover its exact result. Previously stored receipts retain their original values.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.

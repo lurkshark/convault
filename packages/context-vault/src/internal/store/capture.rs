@@ -11,7 +11,8 @@ use super::{
 };
 use crate::{
     ExecutionFault, MutationReceipt, VaultError, VaultErrorKind, VaultGrant,
-    dispatch::arguments::parse_legacy_mutation,
+    dispatch::{arguments::parse_legacy_mutation, read_envelope},
+    limits::callback_reply_fits,
 };
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
@@ -297,6 +298,22 @@ pub(crate) struct ClaimAuthority {
 }
 
 impl Mutation {
+    fn is_worker_coordination(&self) -> bool {
+        matches!(
+            self,
+            Self::ClaimNextTask { .. }
+                | Self::RenewClaim { .. }
+                | Self::ReleaseClaim { .. }
+                | Self::SetState {
+                    revoke_claim: true,
+                    ..
+                }
+                | Self::ReportAttemptEvidence { .. }
+                | Self::CompleteTask { .. }
+                | Self::FinishGoal { .. }
+        )
+    }
+
     fn operation(&self) -> &'static str {
         match self {
             Self::CreateItem { .. } => "create_item",
@@ -645,10 +662,32 @@ impl Store {
             return Ok(result);
         }
 
+        let check_reply_budget = mutation.is_worker_coordination();
         let (value, seq) = match mutation.stage(&tx, actor)? {
             Ok(staged) => staged,
             Err(error) => return Ok(MutationResult::Rejected(error)),
         };
+        let stored = StoredReceipt {
+            value,
+            grant,
+            receipt: MutationReceipt {
+                request_id: request_id.into(),
+                operation: operation.into(),
+                replayed: false,
+                changed: seq.is_some(),
+                commit_seq: seq.map(|seq| seq as u64),
+            },
+        };
+        if check_reply_budget
+            && !(callback_reply_fits(&stored.envelope())
+                && callback_reply_fits(&read_envelope(stored.as_value())))
+        {
+            tx.rollback()?;
+            return Ok(MutationResult::Rejected(DomainError::new(
+                "BUDGET_EXCEEDED",
+                "mutation or receipt lookup reply exceeds the host callback byte budget",
+            )));
+        }
         tx.execute(
             "INSERT INTO mutation_receipts (actor, request_id, operation, fingerprint, value, commit_seq, grant)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -657,7 +696,7 @@ impl Store {
                 request_id,
                 operation,
                 fingerprint,
-                value.to_string(),
+                stored.value.to_string(),
                 seq,
                 if grant == VaultGrant::Policy { "policy" } else { "work" },
             ],
@@ -685,17 +724,7 @@ impl Store {
                 "mutation reply was lost after dispatch".into(),
             ));
         }
-        Ok(MutationResult::Success(StoredReceipt {
-            value,
-            grant,
-            receipt: MutationReceipt {
-                request_id: request_id.into(),
-                operation: operation.into(),
-                replayed: false,
-                changed: seq.is_some(),
-                commit_seq: seq.map(|seq| seq as u64),
-            },
-        }))
+        Ok(MutationResult::Success(stored))
     }
 }
 
