@@ -45,7 +45,8 @@ and each context pack's `omissions` identify work left to inspect.
   while `latest_complete` preserves earlier known complete coverage. A
   summary's `definition_compatible` flag requires the current active
   exact Source revision. A null summary means no matching stored scan.
-  Each stream uses one `get_source_progress(include_scans=True)` read.
+  Each stream uses one `get_source_progress(include_scans=True)` read. The
+  section check time is null if the page has no successful stream reads.
 - **Goals** contain exact listed and checked refs, the Goal context snapshot
   watermark and check time, and all-Task state and claim totals. A failed
   context read returns null totals and an error alongside the listed ref.
@@ -63,9 +64,11 @@ and each context pack's `omissions` identify work left to inspect.
   and per-profile missing capability candidates. Inspect the Goal's Task
   details for time delays, unmet dependencies, holds, claims and blocker
   text. Dispatch and capacity remain runner decisions.
-- **Concerns** carry current exact refs, selected linked Goal refs and
-  context omissions. For deeper inspection, read Concern context, authored
-  links and review history. **Due reviews** uses the bounded `list_reviews`
+- **Concerns** use `get_context(concern_id, summary=True)` for exact
+  current refs, check times and compact linked Goal refs and states. Link
+  selection uses a separate byte budget for metadata and reports omitted
+  links explicitly. Use the full Concern context, authored links and review
+  history for deeper inspection. **Due reviews** uses the bounded `list_reviews`
   page and its existing cutoff and supersession rules. Its review facts
   retain the exact historical Concern refs on which the decisions were made.
 

@@ -26,7 +26,7 @@ refs for revalidation.
 | `get_source_progress` (CV-043) | The optional `include_scans` projection adds the current Source ref and state plus distinct latest-scan and latest-complete summaries for the normalized scope. Each summary retains its exact Source revision and reports whether it matches the current active definition. The default checkpoint read and saved scan receipts retain their original fields. |
 | `get_context` (CV-044) | Goal context adds exact totals across all owned Tasks, live and expired claim counts, and bounded Task, attempt, result and blocker details within one snapshot. A Task context read also exposes the blocker for its current blocking interval. SQLite schema version 14 stores authored blocking transition notes alongside the existing attempt-close notes. |
 | `peek_next_task` (CV-018, CV-045) | Reuses the eligibility and ordering shared with claiming. The optional `summary` projection returns a compact candidate or null, the exact Goal ref when available, and the check time. The brief calls it once per selected actual profile and Goal. |
-| `list_items`, Concern `get_context`, `list_reviews` (CV-029, CV-031, CV-045) | Reuses active list cursors, current Concern context and linked Goal refs, and the due-cutoff and supersession rules. The brief carries separate Goal, Concern and review cursors. |
+| `list_items`, Concern `get_context`, `list_reviews` (CV-029, CV-031, CV-045) | Reuses active list cursors, current Concern context and linked Goal refs, and the due-cutoff and supersession rules. The brief carries separate Goal, Concern and review cursors. CV-046 adds `get_context(summary=True)` for exact Concern and Goal refs with a check time and link omission count. |
 | `read_guidance`, `cv run` (CV-010, CV-034, CV-035, CV-045) | Reuses the complete versioned guidance and the saved-script catalog. `with_check_time` adds a timestamp on request to guidance and the list and review pages. |
 
 ### Bounded, read-only CLI results
@@ -53,6 +53,10 @@ refs for revalidation.
   `read,work,policy`. All three calls returned `CAPABILITY_DENIED`. The
   reads and probe left receipts, semantic events, checkpoint and Task state
   unchanged. The invocation without `read` returned an authorization error.
+- During pre-PR review, the brief returned the current exact Goal link
+  with 90,000-byte Markdown bodies on both records. A smaller summary
+  budget reported the omitted link. A Source page with only a failed read
+  reported a null section check time and marked the scope unexamined.
 
 The [CLI contract and example](handoff/docs/08-coordination-brief.md) describe
 selection limits and continuations. The scheduled runner and its lifecycle
@@ -60,14 +64,14 @@ are the M6 deliverable.
 
 ### Verification
 
-Fireweed archived CV-043, CV-044 and CV-045 after fail-first evals,
+Fireweed archived CV-043 through CV-046 after fail-first evals,
 independent audits and passing implementation gates. The final
-implementation gate ran 218 evals, including six focused M5 evals, with
-zero failures or skips. The standalone M5 filter also passed all six. The
+implementation gate ran 220 evals, including eight focused M5 evals, with
+zero failures or skips. The standalone M5 filter also passed all eight. The
 guidance-only CLI smoke returned the full nonempty revision 2 document,
 labeled all optional sections omitted and returned no receipts.
 
-`fireweed ci origin/main..HEAD` passed on `cff0601`, including the doctor
+`fireweed ci origin/main..HEAD` passed on `def9442`, including the doctor
 canaries. Fireweed reported C17 and C19 specification length warnings.
 
 Verification ran on macOS 26.5.1 (25F80), arm64, with Rust/Cargo 1.98.0,
@@ -81,7 +85,7 @@ Run just the M5 CLI evals with the installed worker bound explicitly:
 
 ```sh
 MONTY_BINARY=/absolute/path/to/monty cargo nextest run --locked --offline \
-  -p context-vault -E 'test(/test_cv_04[345]/)'
+  -p context-vault -E 'test(/test_cv_04[3456]/)'
 ```
 
 ## M4 gate

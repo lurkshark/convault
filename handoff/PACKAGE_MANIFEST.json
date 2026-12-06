@@ -36,8 +36,8 @@
     },
     {
       "path": "contracts/context_api.pyi",
-      "bytes": 4607,
-      "sha256": "2dc5713406d0b57a9891bc636f97992b2fa67ff8ee49f442550e2472f090d24d"
+      "bytes": 4630,
+      "sha256": "07c5c03961a49e7196c8f4b49d928f53677d0dfe9db0059b9b251e0400a7c63c"
     },
     {
       "path": "contracts/record.schema.json",
@@ -86,8 +86,8 @@
     },
     {
       "path": "docs/08-coordination-brief.md",
-      "bytes": 4904,
-      "sha256": "615f00d9924433fdd5448b5f521790ef8153f28473359bda87979d2a5f7124ec"
+      "bytes": 5132,
+      "sha256": "185fae98cdbaa633b88bc7c29fffcb8d6d89eb0dba228c1284098a68c52287da"
     },
     {
       "path": "examples/README.md",
