@@ -1,6 +1,9 @@
 ---
+eval_fix:
+    - CV-022
 module: context-vault
-eval_fix: [CV-022]
+phase: audit
+run: 20261206T022521-8567866deddb6ac9f4db6823
 ---
 
 ## Motivation
@@ -18,3 +21,13 @@ In the successor's exact-context eval, assert the first claim's task_ref equals 
 ## Removed
 
 ## Decisions
+
+## Notes
+
+`cargo nextest run --offline --locked --workspace` passed all 126 tests with
+Monty 1.7.0. `cargo clippy --all-targets --offline --locked -- -D warnings`
+also passed.
+## Provenance
+
+- evals 2026-12-06T02:26:53.629187Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=126 failing=0 passing=126
+

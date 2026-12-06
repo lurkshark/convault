@@ -424,6 +424,7 @@ async fn test_cv_022_successor_reads_predecessor_claim_time_bytes_from_pack_pins
     let guidance = write_guidance(&case, guidance_body, "original-draft-policy").await;
     let first = worker_next(&case, OLD, "read,work", &next_args("original"), START).await;
     let first = executable(&first);
+    assert_eq!(first["task_ref"], exact(&task, 2));
     let first_task = json!({"ref": first["task_ref"], "item": first["task"]});
     let annotated = revise(
         &case,
