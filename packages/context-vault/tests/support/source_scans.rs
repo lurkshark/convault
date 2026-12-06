@@ -943,6 +943,15 @@ ctx.get_source_progress(args["source_id"], stream=args["stream"], purpose=args["
     assert_eq!(current["latest_scan"]["scan_id"], partial["scan_id"]);
     assert_eq!(current["latest_scan"]["outcome"], "partial");
     assert_eq!(
+        current["latest_scan"]["recorded_at"],
+        partial["recorded_at"]
+    );
+    assert_eq!(current["latest_scan"]["source_ref"], source["ref"]);
+    assert_eq!(
+        current["latest_complete"]["coverage"],
+        first["report"]["coverage"]
+    );
+    assert_eq!(
         current["latest_scan"]["coverage"],
         "First provider page only"
     );
@@ -957,6 +966,15 @@ ctx.get_source_progress(args["source_id"], stream=args["stream"], purpose=args["
     assert_eq!(current["source_state"], "active");
     assert!(current["checked_at"].as_str().unwrap().ends_with('Z'));
     assert_progress(&current, &scope, &source["ref"], 1, json!("acknowledged"));
+
+    let mut unavailable = scan(&source, "coverage-unavailable", json!([]));
+    unavailable["report"]["outcome"] = json!("unavailable");
+    let failed = record(&case, ACTOR, &unavailable)["value"].clone();
+    let after = case.ok(EDITOR, &[Read], coverage, &scope).await;
+    assert_eq!(after["latest_scan"]["scan_id"], failed["scan_id"]);
+    assert_eq!(after["latest_scan"]["outcome"], "unavailable");
+    assert_eq!(after["latest_complete"], current["latest_complete"]);
+    assert_progress(&after, &scope, &source["ref"], 1, json!("acknowledged"));
 
     let edited = case
         .ok(
