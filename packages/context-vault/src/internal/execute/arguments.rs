@@ -4,10 +4,12 @@ use serde_json::{Map, Value, json};
 use crate::{
     FixtureLimits,
     limits::CallBudget,
-    store::{DomainError, Kind, Mutation},
+    store::{ClaimAuthority, DomainError, Kind, Mutation},
 };
 
 use super::{Call, Operation};
+
+const MAX_AUTHORED_BODY_BYTES: usize = 256 * 1024;
 
 fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'static str]) {
     match operation {
@@ -53,6 +55,29 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
             &["capabilities", "request_id", "goal_id", "lease_seconds"],
         ),
         Operation::GetClaimStatus => (&["task_id", "attempt_id"], &[]),
+        Operation::RenewClaim => (
+            &["task_id"],
+            &["attempt_id", "token", "request_id", "lease_seconds"],
+        ),
+        Operation::ReleaseClaim => (
+            &["task_id"],
+            &["attempt_id", "token", "disposition", "note", "request_id"],
+        ),
+        Operation::CompleteTask => (
+            &["task_id"],
+            &[
+                "attempt_id",
+                "token",
+                "expected_revision",
+                "result_note",
+                "result_refs",
+                "request_id",
+            ],
+        ),
+        Operation::ReportAttemptEvidence => (
+            &["task_id"],
+            &["attempt_id", "evidence_refs", "note", "request_id"],
+        ),
         Operation::GetReceipt => (&["request_id"], &[]),
         Operation::Changes => (
             &["subscription"],
@@ -213,16 +238,22 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             })
         }
         Operation::PeekNextTask | Operation::ClaimNextTask => select_task(operation, args),
-        Operation::GetClaimStatus => {
-            let task_id = args.take("task_id");
-            if !id_of_kind(&task_id, Kind::Task) {
-                return Err(invalid("expected a Task ID"));
-            }
-            Ok(Call::GetClaimStatus {
-                task_id: task_id.as_str().expect("validated Task ID").into(),
-                attempt_id: args.required_string("attempt_id")?,
-            })
+        Operation::GetClaimStatus => Ok(Call::GetClaimStatus {
+            task_id: args.task_id()?,
+            attempt_id: args.required_string("attempt_id")?,
+        }),
+        Operation::RenewClaim | Operation::ReleaseClaim | Operation::CompleteTask => {
+            settle_attempt(operation, args)
         }
+        Operation::ReportAttemptEvidence => Ok(Call::Mutate {
+            request_id: args.required_string("request_id")?,
+            mutation: Mutation::ReportAttemptEvidence {
+                task_id: args.task_id()?,
+                attempt_id: args.required_string("attempt_id")?,
+                evidence_refs: exact_refs(args.take("evidence_refs"), None)?,
+                note: args.required_string("note")?,
+            },
+        }),
         Operation::GetReceipt => Ok(Call::GetReceipt {
             request_id: args.required_string("request_id")?,
         }),
@@ -247,17 +278,62 @@ fn select_task(operation: Operation, mut args: Arguments) -> Result<Call, Domain
             goal_id,
         });
     }
-    let lease_seconds = args.integer_or_default("lease_seconds", 600)?;
-    if !(60..=3600).contains(&lease_seconds) {
-        return Err(invalid("lease_seconds must be from 60 to 3600"));
-    }
     Ok(Call::Mutate {
         request_id: args.required_string("request_id")?,
         mutation: Mutation::ClaimNextTask {
             capabilities,
             goal_id,
-            lease_seconds,
+            lease_seconds: args.lease_seconds()?,
         },
+    })
+}
+
+fn settle_attempt(operation: Operation, mut args: Arguments) -> Result<Call, DomainError> {
+    let request_id = args.required_string("request_id")?;
+    let claim = ClaimAuthority {
+        task_id: args.task_id()?,
+        attempt_id: args.required_string("attempt_id")?,
+        token: args.required_string("token")?,
+    };
+    let mutation = match operation {
+        Operation::RenewClaim => Mutation::RenewClaim {
+            claim,
+            lease_seconds: args.lease_seconds()?,
+        },
+        Operation::ReleaseClaim => {
+            let disposition = args.required_string("disposition")?;
+            if !matches!(disposition.as_str(), "ready" | "blocked") {
+                return Err(invalid("disposition must be ready or blocked"));
+            }
+            let note = args.required_string("note")?;
+            if note.trim().is_empty() || note.len() > 2048 {
+                return Err(invalid(
+                    "release note must be nonblank and at most 2048 bytes",
+                ));
+            }
+            Mutation::ReleaseClaim {
+                claim,
+                disposition,
+                note,
+            }
+        }
+        Operation::CompleteTask => {
+            let result_note = args.required_string("result_note")?;
+            if result_note.len() > MAX_AUTHORED_BODY_BYTES {
+                return Err(invalid("result note exceeds the authored body limit"));
+            }
+            Mutation::CompleteTask {
+                claim,
+                expected_revision: args.expected_revision()?,
+                result_note,
+                result_refs: exact_refs(args.take("result_refs"), None)?,
+            }
+        }
+        _ => unreachable!("only claim settlement operations use this parser"),
+    };
+    Ok(Call::Mutate {
+        request_id,
+        mutation,
     })
 }
 
@@ -315,6 +391,14 @@ impl Arguments {
         Ok(id)
     }
 
+    fn task_id(&mut self) -> Result<String, DomainError> {
+        let id = self.take("task_id");
+        if !id_of_kind(&id, Kind::Task) {
+            return Err(invalid("expected a Task ID"));
+        }
+        Ok(id.as_str().expect("validated Task ID").into())
+    }
+
     fn revision(&mut self) -> Result<Option<i64>, DomainError> {
         match self.take("revision") {
             Value::Null => Ok(None),
@@ -331,6 +415,14 @@ impl Arguments {
             None => Ok(default),
             Some(value) => value.as_i64().ok_or_else(|| invalid("expected an integer")),
         }
+    }
+
+    fn lease_seconds(&mut self) -> Result<i64, DomainError> {
+        let lease_seconds = self.integer_or_default("lease_seconds", 600)?;
+        if !(60..=3600).contains(&lease_seconds) {
+            return Err(invalid("lease_seconds must be from 60 to 3600"));
+        }
+        Ok(lease_seconds)
     }
 
     fn page_limit(&mut self) -> Result<usize, DomainError> {
@@ -442,9 +534,14 @@ fn set_state(mut args: Arguments) -> Result<Call, DomainError> {
     if !kind.valid_state(&state) {
         return Err(invalid("invalid state for item kind"));
     }
-    let note = args.0.remove("note").unwrap_or_else(|| json!(""));
-    if !note.is_string()
-        || args.0.remove("revoke_claim").unwrap_or(json!(false)) != false
+    let Value::String(note) = args.0.remove("note").unwrap_or_else(|| json!("")) else {
+        return Err(invalid("state change note must be a string"));
+    };
+    let Value::Bool(revoke_claim) = args.0.remove("revoke_claim").unwrap_or(json!(false)) else {
+        return Err(invalid("revoke_claim must be a boolean"));
+    };
+    if (revoke_claim
+        && (kind != Kind::Task || !matches!(state.as_str(), "ready" | "blocked" | "cancelled")))
         || args.0.remove("reconcile").unwrap_or(json!(false)) != false
     {
         return Err(invalid("invalid state change options"));
@@ -466,6 +563,7 @@ fn set_state(mut args: Arguments) -> Result<Call, DomainError> {
             state,
             note,
             replacement_ref,
+            revoke_claim,
         },
     })
 }
@@ -479,7 +577,7 @@ fn authored_title(value: Value) -> Result<Value, DomainError> {
 fn authored_body(value: Value) -> Result<Value, DomainError> {
     value
         .as_str()
-        .is_some_and(|text| !text.is_empty() && text.len() <= 256 * 1024)
+        .is_some_and(|text| !text.is_empty() && text.len() <= MAX_AUTHORED_BODY_BYTES)
         .then_some(value)
         .ok_or_else(|| invalid("invalid item body"))
 }
@@ -589,8 +687,7 @@ fn authored_fields(kind: Kind, value: Value) -> Result<Value, DomainError> {
             }
             "basis" | "concern_refs" => {
                 let target = (key == "concern_refs").then_some(Kind::Concern);
-                *value =
-                    canonical_set(value.take(), 200, |entry| exact_ref(entry, target).is_ok())?;
+                *value = exact_refs(value.take(), target)?;
                 true
             }
             _ => false,
@@ -625,6 +722,10 @@ fn exact_ref(value: &Value, kind: Option<Kind>) -> Result<(), DomainError> {
     } else {
         Err(invalid("invalid exact item reference"))
     }
+}
+
+fn exact_refs(value: Value, kind: Option<Kind>) -> Result<Value, DomainError> {
+    canonical_set(value, 200, |entry| exact_ref(entry, kind).is_ok())
 }
 
 fn positive_revision(value: &Value) -> Result<i64, DomainError> {

@@ -247,8 +247,9 @@ pub(crate) enum Mutation {
         id: String,
         expected_revision: i64,
         state: String,
-        note: Value,
+        note: String,
         replacement_ref: Value,
+        revoke_claim: bool,
     },
     ReviseGuidance {
         expected_revision: i64,
@@ -259,6 +260,33 @@ pub(crate) enum Mutation {
         goal_id: Option<String>,
         lease_seconds: i64,
     },
+    RenewClaim {
+        claim: ClaimAuthority,
+        lease_seconds: i64,
+    },
+    ReleaseClaim {
+        claim: ClaimAuthority,
+        disposition: String,
+        note: String,
+    },
+    CompleteTask {
+        claim: ClaimAuthority,
+        expected_revision: i64,
+        result_note: String,
+        result_refs: Value,
+    },
+    ReportAttemptEvidence {
+        task_id: String,
+        attempt_id: String,
+        evidence_refs: Value,
+        note: String,
+    },
+}
+
+pub(crate) struct ClaimAuthority {
+    pub task_id: String,
+    pub attempt_id: String,
+    pub token: String,
 }
 
 impl Mutation {
@@ -269,6 +297,10 @@ impl Mutation {
             Self::SetState { .. } => "set_state",
             Self::ReviseGuidance { .. } => "revise_guidance",
             Self::ClaimNextTask { .. } => "claim_next_task",
+            Self::RenewClaim { .. } => "renew_claim",
+            Self::ReleaseClaim { .. } => "release_claim",
+            Self::CompleteTask { .. } => "complete_task",
+            Self::ReportAttemptEvidence { .. } => "report_attempt_evidence",
         }
     }
 
@@ -310,10 +342,11 @@ impl Mutation {
                 state,
                 note,
                 replacement_ref,
+                revoke_claim,
             } => json!({
                 "item_id": id, "expected_revision": expected_revision, "state": state,
                 "note": note, "replacement_ref": replacement_ref,
-                "revoke_claim": false, "reconcile": false,
+                "revoke_claim": revoke_claim, "reconcile": false,
             }),
             Self::ReviseGuidance {
                 expected_revision,
@@ -325,6 +358,40 @@ impl Mutation {
                 lease_seconds,
             } => json!({
                 "capabilities": capabilities, "goal_id": goal_id, "lease_seconds": lease_seconds
+            }),
+            Self::RenewClaim {
+                claim,
+                lease_seconds,
+            } => json!({
+                "task_id": claim.task_id, "attempt_id": claim.attempt_id, "token": claim.token,
+                "lease_seconds": lease_seconds,
+            }),
+            Self::ReleaseClaim {
+                claim,
+                disposition,
+                note,
+            } => json!({
+                "task_id": claim.task_id, "attempt_id": claim.attempt_id, "token": claim.token,
+                "disposition": disposition, "note": note,
+            }),
+            Self::CompleteTask {
+                claim,
+                expected_revision,
+                result_note,
+                result_refs,
+            } => json!({
+                "task_id": claim.task_id, "attempt_id": claim.attempt_id, "token": claim.token,
+                "expected_revision": expected_revision, "result_note": result_note,
+                "result_refs": result_refs,
+            }),
+            Self::ReportAttemptEvidence {
+                task_id,
+                attempt_id,
+                evidence_refs,
+                note,
+            } => json!({
+                "task_id": task_id, "attempt_id": attempt_id, "evidence_refs": evidence_refs,
+                "note": note,
             }),
         }
     }

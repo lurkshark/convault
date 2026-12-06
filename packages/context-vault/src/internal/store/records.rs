@@ -198,6 +198,34 @@ impl Mutation {
                 goal_id,
                 lease_seconds,
             } => claims::claim(tx, actor, &capabilities, goal_id.as_deref(), lease_seconds),
+            Self::RenewClaim {
+                claim,
+                lease_seconds,
+            } => claims::renew(tx, actor, &claim, lease_seconds),
+            Self::ReleaseClaim {
+                claim,
+                disposition,
+                note,
+            } => claims::release(tx, actor, &claim, &disposition, &note),
+            Self::CompleteTask {
+                claim,
+                expected_revision,
+                result_note,
+                result_refs,
+            } => claims::complete(
+                tx,
+                actor,
+                &claim,
+                expected_revision,
+                &result_note,
+                result_refs,
+            ),
+            Self::ReportAttemptEvidence {
+                task_id,
+                attempt_id,
+                evidence_refs,
+                note,
+            } => claims::report_evidence(tx, actor, &task_id, &attempt_id, &evidence_refs, &note),
             Self::ReviseGuidance {
                 expected_revision,
                 body,
@@ -213,16 +241,21 @@ impl Mutation {
                 id,
                 expected_revision,
                 state,
+                note,
                 replacement_ref,
-                ..
+                revoke_claim,
             } => edit_current(tx, &id, expected_revision, |item| {
-                set_state(tx, actor, item, &state, replacement_ref)
+                if revoke_claim {
+                    claims::revoke(tx, actor, item, &state, &note)
+                } else {
+                    set_state(tx, actor, item, &state, replacement_ref)
+                }
             }),
         }
     }
 }
 
-fn edit_current(
+pub(super) fn edit_current(
     tx: &Transaction<'_>,
     id: &str,
     expected_revision: i64,
@@ -695,6 +728,24 @@ impl Relationship<'_> {
         }
         Ok(Ok(target))
     }
+}
+
+pub(super) fn validate_exact_refs(
+    db: &Connection,
+    vault_id: &str,
+    refs: &Value,
+) -> Result<Result<(), DomainError>, VaultError> {
+    for target in refs.as_array().expect("validated exact ref list") {
+        let relation = Relationship {
+            name: "evidence",
+            target,
+            kind: None,
+        };
+        if let Err(error) = relation.resolve(db, vault_id)? {
+            return Ok(Err(error));
+        }
+    }
+    Ok(Ok(()))
 }
 
 pub(super) fn relationships(item: &Value) -> Vec<Relationship<'_>> {

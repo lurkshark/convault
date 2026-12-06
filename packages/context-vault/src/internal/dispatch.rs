@@ -185,6 +185,10 @@ pub(super) enum Operation {
     PeekNextTask,
     ClaimNextTask,
     GetClaimStatus,
+    RenewClaim,
+    ReleaseClaim,
+    CompleteTask,
+    ReportAttemptEvidence,
     GetReceipt,
     Changes,
 }
@@ -204,6 +208,10 @@ impl Operation {
             "peek_next_task" => Self::PeekNextTask,
             "claim_next_task" => Self::ClaimNextTask,
             "get_claim_status" => Self::GetClaimStatus,
+            "renew_claim" => Self::RenewClaim,
+            "release_claim" => Self::ReleaseClaim,
+            "complete_task" => Self::CompleteTask,
+            "report_attempt_evidence" => Self::ReportAttemptEvidence,
             "get_receipt" => Self::GetReceipt,
             "changes" => Self::Changes,
             _ => return None,
@@ -222,7 +230,11 @@ impl Operation {
                 .and_then(Value::as_str)
                 .and_then(Kind::from_id),
             Self::ReviseGuidance => return VaultGrant::Policy,
-            Self::ClaimNextTask => return VaultGrant::Work,
+            Self::ClaimNextTask
+            | Self::RenewClaim
+            | Self::ReleaseClaim
+            | Self::CompleteTask
+            | Self::ReportAttemptEvidence => return VaultGrant::Work,
             _ => return VaultGrant::Read,
         };
         match kind {

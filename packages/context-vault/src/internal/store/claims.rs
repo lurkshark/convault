@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 
 use super::{
     Store,
-    capture::{item_ref, read_item},
+    capture::{ClaimAuthority, DomainError, item_ref, read_item},
     clock::UtcInstant,
     read_identity,
-    records::{Staged, update_at},
+    records::{Staged, edit_current, update_at, validate_exact_refs},
     vault_error,
 };
 use crate::{VaultError, VaultErrorKind};
@@ -37,6 +37,23 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
             WHERE status = 'current';
         CREATE INDEX task_creation_order ON vault_events (id, seq)
             WHERE subject_type = 'item' AND kind = 'task' AND change = 'create';",
+    )?;
+    Ok(())
+}
+
+pub(super) fn migrate_settlement(tx: &Transaction<'_>) -> Result<(), VaultError> {
+    tx.execute_batch(
+        "ALTER TABLE task_attempts ADD COLUMN closed_seq INTEGER REFERENCES vault_events (seq);
+        ALTER TABLE task_attempts ADD COLUMN close_note TEXT;
+        CREATE TABLE attempt_evidence (
+            evidence_id INTEGER PRIMARY KEY,
+            attempt_id TEXT NOT NULL REFERENCES task_attempts (attempt_id),
+            reported_at TEXT NOT NULL,
+            note TEXT NOT NULL,
+            evidence_refs TEXT NOT NULL,
+            late INTEGER NOT NULL CHECK (late IN (0, 1))
+        );
+        CREATE INDEX attempt_evidence_history ON attempt_evidence (attempt_id, evidence_id);",
     )?;
     Ok(())
 }
@@ -90,12 +107,11 @@ impl Store {
             .optional()?;
         let value = if let Some((status, owner, expires_at, goal_state)) = attempt {
             let now = UtcInstant::now(&tx)?;
-            let status =
-                if status == "current" && expires_at.trim_end_matches('Z') <= now.sort_key() {
-                    "expired"
-                } else {
-                    &status
-                };
+            let status = if status == "current" && !before_expiry(&expires_at, &now) {
+                "expired"
+            } else {
+                &status
+            };
             Some(json!({
                 "status": status, "owned_by_caller": owner == actor, "expires_at": expires_at,
                 "checked_at": now.timestamp(), "goal_state": goal_state
@@ -126,18 +142,12 @@ pub(super) fn claim(
         tx.query_row("SELECT 'att_' || lower(hex(randomblob(16)))", [], |row| {
             row.get(0)
         })?;
-    let guidance_revision: i64 =
-        tx.query_row("SELECT max(revision) FROM guidance_history", [], |row| {
-            row.get(0)
-        })?;
+    let guidance_revision = current_guidance_revision(tx)?;
     let goal_ref = candidate.goal_ref();
     candidate.task["state"] = json!("claimed");
     let (mut revision, seq) = update_at(tx, actor, candidate.task, "claim", &now.timestamp())?;
-    let task_id = revision["ref"]["id"].as_str().expect("stored Task ID");
-    tx.execute(
-        "UPDATE task_attempts SET status = 'replaced' WHERE task_id = ?1 AND status = 'current'",
-        [task_id],
-    )?;
+    let task_id = task_id(&revision);
+    close_attempt(tx, task_id, "replaced", seq, None)?;
     let attempt_number: i64 = tx.query_row(
         "INSERT INTO task_attempts (
             attempt_id, task_id, attempt_number, owner, token, expires_at, status,
@@ -161,6 +171,253 @@ pub(super) fn claim(
         }),
         Some(seq),
     )))
+}
+
+fn current_guidance_revision(tx: &Transaction<'_>) -> Result<i64, VaultError> {
+    Ok(
+        tx.query_row("SELECT max(revision) FROM guidance_history", [], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
+fn before_expiry(expires_at: &str, now: &UtcInstant) -> bool {
+    expires_at.trim_end_matches('Z') > now.sort_key()
+}
+
+struct Attempt {
+    owner: String,
+    token: String,
+    status: String,
+    expires_at: String,
+    goal_id: String,
+    goal_revision: i64,
+    guidance_revision: i64,
+}
+
+impl Attempt {
+    fn read(
+        tx: &Transaction<'_>,
+        task_id: &str,
+        attempt_id: &str,
+    ) -> Result<Option<Self>, VaultError> {
+        Ok(tx
+            .query_row(
+                "SELECT owner, token, status, expires_at, goal_id, goal_revision, guidance_revision
+             FROM task_attempts WHERE task_id = ?1 AND attempt_id = ?2",
+                params![task_id, attempt_id],
+                |row| {
+                    Ok(Self {
+                        owner: row.get(0)?,
+                        token: row.get(1)?,
+                        status: row.get(2)?,
+                        expires_at: row.get(3)?,
+                        goal_id: row.get(4)?,
+                        goal_revision: row.get(5)?,
+                        guidance_revision: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn live(&self, now: &UtcInstant) -> bool {
+        self.status == "current" && before_expiry(&self.expires_at, now)
+    }
+}
+
+fn authorized_attempt(
+    tx: &Transaction<'_>,
+    actor: &str,
+    claim: &ClaimAuthority,
+) -> Result<Option<(Attempt, UtcInstant)>, VaultError> {
+    // Staging samples the host clock under the writer lock, after replay lookup.
+    let now = UtcInstant::now(tx)?;
+    let attempt = Attempt::read(tx, &claim.task_id, &claim.attempt_id)?.filter(|attempt| {
+        attempt.owner == actor && attempt.token == claim.token && attempt.live(&now)
+    });
+    Ok(attempt.map(|attempt| (attempt, now)))
+}
+
+fn claim_not_current() -> DomainError {
+    DomainError::new("CLAIM_NOT_CURRENT", "caller does not own a current attempt")
+}
+
+pub(super) fn renew(
+    tx: &Transaction<'_>,
+    actor: &str,
+    claim: &ClaimAuthority,
+    lease_seconds: i64,
+) -> Staged {
+    let Some((_, now)) = authorized_attempt(tx, actor, claim)? else {
+        return Ok(Err(claim_not_current()));
+    };
+    let expires_at = now.after_seconds(tx, lease_seconds)?.timestamp();
+    tx.execute(
+        "UPDATE task_attempts SET expires_at = ?1 WHERE attempt_id = ?2",
+        params![expires_at, claim.attempt_id],
+    )?;
+    Ok(Ok((json!({"expires_at": expires_at}), None)))
+}
+
+pub(super) fn release(
+    tx: &Transaction<'_>,
+    actor: &str,
+    claim: &ClaimAuthority,
+    disposition: &str,
+    note: &str,
+) -> Staged {
+    let Some((_, now)) = authorized_attempt(tx, actor, claim)? else {
+        return Ok(Err(claim_not_current()));
+    };
+    let mut task = required_item(tx, &claim.task_id, None)?;
+    task["state"] = json!(disposition);
+    let (mut value, seq) = settle(tx, actor, task, &now, "released", Some(note))?;
+    value["note"] = json!(note);
+    Ok(Ok((value, Some(seq))))
+}
+
+pub(super) fn complete(
+    tx: &Transaction<'_>,
+    actor: &str,
+    claim: &ClaimAuthority,
+    expected_revision: i64,
+    result_note: &str,
+    result_refs: Value,
+) -> Staged {
+    let Some((attempt, now)) = authorized_attempt(tx, actor, claim)? else {
+        return Ok(Err(claim_not_current()));
+    };
+    edit_current(tx, &claim.task_id, expected_revision, |mut task| {
+        let vault_id = task["vault_id"].as_str().expect("stored vault ID");
+        if let Err(error) = validate_exact_refs(tx, vault_id, &result_refs)? {
+            return Ok(Err(error));
+        }
+
+        let goal = required_item(tx, &attempt.goal_id, None)?;
+        let pinned_goal = required_item(tx, &attempt.goal_id, Some(attempt.goal_revision))?;
+        let definition_changed = ["title", "body"]
+            .iter()
+            .any(|key| goal[*key] != pinned_goal[*key])
+            || ["concern_refs", "basis"]
+                .iter()
+                .any(|key| goal["fields"][*key] != pinned_goal["fields"][*key]);
+        let guidance_changed = current_guidance_revision(tx)? != attempt.guidance_revision;
+
+        let body = task["body"].as_str().expect("stored Task body");
+        task["body"] = json!(format!("{body}\n\n## Result\n\n{result_note}"));
+        task["fields"]["result_refs"] = result_refs;
+        task["state"] = json!("done");
+        let (mut value, seq) = settle(tx, actor, task, &now, "completed", None)?;
+        value["goal_state"] = goal["state"].clone();
+        value["definition_changed"] = json!(definition_changed);
+        value["guidance_changed"] = json!(guidance_changed);
+        Ok(Ok((value, Some(seq))))
+    })
+}
+
+pub(super) fn revoke(
+    tx: &Transaction<'_>,
+    actor: &str,
+    mut task: Value,
+    state: &str,
+    note: &str,
+) -> Staged {
+    if task["state"] != "claimed" {
+        return Ok(Err(DomainError::validation(
+            "revocation requires a claimed Task",
+        )));
+    }
+    let now = UtcInstant::now(tx)?;
+    task["state"] = json!(state);
+    let (value, seq) = settle(tx, actor, task, &now, "revoked", Some(note))?;
+    Ok(Ok((value, Some(seq))))
+}
+
+pub(super) fn report_evidence(
+    tx: &Transaction<'_>,
+    actor: &str,
+    task_id: &str,
+    attempt_id: &str,
+    evidence_refs: &Value,
+    note: &str,
+) -> Staged {
+    let Some(attempt) = Attempt::read(tx, task_id, attempt_id)? else {
+        return Ok(Err(DomainError::not_found()));
+    };
+    if attempt.owner != actor {
+        return Ok(Err(claim_not_current()));
+    }
+    let now = UtcInstant::now(tx)?;
+    let late = !attempt.live(&now);
+    let (vault_id, _) = read_identity(tx)?;
+    if let Err(error) = validate_exact_refs(tx, &vault_id, evidence_refs)? {
+        return Ok(Err(error));
+    }
+    // The attempt supplies immutable owner attribution. Reports remain in append order.
+    tx.execute(
+        "INSERT INTO attempt_evidence (attempt_id, reported_at, note, evidence_refs, late)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            attempt_id,
+            now.timestamp(),
+            note,
+            evidence_refs.to_string(),
+            late
+        ],
+    )?;
+    Ok(Ok((
+        json!({
+            "task_id": task_id, "attempt_id": attempt_id, "owner": attempt.owner, "note": note,
+            "evidence_refs": evidence_refs, "late": late,
+        }),
+        None,
+    )))
+}
+
+fn required_item(
+    tx: &Transaction<'_>,
+    id: &str,
+    revision: Option<i64>,
+) -> Result<Value, VaultError> {
+    read_item(tx, id, revision)?
+        .ok_or_else(|| vault_error(VaultErrorKind::Other, "attempt item revision is missing"))
+}
+
+fn task_id(revision: &Value) -> &str {
+    revision["ref"]["id"].as_str().expect("stored Task ID")
+}
+
+fn settle(
+    tx: &Transaction<'_>,
+    actor: &str,
+    task: Value,
+    now: &UtcInstant,
+    status: &str,
+    note: Option<&str>,
+) -> Result<(Value, i64), VaultError> {
+    let (value, seq) = update_at(tx, actor, task, "state_change", &now.timestamp())?;
+    if close_attempt(tx, task_id(&value), status, seq, note)? != 1 {
+        return Err(vault_error(
+            VaultErrorKind::Other,
+            "claimed Task has no current attempt",
+        ));
+    }
+    Ok((value, seq))
+}
+
+fn close_attempt(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    status: &str,
+    seq: i64,
+    note: Option<&str>,
+) -> Result<usize, VaultError> {
+    Ok(tx.execute(
+        "UPDATE task_attempts SET status = ?2, closed_seq = ?3, close_note = ?4
+         WHERE task_id = ?1 AND status = 'current'",
+        params![task_id, status, seq, note],
+    )?)
 }
 
 struct Candidate {

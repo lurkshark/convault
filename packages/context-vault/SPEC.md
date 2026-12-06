@@ -65,6 +65,9 @@ An unfiltered changes page MUST report its subscription, high_water, scanned_thr
 ### CV-018
 Concurrent CLI claimers MUST produce one current owner of an eligible Task. Peek and claim use the same eligibility and deterministic order. Same-Goal prerequisites must form a DAG and all be done. A claim pins the post-claim Task, preexisting Goal and guidance revision and freezes the Task definition. At exact expiry a successor may replace the attempt. Status distinguishes historical ownership from live authority. Receipt replay returns the original claim or empty poll. Public item history and status exclude tokens.
 
+### CV-019
+Only the current owner and token strictly before expiry MUST be able to renew, release or complete. Explicit revocation closes the attempt atomically. A paused Goal prevents new claims and accepts an already owned result. Completion pins exact evidence, validates the expected Task revision and reports Goal definition and guidance changes without completing the Goal. An attempt owner can append attributed late evidence after replacement without regaining authority. Renewal leaves public revision and semantic feed unchanged.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -136,3 +139,15 @@ one-based `attempt_number` to the handoff's claim fields.
 - claim-eligible-work: For deterministic CLI tests, the host accepts an RFC 3339 UTC instant from
 the process environment as `CV_TEST_NOW`. Without an override, operations
 sample the system clock.
+
+- settle-worker-attempt: Renewal returns the new `expires_at`. Release returns the revised `item`
+and exact `ref` with the original `note`. Release notes must be nonblank
+and at most 2,048 UTF-8 bytes.
+
+- settle-worker-attempt: Completion returns `goal_state`, `definition_changed`, and
+`guidance_changed` alongside the completed item and its exact ref. The
+guidance flag compares the current and claim-time guidance revisions.
+
+- settle-worker-attempt: Evidence reports return `task_id`, `attempt_id`, `owner`, `note`,
+`evidence_refs`, and `late`. An actor other than the recorded owner receives
+`CLAIM_NOT_CURRENT`. An attempt outside the named Task returns `NOT_FOUND`.
