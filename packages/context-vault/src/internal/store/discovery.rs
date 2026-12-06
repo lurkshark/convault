@@ -8,9 +8,12 @@ use super::{
     read_identity,
     records::{Kind, find_identity, item_value, relationships, work_identity},
 };
-use crate::{FixtureLimits, VaultError};
+use crate::{VaultError, limits::MAX_CALLBACK_REPLY_BYTES};
 
-type QueryResult = Result<Result<Value, DomainError>, VaultError>;
+pub(super) type QueryResult = Result<Result<Value, DomainError>, VaultError>;
+
+// Leave room for the execution envelope and the continuation.
+pub(super) const LIST_ITEMS_BYTE_BUDGET: usize = MAX_CALLBACK_REPLY_BYTES - 1024;
 
 impl Store {
     pub(crate) fn lookup_work(
@@ -189,7 +192,7 @@ fn collect_acquisition_links(
     collect_page(page, rows)
 }
 
-fn collect_page(
+pub(super) fn collect_page(
     page: &mut Page,
     rows: impl Iterator<Item = rusqlite::Result<Value>>,
 ) -> Result<Result<(), DomainError>, VaultError> {
@@ -203,9 +206,9 @@ fn collect_page(
     Ok(Ok(()))
 }
 
-struct Page {
+pub(super) struct Page {
     query_hash: String,
-    offset: i64,
+    pub(super) offset: i64,
     limit: usize,
     remaining_bytes: usize,
     items: Vec<Value>,
@@ -213,7 +216,7 @@ struct Page {
 }
 
 impl Page {
-    fn new(
+    pub(super) fn new(
         epoch: &str,
         context: &Value,
         limit: usize,
@@ -234,8 +237,7 @@ impl Page {
             query_hash,
             offset,
             limit,
-            // Leave room for the execution envelope and the continuation.
-            remaining_bytes: FixtureLimits::default().max_result_bytes - 1024,
+            remaining_bytes: LIST_ITEMS_BYTE_BUDGET,
             items: Vec::new(),
             truncated: false,
         })
@@ -258,7 +260,7 @@ impl Page {
         Ok(true)
     }
 
-    fn into_value(self) -> Value {
+    pub(super) fn into_value(self) -> Value {
         let next_cursor = self.truncated.then(|| {
             format!(
                 "cv-list.{}.{}",

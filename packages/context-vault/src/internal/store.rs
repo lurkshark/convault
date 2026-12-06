@@ -25,6 +25,8 @@ mod context;
 mod discovery;
 #[path = "store/records.rs"]
 mod records;
+#[path = "store/reviews.rs"]
+mod reviews;
 #[path = "store/scans.rs"]
 mod scans;
 
@@ -33,7 +35,7 @@ pub(super) use records::Kind;
 
 const DATABASE_FILE: &str = "vault.sqlite3";
 const APPLICATION_ID: i32 = 0x4356_4c54;
-const SCHEMA_VERSION: u32 = 9;
+const SCHEMA_VERSION: u32 = 10;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_BUSY_TIMEOUT_MS: u32 = 5_000;
 
@@ -332,6 +334,10 @@ fn migrate(tx: &rusqlite::Transaction<'_>, version: u32) -> Result<(), VaultErro
     if version < 9 {
         scans::migrate(tx)?;
         tx.pragma_update(None, "user_version", 9)?;
+    }
+    if version < 10 {
+        reviews::migrate(tx)?;
+        tx.pragma_update(None, "user_version", 10)?;
     }
     Ok(())
 }

@@ -91,6 +91,11 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         ),
         Operation::GetSourceProgress => (&["source_id"], &["stream", "purpose", "parameters"]),
         Operation::RecordScan => (&["report"], &["request_id"]),
+        Operation::RecordReview => (&["review"], &["request_id"]),
+        Operation::ListReviews => (
+            &[],
+            &["concern_id", "input_id", "due_before", "limit", "cursor"],
+        ),
         Operation::GetReceipt => (&["request_id"], &[]),
         Operation::Changes => (
             &["subscription"],
@@ -282,6 +287,8 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         }),
         Operation::GetSourceProgress => get_source_progress(args),
         Operation::RecordScan => record_scan(args),
+        Operation::RecordReview => record_review(args),
+        Operation::ListReviews => list_reviews(args),
         Operation::GetReceipt => Ok(Call::GetReceipt {
             request_id: args.required_string("request_id")?,
         }),
@@ -394,6 +401,90 @@ fn validate_scan_advancement(progress: &Value) -> Result<(), DomainError> {
         ));
     }
     Ok(())
+}
+
+fn record_review(mut args: Arguments) -> Result<Call, DomainError> {
+    let mut review = args.take("review");
+    let Some(fields) = review.as_object() else {
+        return Err(invalid("review must be an object"));
+    };
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "concern_ref"
+                | "input_refs"
+                | "decision"
+                | "goal_refs"
+                | "rationale"
+                | "review_after"
+                | "supersedes_review_ids"
+        )
+    }) {
+        return Err(invalid("unexpected review field"));
+    }
+    exact_ref(&review["concern_ref"], Some(Kind::Concern))?;
+    if !review["rationale"]
+        .as_str()
+        .is_some_and(|text| !text.trim().is_empty())
+    {
+        return Err(invalid("review rationale must be nonblank"));
+    }
+
+    review["input_refs"] = exact_refs(review["input_refs"].take(), None)?;
+    review["goal_refs"] = exact_refs(review["goal_refs"].take(), Some(Kind::Goal))?;
+    review["supersedes_review_ids"] =
+        canonical_set(review["supersedes_review_ids"].take(), 200, |id| {
+            id.as_str().is_some_and(|id| !id.trim().is_empty())
+        })?;
+    let has_goals = review["goal_refs"]
+        .as_array()
+        .is_some_and(|refs| !refs.is_empty());
+    let review_after = review.get("review_after");
+    let valid = match review["decision"].as_str() {
+        Some("goals") => has_goals && review_after.is_none(),
+        Some("no_action") => !has_goals && review_after.is_none(),
+        Some("defer") => {
+            !has_goals
+                && review_after
+                    .and_then(Value::as_str)
+                    .is_some_and(is_utc_timestamp)
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(invalid(
+            "invalid decision, resulting Goals, or review_after",
+        ));
+    }
+    Ok(Call::Mutate {
+        request_id: args.required_string("request_id")?,
+        mutation: Mutation::RecordReview { review },
+    })
+}
+
+fn list_reviews(mut args: Arguments) -> Result<Call, DomainError> {
+    let concern_id = match args.take("concern_id") {
+        Value::Null => None,
+        id if id_of_kind(&id, Kind::Concern) => id.as_str().map(str::to_owned),
+        _ => return Err(invalid("expected a Concern ID")),
+    };
+    let input_id = match args.take("input_id") {
+        Value::Null => None,
+        Value::String(id) if is_item_id(&id) => Some(id),
+        _ => return Err(invalid("invalid input item ID")),
+    };
+    let due_before = match args.take("due_before") {
+        Value::Null => None,
+        Value::String(cutoff) if is_utc_timestamp(&cutoff) => Some(cutoff),
+        _ => return Err(invalid("due_before must be an RFC 3339 UTC timestamp")),
+    };
+    Ok(Call::ListReviews {
+        concern_id,
+        input_id,
+        due_before,
+        limit: args.page_limit()?,
+        cursor: args.cursor()?,
+    })
 }
 
 fn select_task(operation: Operation, mut args: Arguments) -> Result<Call, DomainError> {

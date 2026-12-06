@@ -292,6 +292,9 @@ pub(crate) enum Mutation {
     RecordScan {
         report: Value,
     },
+    RecordReview {
+        review: Value,
+    },
 }
 
 pub(crate) struct ClaimAuthority {
@@ -315,6 +318,7 @@ impl Mutation {
                 | Self::CompleteTask { .. }
                 | Self::FinishGoal { .. }
                 | Self::RecordScan { .. }
+                | Self::RecordReview { .. }
         )
     }
 
@@ -331,6 +335,7 @@ impl Mutation {
             Self::FinishGoal { .. } => "finish_goal",
             Self::ReportAttemptEvidence { .. } => "report_attempt_evidence",
             Self::RecordScan { .. } => "record_scan",
+            Self::RecordReview { .. } => "record_review",
         }
     }
 
@@ -441,6 +446,7 @@ impl Mutation {
                 }
                 json!({"report": report})
             }
+            Self::RecordReview { review } => json!({"review": review}),
         }
     }
 

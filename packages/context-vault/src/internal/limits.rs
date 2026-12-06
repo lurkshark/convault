@@ -11,7 +11,7 @@ use crate::{FixtureError, FixtureErrorKind, FixtureLimit, FixtureLimits, interna
 const MAX_CONVERSION_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONVERSION_DEPTH: usize = 127;
 const HOST_WORK_BATCH: usize = 16 * 1024;
-const MAX_CALLBACK_REPLY_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_CALLBACK_REPLY_BYTES: usize = 1024 * 1024;
 
 pub(super) type ExecutionError = Box<dyn Error + Send + Sync>;
 

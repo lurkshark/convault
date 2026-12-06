@@ -92,6 +92,9 @@ A new worker coordination mutation MUST only commit if its successful response a
 ### CV-027
 Source scan reports MUST distinguish complete, partial and unavailable coverage. Only a compatible current definition and expected progress revision may advance the scoped opaque cursor after exact Observation refs resolve. Failed advancement preserves prior coverage. Bookkeeping emits no semantic event.
 
+### CV-028
+A planner MUST be able to record and retrieve immutable decisions scoped to the exact Concern, considered inputs and resulting Goals. A deferred reminder becomes due by time alone and clears only upon explicit same-Concern supersession. Historical decisions stay discoverable. Review bookkeeping never changes the semantic feed.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -205,3 +208,13 @@ guidance flag compares the current and claim-time guidance revisions.
 - record-source-scans: The exact Source revision serves as the definition binding. A new Source revision requires an explicit progress mode even when the edit only changes metadata.
 
 - record-source-scans: Omission and null are equivalent for the optional `source_ref`, `diagnostic`, and `progress` fields in receipt matching. The saved report retains the original field presence and Observation reference order.
+
+- record-concern-reviews: Each `list_reviews` item includes `review_id`, the decision payload under `review`, and host attribution in `recorded_by` and `recorded_at`, following the shape used for scan reports.
+
+- record-concern-reviews: An unresolved superseded review ID returns `NOT_FOUND`. A review ID belonging to another local Concern returns `VALIDATION_ERROR`.
+
+- record-concern-reviews: A new Goal that cites a historical or inactive motivating Concern returns `VALIDATION_ERROR`. Receipt replay and reuse of an existing work key still use the original creation intent.
+
+- record-concern-reviews: `record_review` returns the same attributed fact shape as `list_reviews`. Considered refs, Goal refs and superseded review IDs are normalized as sets for storage and receipt matching.
+
+- record-concern-reviews: Review pages follow insertion order. Continuation cursors are bound to the vault epoch and the query filters, with equivalent UTC cutoff spellings sharing the same scope.

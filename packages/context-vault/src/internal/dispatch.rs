@@ -85,6 +85,21 @@ pub(super) fn call(
         Call::GetSourceProgress { scope } => {
             return queried(store.get_source_progress(&scope));
         }
+        Call::ListReviews {
+            concern_id,
+            input_id,
+            due_before,
+            limit,
+            cursor,
+        } => {
+            return queried(store.list_reviews(
+                concern_id.as_deref(),
+                input_id.as_deref(),
+                due_before.as_deref(),
+                limit,
+                cursor.as_deref(),
+            ));
+        }
         Call::LookupWork {
             kind,
             work_key,
@@ -203,6 +218,8 @@ pub(super) enum Operation {
     ReportAttemptEvidence,
     GetSourceProgress,
     RecordScan,
+    RecordReview,
+    ListReviews,
     GetReceipt,
     Changes,
 }
@@ -230,6 +247,8 @@ impl Operation {
             "report_attempt_evidence" => Self::ReportAttemptEvidence,
             "get_source_progress" => Self::GetSourceProgress,
             "record_scan" => Self::RecordScan,
+            "record_review" => Self::RecordReview,
+            "list_reviews" => Self::ListReviews,
             "get_receipt" => Self::GetReceipt,
             "changes" => Self::Changes,
             _ => return None,
@@ -254,6 +273,7 @@ impl Operation {
             | Self::CompleteTask
             | Self::FinishGoal
             | Self::RecordScan
+            | Self::RecordReview
             | Self::ReportAttemptEvidence => return VaultGrant::Work,
             _ => return VaultGrant::Read,
         };
@@ -279,6 +299,13 @@ enum Call {
     },
     GetSourceProgress {
         scope: Value,
+    },
+    ListReviews {
+        concern_id: Option<String>,
+        input_id: Option<String>,
+        due_before: Option<String>,
+        limit: usize,
+        cursor: Option<String>,
     },
     LookupWork {
         kind: Kind,

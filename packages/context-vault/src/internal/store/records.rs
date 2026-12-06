@@ -7,7 +7,7 @@ use super::{
     capture::{
         DomainError, Mutation, associate_source, item_ref, json_column, read_item, timestamp,
     },
-    claims, read_identity, scans, vault_error,
+    claims, read_identity, reviews, scans, vault_error,
 };
 use crate::{VaultError, VaultErrorKind, dispatch::arguments::item_body_fits};
 
@@ -243,6 +243,7 @@ impl Mutation {
                 note,
             } => claims::report_evidence(tx, actor, &task_id, &attempt_id, &evidence_refs, &note),
             Self::RecordScan { report } => scans::record(tx, actor, report),
+            Self::RecordReview { review } => reviews::record(tx, actor, review),
             Self::ReviseGuidance {
                 expected_revision,
                 body,
@@ -306,6 +307,28 @@ fn create(tx: &Transaction<'_>, actor: &str, kind: Kind, mut item: Value) -> Sta
         && let Some(existing) = find_identity(tx, identity)?
     {
         return reuse(tx, kind, &item, existing);
+    }
+
+    if kind == Kind::Goal {
+        let has_inactive_motivation: bool = tx.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM json_each(?1) AS ref
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM current_items AS current
+                    JOIN item_history AS history USING (id, revision)
+                    WHERE current.id = ref.value ->> '$.id'
+                      AND current.revision = ref.value ->> '$.revision'
+                      AND history.item ->> '$.state' = 'active'
+                )
+            )",
+            [item["fields"]["concern_refs"].to_string()],
+            |row| row.get(0),
+        )?;
+        if has_inactive_motivation {
+            return Ok(Err(DomainError::validation(
+                "Goal motivation requires current active Concern revisions",
+            )));
+        }
     }
 
     if kind == Kind::Task {
