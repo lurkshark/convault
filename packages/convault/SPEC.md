@@ -4,10 +4,10 @@ id_prefix: CV
 interface:
     - src/lib.rs
     - src/bin/cv.rs
-name: context-vault
+name: convault
 ---
 
-# context-vault
+# convault
 
 ## Specs
 

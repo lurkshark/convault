@@ -1,6 +1,6 @@
 ---
 audit_rounds: 1
-module: context-vault
+module: convault
 phase: applied
 run: 20261206T080718-fceea2547994e694f27f3b10
 ---

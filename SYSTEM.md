@@ -14,13 +14,13 @@ check current ownership before acting on a claim.
 
 ## Development
 
-The application starts as one Cargo package and one Fireweed module,
-`packages/convault` (CV). Its retained Rust interface lives in
-`src/lib.rs`. Put private Rust modules under `src/internal/` and exercise public
-behavior from `tests/`. The CLI is a thin caller of the same library. The
-[roadmap](ROADMAP.md) assigns responsibilities and identifies when each part
-first needs to exist. The diagnostic crate in `handoff/runtime/` is archived
-input and sits outside the Cargo workspace.
+The Cargo package and Fireweed module are both named `convault` and live in
+`packages/convault`. Fireweed spec IDs use the `CV` prefix. The retained Rust
+interface lives in `src/lib.rs`. Put private Rust modules under `src/internal/`
+and exercise public behavior from `tests/`. The CLI is a thin caller of the
+same library. The [roadmap](ROADMAP.md) assigns responsibilities and identifies
+when each part first needs to exist. The diagnostic crate in `handoff/runtime/`
+is archived input and sits outside the Cargo workspace.
 
 Use the [Cargo recipe](.fireweed/recipes/rust-cargo.md) and the worker and
 separate auditor configured in `fireweed.yaml`. Product contracts come from

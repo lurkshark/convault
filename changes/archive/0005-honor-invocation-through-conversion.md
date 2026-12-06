@@ -1,7 +1,7 @@
 ---
 bases:
     CV-005: 5ad98086
-module: context-vault
+module: convault
 phase: applied
 run: 20261205T200710-d95bb122e2580f7b641e2911
 ---

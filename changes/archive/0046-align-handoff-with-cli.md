@@ -3,7 +3,7 @@ already_satisfied:
     - CV-032
 bases:
     CV-032: eff799cb
-module: context-vault
+module: convault
 phase: applied
 run: 20261206T191414-94d27da57c19099cefd76238
 ---

@@ -48,7 +48,7 @@ judgments and provider replies are scripted fixtures.
 ### Runner invocation
 
 ```sh
-cargo build --locked --offline -p context-vault --bin cv
+cargo build --locked --offline -p convault --bin cv
 recipe=packages/convault/src/internal/scheduled_coordination
 export MONTY_BINARY=/absolute/path/to/monty
 python3 -IB "$recipe/demo.py" "$PWD/target/debug/cv" "$recipe/fixture.json"
@@ -113,7 +113,7 @@ and C19 specification length warnings. Formatting, strict Clippy and the
 working diff whitespace check passed.
 
 ```sh
-cargo nextest run --locked --offline -p context-vault \
+cargo nextest run --locked --offline -p convault \
   -E 'test(/test_cv_0(18|20|27|28|29|39|4[3-7])/)'
 NEXTEST_TEST_THREADS=2 CARGO_TARGET_DIR="$PWD/target" fireweed ci origin/main..HEAD
 cargo fmt --all --check
@@ -194,7 +194,7 @@ Run just the M5 CLI evals with the installed worker bound explicitly:
 
 ```sh
 MONTY_BINARY=/absolute/path/to/monty cargo nextest run --locked --offline \
-  -p context-vault -E 'test(/test_cv_04[3456]/)'
+  -p convault -E 'test(/test_cv_04[3456]/)'
 ```
 
 ## M4 gate
@@ -515,7 +515,7 @@ export MONTY_BINARY=/Users/joel/.local/bin/monty
 "$MONTY_BINARY" --version
 shasum -a 256 "$MONTY_BINARY"
 cargo fetch --locked --offline
-cargo tree --locked --offline -p context-vault --depth 1
+cargo tree --locked --offline -p convault --depth 1
 cargo run --locked --offline --bin cv -- probe "$MONTY_BINARY"
 cargo nextest run --offline --locked --workspace
 fireweed ci origin/main..HEAD
