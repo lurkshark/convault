@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T021013-6aaadf58736143f00e1e9882
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Implement finish_goal in direct dispatch and checked cv exec using the signature
 
 ## Added
 
-### new:evaluate-finished-goal
+### CV-021
 finish_goal MUST reject stale Goal or guidance revisions and unfinished children. The separate explicit evaluation of an active or paused Goal commits its completion note, exact evidence, evaluated pre-transition Goal and guidance revision. The terminal definition and evaluation stay frozen, new Tasks are refused, and matching retries recover the original result.
 
 ## Modified
@@ -20,3 +22,15 @@ finish_goal MUST reject stale Goal or guidance revisions and unfinished children
 ## Removed
 
 ## Decisions
+
+- `finish_goal` reports `REVISION_CONFLICT` with `details.current_ref` for a stale Goal revision or `details.current_revision` for stale guidance. An ineligible Goal state or unfinished owned Tasks returns `VALIDATION_ERROR`.
+
+## Notes
+
+- `NEXTEST_TEST_THREADS=4 fireweed verify evaluate-finished-goal --json` passed the evals gate with Monty 1.7.0. The baseline passed all 121 existing evals and failed the three new CV-021 evals. Direct dispatch returned `VALIDATION_ERROR` for the unknown operation, and checked `cv exec` returned `TYPING_ERROR` for the missing `ctx.finish_goal` attribute.
+- The draft recovery eval shares its simulated provider scenario with the new Goal acceptance eval. The planner uses the verified draft URL in its evaluation and pins the completed Task and the original revision of the late Observation.
+- The retained Rust and CLI entry points already dispatch named operations. Implement registration, grants and argument validation in `src/internal/dispatch.rs`, `src/internal/execute.rs` and `src/internal/execute/arguments.rs`. Implement receipt identity and transactional completion in `src/internal/store/capture.rs` and `src/internal/store/records.rs`. These paths are implementation-writable.
+## Provenance
+
+- evals 2026-12-06T02:15:27.296562Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=124 failing=3 passing=121
+

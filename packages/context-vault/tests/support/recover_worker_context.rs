@@ -405,11 +405,22 @@ async fn test_cv_020_worker_next_distinguishes_failed_empty_and_recoverable_poll
 #[tokio::test]
 async fn test_cv_020_replacement_recovers_one_local_draft_after_lost_acknowledgement() {
     let case = initialized();
+    recover_draft(&case).await;
+}
+
+pub(super) struct RecoveredDraft {
+    pub(super) goal: Value,
+    pub(super) task: Value,
+    pub(super) draft: Value,
+    pub(super) late_observation: Value,
+}
+
+pub(super) async fn recover_draft(case: &VaultCase) -> RecoveredDraft {
     let provider = DraftProvider::new(case.root.join("simulated-provider"));
-    let goal = make_goal(&case, "draft-goal");
-    let task = make_task(&case, &goal, "draft-task", json!({}), json!({}));
+    let goal = make_goal(case, "draft-goal");
+    let task = make_task(case, &goal, "draft-task", json!({}), json!({}));
     let first_report = worker_next(
-        &case,
+        case,
         OLD,
         "read,work",
         &next_args("first-draft-poll"),
@@ -422,10 +433,10 @@ async fn test_cv_020_replacement_recovers_one_local_draft_after_lost_acknowledge
         task["ref"]["vault_id"].as_str().unwrap(),
         id(&task)
     );
-    let intent = observation(&case, OLD, "draft-intent", &json!({
+    let intent = observation(case, OLD, "draft-intent", &json!({
         "marker": marker, "target": "example/project", "action": "create draft PR", "outcome": "pending"
     }), START).await;
-    let pending = report_evidence(&case, OLD, first, &intent["ref"], "pending", START).await;
+    let pending = report_evidence(case, OLD, first, &intent["ref"], "pending", START).await;
     assert_eq!(pending["late"], false);
     assert!(provider.find(&marker).is_none());
     assert_eq!(
@@ -436,7 +447,7 @@ async fn test_cv_020_replacement_recovers_one_local_draft_after_lost_acknowledge
 
     let expiry = claim_expiry(first);
     let before_expiry = worker_next(
-        &case,
+        case,
         NEXT,
         "read,work",
         &next_args("before-expiry"),
@@ -445,7 +456,7 @@ async fn test_cv_020_replacement_recovers_one_local_draft_after_lost_acknowledge
     .await;
     assert_empty_poll(&before_expiry);
     let next_args = next_args("replacement-draft-poll");
-    let next_report = worker_next(&case, NEXT, "read,work", &next_args, expiry).await;
+    let next_report = worker_next(case, NEXT, "read,work", &next_args, expiry).await;
     let next = executable(&next_report);
     assert_eq!(next["task_ref"], exact(&task, 3));
     assert_eq!(next["attempt_number"], 2);
@@ -457,7 +468,7 @@ async fn test_cv_020_replacement_recovers_one_local_draft_after_lost_acknowledge
 
     let url = provider.find(&marker).unwrap()["url"].clone();
     let late = observation(
-        &case,
+        case,
         OLD,
         "late-draft-url",
         &json!({
@@ -466,28 +477,28 @@ async fn test_cv_020_replacement_recovers_one_local_draft_after_lost_acknowledge
         expiry,
     )
     .await;
-    let late_report = report_evidence(&case, OLD, first, &late["ref"], "confirmed", expiry).await;
+    let late_report = report_evidence(case, OLD, first, &late["ref"], "confirmed", expiry).await;
     assert_eq!(late_report["late"], true);
     assert_eq!(late_report["owner"], OLD);
-    let stale = complete(&case, OLD, first, json!([late["ref"]]), expiry).await;
+    let stale = complete(case, OLD, first, json!([late["ref"]]), expiry).await;
     assert_error(&stale["value"], "CLAIM_NOT_CURRENT");
     assert_eq!(stale["receipts"], json!([]));
 
-    let current_goal = revise(&case, &goal, "revised-recovery-goal", json!({"body": EDIT}));
+    let current_goal = revise(case, &goal, "revised-recovery-goal", json!({"body": EDIT}));
     let rules = write_guidance(
-        &case,
+        case,
         "Look up the marker and verify the draft URL before acting.",
         "recovery-guidance",
     )
     .await;
     revise(
-        &case,
+        case,
         &intent,
         "tag-intent",
         json!({"tags": ["post-report"]}),
     );
-    revise(&case, &late, "tag-url", json!({"tags": ["post-report"]}));
-    let resumed = worker_next(&case, NEXT, "read,work", &next_args, expiry).await;
+    revise(case, &late, "tag-url", json!({"tags": ["post-report"]}));
+    let resumed = worker_next(case, NEXT, "read,work", &next_args, expiry).await;
     assert_eq!(executable(&resumed), next);
     assert_replay(&resumed["value"]["claim"], &next_report["value"]["claim"]);
     let context = success(&resumed["value"]["context"]);
@@ -541,13 +552,17 @@ async fn test_cv_020_replacement_recovers_one_local_draft_after_lost_acknowledge
         .expect("reuse the draft found by marker");
     assert_eq!(draft["url"], late_body["url"]);
     assert_eq!(draft["draft"], true);
-    let done = complete(&case, NEXT, next, json!([late["ref"]]), expiry).await;
-    assert_eq!(success(&done["value"])["item"]["state"], "done");
-    assert_eq!(
-        success(&done["value"])["item"]["fields"]["result_refs"],
-        json!([late["ref"]])
-    );
-    assert_eq!(provider.drafts(), vec![draft]);
+    let report = complete(case, NEXT, next, json!([late["ref"]]), expiry).await;
+    let done = success(&report["value"]);
+    assert_eq!(done["item"]["state"], "done");
+    assert_eq!(done["item"]["fields"]["result_refs"], json!([late["ref"]]));
+    assert_eq!(provider.drafts(), vec![draft.clone()]);
+    RecoveredDraft {
+        goal: current_goal,
+        task: item_value(done),
+        draft,
+        late_observation: late,
+    }
 }
 
 #[tokio::test]
