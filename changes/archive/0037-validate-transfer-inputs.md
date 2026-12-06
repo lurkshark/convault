@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: context-vault
-phase: impl
+phase: applied
 run: 20261206T080718-fceea2547994e694f27f3b10
 ---
 
@@ -29,6 +29,7 @@ Transfer commands MUST reject duplicate JSON argument members without publishing
 - audit 2026-12-06T08:10:19.328847Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-06T08:12:13.02767Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=212 failing=2 passing=210
 - audit 2026-12-06T08:13:10.243688Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-06T08:15:17.112892Z agent=manual fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=212 failing=0 passing=212
 
 ## Audit
 

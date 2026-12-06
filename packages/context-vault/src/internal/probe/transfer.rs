@@ -1,16 +1,23 @@
 use std::{
     ffi::OsString,
-    fs,
     path::{Component, Path},
     process::ExitCode,
 };
 
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
 use context_vault::{ExecutionFailure, FixtureLimits, VaultStore};
 use serde_json::{Value, json};
 
 use super::{
-    exec_failure, flag_value, grant_named, parse_flags, read_args, read_bounded, vault_error_code,
+    exec_failure, flag_value, grant_named, normalize_integer_zero, parse_flags, read_bounded,
+    read_bounded_from, vault_error_code,
 };
+
+#[path = "unique_json.rs"]
+mod unique_json;
 
 pub(super) fn run(command: &str, argv: impl Iterator<Item = OsString>) -> ExitCode {
     match transfer(command, argv) {
@@ -62,12 +69,26 @@ fn transfer(
         .filter(|_| !allow.is_empty())
         .map(|value| grant_named(value).ok_or_else(|| invalid("unknown capability")))
         .collect::<Result<Vec<_>, _>>()?;
-    let args = read_args(required("--args")?)?;
-    let mut store = VaultStore::open(Path::new(required("--vault")?))
-        .map_err(|error| exec_failure(vault_error_code(error.kind()), error.to_string()))?;
+    let mut input = read_bounded(required("--args")?, 1024 * 1024)?;
+    normalize_integer_zero(&mut input);
+    let args = unique_json::from_slice(&input).map_err(|error| {
+        exec_failure(
+            "VALIDATION_ERROR",
+            format!("invalid transfer JSON args: {error}"),
+        )
+    })?;
+    let vault = Path::new(required("--vault")?);
+    let open_store = || {
+        VaultStore::open(vault)
+            .map_err(|error| exec_failure(vault_error_code(error.kind()), error.to_string()))
+    };
     if command == "export" {
-        let manifest =
-            store.export_knowledge(&args, Path::new(required("--output")?), actor, &grants)?;
+        let manifest = open_store()?.export_knowledge(
+            &args,
+            Path::new(required("--output")?),
+            actor,
+            &grants,
+        )?;
         return Ok(json!({"ok":true,"value":manifest}));
     }
 
@@ -105,7 +126,7 @@ fn transfer(
     let bytes = read_input(root, relative, max_bytes)?;
     let text = String::from_utf8(bytes).map_err(|_| invalid("selected content must be UTF-8"))?;
     args.insert(key.into(), json!(text));
-    store.dispatch(operation, &Value::Object(args), actor, &grants)
+    open_store()?.dispatch(operation, &Value::Object(args), actor, &grants)
 }
 
 fn read_input(root: &Path, relative: &Path, max_bytes: usize) -> Result<Vec<u8>, ExecutionFailure> {
@@ -118,14 +139,33 @@ fn read_input(root: &Path, relative: &Path, max_bytes: usize) -> Result<Vec<u8>,
             "ingest --file must be relative and may not contain traversal",
         ));
     }
+    let directory = Dir::open_ambient_dir(root, ambient_authority()).map_err(io_error)?;
+    // Resolve the display path for compatibility with absolute links whose
+    // targets are already inside the root. Open the resulting relative path
+    // through the directory handle so changes on disk cannot escape it.
     let root = root.canonicalize().map_err(io_error)?;
     let path = root.join(relative).canonicalize().map_err(io_error)?;
-    if !path.starts_with(&root) || !fs::metadata(&path).map_err(io_error)?.is_file() {
-        return Err(invalid(
-            "ingestion accepts only a regular file inside the selected root",
-        ));
+    let local = path
+        .strip_prefix(&root)
+        .map_err(|_| invalid("ingestion accepts only a regular file inside the selected root"))?;
+    let regular = || invalid("ingestion accepts only a regular file inside the selected root");
+    if local.as_os_str().is_empty() || !directory.metadata(local).map_err(io_error)?.is_file() {
+        return Err(regular());
     }
-    read_bounded(path.as_os_str(), max_bytes)
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        // A regular input can be replaced by a FIFO before opening. Do not
+        // wait on it. Check the opened object before reading any bytes.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let input = directory.open_with(local, &options).map_err(io_error)?;
+    if !input.metadata().map_err(io_error)?.is_file() {
+        return Err(regular());
+    }
+    read_bounded_from(input, &path, max_bytes)
 }
 
 fn invalid(message: &str) -> ExecutionFailure {

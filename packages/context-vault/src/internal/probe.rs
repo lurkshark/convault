@@ -3,7 +3,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs::File,
-    io::{self, Read},
+    io::Read,
     path::{self, Path},
     process::{self, ExitCode},
     time::{SystemTime, UNIX_EPOCH},
@@ -434,19 +434,25 @@ fn normalize_integer_zero(json: &mut [u8]) {
 
 fn read_bounded(file: &OsStr, max_bytes: usize) -> Result<Vec<u8>, ExecutionFailure> {
     let file = Path::new(file);
-    let read = || -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        File::open(file)?
-            .take((max_bytes + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    let bytes =
-        read().map_err(|error| exec_failure("IO_ERROR", format!("{}: {error}", file.display())))?;
+    let input = File::open(file)
+        .map_err(|error| exec_failure("IO_ERROR", format!("{}: {error}", file.display())))?;
+    read_bounded_from(input, file, max_bytes)
+}
+
+fn read_bounded_from(
+    input: impl Read,
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ExecutionFailure> {
+    let mut bytes = Vec::new();
+    input
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| exec_failure("IO_ERROR", format!("{}: {error}", path.display())))?;
     if bytes.len() > max_bytes {
         return Err(exec_failure(
             "BUDGET_EXCEEDED",
-            format!("{} exceeds its byte budget", file.display()),
+            format!("{} exceeds its byte budget", path.display()),
         ));
     }
     Ok(bytes)
