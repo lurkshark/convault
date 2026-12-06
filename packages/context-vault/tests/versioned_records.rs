@@ -32,6 +32,8 @@ mod concern_reviews;
 #[cfg(unix)]
 #[path = "support/identity_race.rs"]
 mod identity_race;
+#[path = "support/planner_inbox.rs"]
+mod planner_inbox;
 #[path = "support/prior_identities.rs"]
 mod prior_identities;
 #[path = "support/receipt_fingerprints.rs"]

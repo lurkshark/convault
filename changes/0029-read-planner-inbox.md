@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T050305-e633d10d8dfde0fce67bd6c2
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Ship reserved cv run planner.inbox through the normal checked Monty invocation w
 
 ## Added
 
-### new:read-planner-inbox
+### CV-031
 planner.inbox MUST return a bounded change page from the stored consumer position, current Concern and guidance and relevant review/work context. Running it never acknowledges or mutates progress and cannot exceed read authority.
 
 ## Modified
@@ -20,3 +22,13 @@ planner.inbox MUST return a bounded change page from the stored consumer positio
 ## Removed
 
 ## Decisions
+
+## Notes
+
+- `NEXTEST_TEST_THREADS=4 fireweed verify read-planner-inbox` passed the fail-first gate with Monty 1.7.0. The three CV-031 evals failed on the current implementation. Two reached the CLI's unknown-program validation and one reached the direct `get_context` rejection of a Concern ID. The earlier module run passed all 169 existing evals.
+- The Rust boundary hook, formatting check, Clippy with warnings denied, and `git diff --check` passed.
+- The retained CLI and Rust dispatch entry points suffice without a stub. The implementation can register the builtin and its grant ceiling in `src/internal/probe.rs`, put the checked guest in `src/internal/execute/planner_inbox.py`, and extend Concern argument validation and context assembly in `src/internal/execute/arguments.rs`, `src/internal/dispatch.rs`, and `src/internal/store/context.rs`. These paths are implementation-writable.
+## Provenance
+
+- evals 2026-12-06T05:08:15.718033Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=172 failing=3 passing=169
+
