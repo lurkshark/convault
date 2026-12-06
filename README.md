@@ -61,9 +61,10 @@ Completing the Task preserves those exact evidence refs. A separate
 `finish_goal` call evaluates the Goal against a specific guidance revision.
 [Interrupted draft walkthrough](evidence/m2-interrupted-action.md)
 
-The [roadmap](ROADMAP.md) defines the five milestones and their acceptance gates.
+The [roadmap](ROADMAP.md) defines the implementation milestones and their acceptance gates.
 
 - [Consolidated design](handoff/context-vault-design.md)
+- [Scheduled coordination addendum](handoff/context-vault-coordination-addendum.md)
 - [Handoff package and contracts](handoff/README.md)
 - [Repository conventions](SYSTEM.md)
 
