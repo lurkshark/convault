@@ -143,7 +143,8 @@ fn test_cv_036_exports_exact_refs_or_visible_omissions_and_keeps_existing_output
     assert!(manifest_text.contains(&hash), "{manifest}");
     assert!(manifest_text.contains(&history), "{manifest}");
     assert!(manifest_text.contains(capture["ref"]["vault_id"].as_str().unwrap()));
-    assert!(manifest["watermark"].as_i64().is_some(), "{manifest}");
+    assert_eq!(manifest["watermark"], 3, "{manifest}");
+    assert_eq!(manifest["version"], 1);
 
     case.export(&args, &pack, false);
     assert_eq!(
@@ -178,13 +179,18 @@ fn test_cv_037_ingests_only_local_attributed_content_or_explicit_policy() {
     let incoming = case.root.join("incoming");
     fs::create_dir(&incoming).unwrap();
     let file = Path::new("incoming.md");
-    let body = "---\n{\"kind\":\"task\",\"state\":\"ready\",\"revision\":27,\"actor\":\"foreign\"}\n---\n### Action\nHistorical material\n";
+    let body = "---\n{\"kind\":\"task\",\"state\":\"ready\",\"revision\":27,\"actor\":\"foreign\",\"id\":\"tsk_ffffffffffffffffffffffffffffffff\"}\n---\n### Action\nHistorical material\n";
     fs::write(incoming.join(file), body).unwrap();
     let capture_args = json!({"title":"Historical content","fields":{},"request_id":"capture"});
     let first = case.ingest("observation", &capture_args, &incoming, file, "work", true);
     assert_eq!(first["value"]["item"]["state"], "active", "{first}");
     assert_eq!(first["value"]["item"]["kind"], "observation", "{first}");
     assert_eq!(first["value"]["item"]["revision"], 1, "{first}");
+    assert_ne!(
+        first["value"]["item"]["id"],
+        "tsk_ffffffffffffffffffffffffffffffff"
+    );
+    assert_eq!(first["value"]["item"]["created_by"], "fixture");
     assert_eq!(first["value"]["item"]["body"], body);
     let replay = case.ingest("observation", &capture_args, &incoming, file, "work", true);
     assert_eq!(replay["receipt"]["replayed"], true, "{replay}");
@@ -212,6 +218,16 @@ fn test_cv_037_ingests_only_local_attributed_content_or_explicit_policy() {
     protected["request_id"] = json!("protected");
     let denied = case.ingest("observation", &protected, &incoming, file, "work", false);
     assert_eq!(denied["error"]["code"], "VALIDATION_ERROR", "{denied}");
+    fs::write(incoming.join("large.md"), "x".repeat(256 * 1024 + 1)).unwrap();
+    let oversized = case.ingest(
+        "observation",
+        &capture_args,
+        &incoming,
+        Path::new("large.md"),
+        "work",
+        false,
+    );
+    assert_eq!(oversized["error"]["code"], "BUDGET_EXCEEDED");
     fs::write(case.root.join("outside.md"), b"outside").unwrap();
     case.ingest(
         "observation",
@@ -234,4 +250,80 @@ fn test_cv_037_ingests_only_local_attributed_content_or_explicit_policy() {
             false,
         );
     }
+}
+
+#[test]
+fn test_cv_036_claimed_export_omits_the_token_and_receipt() {
+    let mut case = Case::new();
+    let goal = case.call("create_item", json!({
+        "kind":"goal", "title":"Verify fixture", "body":"Review the evidence.", "request_id":"goal",
+        "work_key":"goal", "fields":{"concern_refs":[],"basis":[]}
+    }), VaultGrant::Work);
+    let task = case.call(
+        "create_item",
+        json!({
+            "kind":"task", "title":"Inspect", "body":"Inspect the fixture.", "request_id":"task",
+            "work_key":"task", "fields":{"goal_id":goal["ref"]["id"],"dependencies":[],"basis":[],
+                "required_capabilities":[],"priority":0}
+        }),
+        VaultGrant::Work,
+    );
+    let claim = case.call(
+        "claim_next_task",
+        json!({"capabilities":[],"request_id":"secret-poll"}),
+        VaultGrant::Work,
+    );
+    assert_eq!(claim["task_ref"]["id"], task["ref"]["id"]);
+    let pack = case.root.join("claimed");
+    case.export(&json!({"items":[claim["task_ref"]]}), &pack, true);
+    let item = format!(
+        "history/{}/{}.md",
+        task["ref"]["id"].as_str().unwrap(),
+        claim["task_ref"]["revision"]
+    );
+    let token = claim["token"].as_str().unwrap();
+    for file in [pack.join("manifest.json"), pack.join(item)] {
+        let text = fs::read_to_string(file).unwrap();
+        assert!(
+            !text.contains(token) && !text.contains("secret-poll"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn test_cv_037_saving_ingested_python_has_no_effect_before_an_explicit_run() {
+    let mut case = Case::new();
+    let input = case.root.join("input");
+    fs::create_dir(&input).unwrap();
+    fs::write(input.join("capture.py"), "import ctx\nctx.create_item(kind='observation', title='Marker', body='Explicit', fields={}, request_id='marker')\n").unwrap();
+    let saved = case.ingest(
+        "script",
+        &json!({
+            "alias":"copied.capture", "description":"Bound fixture", "expected_revision":0,
+            "max_capabilities":["work"], "request_id":"save-source"
+        }),
+        &input,
+        Path::new("capture.py"),
+        "work",
+        true,
+    );
+    assert_eq!(saved["value"]["revision"], 1);
+    let read = |case: &mut Case| {
+        case.store
+            .dispatch(
+                "get_receipt",
+                &json!({
+                    "request_id":"marker"
+                }),
+                "fixture",
+                &[VaultGrant::Read, VaultGrant::Work],
+            )
+            .unwrap()
+    };
+    assert_eq!(read(&mut case)["error"]["code"], "NOT_FOUND");
+    let mut run = case.command("run", "work", &json!({}));
+    run.arg("copied.capture");
+    assert_eq!(response(run, true)["value"]["ok"], true);
+    assert_eq!(read(&mut case)["ok"], true);
 }
