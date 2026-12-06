@@ -2,7 +2,7 @@
 bases:
     CV-030: "16712328"
 module: context-vault
-phase: audit
+phase: impl
 run: 20261206T052745-3386fbef53b7e6cb279bc54d
 ---
 
@@ -32,7 +32,11 @@ apply_batch MUST atomically commit its allowed commands and one outer receipt or
 - `NEXTEST_TEST_THREADS=4 fireweed verify retain-batch-receipt-ranges` passed the fail-first gate with Monty 1.7.0. Of 179 evals, 176 passed and the three new CV-030 range evals failed at the expected assertions. The CLI omitted `seq_range` after a guest exception and after discarding the callback result. The typed Rust receipt returned `None` after a guest exception even though receipt lookup and the event feed confirmed the inclusive bounds. The no-event and standalone controls passed.
 - The formatting check, Clippy with warnings denied, and `git diff --check` passed.
 - The existing constructors compile against the temporary receipt definition in `src/internal/receipt.rs`. Implementation can replace its range stub, populate the bounds on new and replayed receipts in `src/internal/store/capture.rs`, and include the range in the execution report JSON in `src/internal/probe.rs`. All three paths are implementation-writable.
+## Audit
+
+No findings; checked CV-030
 ## Provenance
 
 - evals 2026-12-06T05:33:32.40356Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=179 failing=3 passing=176
+- audit 2026-12-06T05:33:55.568891Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
