@@ -1,3 +1,5 @@
+use context_vault::SequenceRange;
+
 use super::*;
 
 const APPLY: &str = "ctx.apply_batch(args['operations'], request_id=args['request_id'])";
@@ -11,6 +13,186 @@ ctx.get_checkpoint(args["consumer"], filters=args["filters"],
                    processor_version=args["processor_version"])
 "#;
 const REVIEWS: &str = "ctx.list_reviews(concern_id=args['concern_id'])";
+
+#[tokio::test]
+async fn test_cv_030_cli_reports_the_committed_range_after_a_guest_exception() {
+    let case = initialized();
+    let before = case.events().await;
+    let request = "batch-before-cli-error";
+    let args = observation_pair(request);
+    let source = format!("{APPLY}\nraise ValueError('stop after batch')");
+    let report = case.execution(ACTOR, &[Work], &source, &args).await;
+    assert_eq!(report["status"], "failed", "{report}");
+    assert_eq!(report["error"]["code"], "EXECUTION_ERROR");
+    assert_eq!(report["unresolved_request_ids"], json!([]));
+
+    let original = recover(&case, ACTOR, &[Read, Work], request).await;
+    let after = case.events().await;
+    assert_observation_pair_range(&original, request, new_events(&before, &after));
+    assert_eq!(report["receipts"], json!([original["receipt"]]));
+}
+
+#[tokio::test]
+async fn test_cv_030_cli_reports_a_discarded_batch_and_replays_its_original_range() {
+    let case = initialized();
+    let earlier = creation("observation", "earlier", json!({}), json!({}));
+    seed(&case, Work, &earlier);
+    let before = case.events().await;
+    let request = "discarded-batch";
+    let args = observation_pair(request);
+    let report = case
+        .cli(ACTOR, &[Work], &format!("{APPLY}\n42"), &args)
+        .await;
+    assert_eq!(report["value"], 42);
+    assert_eq!(report["unresolved_request_ids"], json!([]));
+
+    let original = recover(&case, ACTOR, &[Read, Work], request).await;
+    let after_batch = case.events().await;
+    let events = new_events(&before, &after_batch);
+    assert_observation_pair_range(&original, request, events);
+    let first = &results(&original)[0];
+    case.transition(Work, first, "archived", "intervening-edit")
+        .await;
+    let after_edit = case.events().await;
+    assert_eq!(new_events(&after_batch, &after_edit).len(), 1);
+
+    let replay = case.cli(ACTOR, &[Work], APPLY, &args).await;
+    assert_replay(&replay["value"], &original);
+    assert_eq!(replay["unresolved_request_ids"], json!([]));
+    assert_eq!(
+        recover(&case, ACTOR, &[Read, Work], request).await,
+        original
+    );
+    assert_eq!(case.events().await, after_edit);
+    assert_eq!(
+        report["receipts"],
+        json!([original["receipt"]]),
+        "discarded callback"
+    );
+    assert_eq!(
+        replay["receipts"],
+        json!([replay["value"]["receipt"]]),
+        "replayed callback"
+    );
+}
+
+#[tokio::test]
+async fn test_cv_030_rust_reports_the_original_batch_range_after_guest_failure_and_replay() {
+    let case = initialized();
+    let before = case.events().await;
+    let request = "batch-before-rust-error";
+    let args = observation_pair(request);
+    let source = format!("{APPLY}\nraise ValueError('stop after batch')");
+    let failed = case.execute(ACTOR, &[Work], &source, &args, None).await;
+    let failure = failed.outcome.as_ref().unwrap_err();
+    assert_eq!(failure.status, ExecutionFailureStatus::Failed);
+    assert_eq!(failure.code, "EXECUTION_ERROR");
+
+    let original = recover(&case, ACTOR, &[Read, Work], request).await;
+    let after_batch = case.events().await;
+    let events = new_events(&before, &after_batch);
+    assert_observation_pair_range(&original, request, events);
+    let range = SequenceRange {
+        first: events[0]["seq"].as_u64().unwrap(),
+        last: events[1]["seq"].as_u64().unwrap(),
+    };
+    let later = creation("observation", "later", json!({}), json!({}));
+    seed(&case, Work, &later);
+    let after_write = case.events().await;
+    assert_eq!(new_events(&after_batch, &after_write).len(), 1);
+
+    let replay = case.execute(ACTOR, &[Work], APPLY, &args, None).await;
+    assert_replay(replay.outcome.as_ref().unwrap(), &original);
+    assert_eq!(case.events().await, after_write);
+    for (report, replayed) in [(&failed, false), (&replay, true)] {
+        assert!(report.unresolved_request_ids.is_empty());
+        let [receipt] = report.receipts.as_slice() else {
+            panic!("expected one confirmed Rust receipt: {report:?}");
+        };
+        assert_eq!(receipt.request_id, request);
+        assert_eq!(receipt.operation, "apply_batch");
+        assert_eq!(receipt.replayed, replayed);
+        assert!(receipt.changed);
+        assert_eq!(receipt.commit_seq, Some(range.last));
+        assert_eq!(receipt.seq_range(), Some(range), "replayed={replayed}");
+    }
+}
+
+#[tokio::test]
+async fn test_cv_030_no_event_batch_and_standalone_receipts_have_no_range() {
+    let case = initialized();
+    let standalone_args = creation("observation", "standalone", json!({}), json!({}));
+    let standalone = case
+        .execute(ACTOR, &[Work], CREATE, &standalone_args, None)
+        .await;
+    let original = standalone.outcome.unwrap();
+    let observation = success(&original);
+    let before = case.events().await;
+    let request = "keep-observation-active";
+    let args = batch(
+        request,
+        vec![child(
+            "set_state",
+            None,
+            json!({
+                "item_id": id(observation), "expected_revision": observation["ref"]["revision"],
+                "state": "active",
+            }),
+        )],
+    );
+    let report = case.execute(ACTOR, &[Work], APPLY, &args, None).await;
+    let reply = report.outcome.unwrap();
+    assert_eq!(results(&reply), [item_value(observation)]);
+    assert_eq!(reply["receipt"]["changed"], false);
+    assert_eq!(reply["receipt"].get("commit_seq"), Some(&Value::Null));
+    assert_eq!(report.receipts.len(), 1);
+    assert_eq!(report.receipts[0].commit_seq, None);
+    assert_eq!(report.receipts[0].seq_range(), None);
+
+    assert_eq!(standalone.receipts.len(), 1);
+    assert_eq!(
+        standalone.receipts[0].commit_seq,
+        original["receipt"]["commit_seq"].as_u64()
+    );
+    assert_eq!(standalone.receipts[0].seq_range(), None);
+    for (request, script, args, original) in [
+        (request, APPLY, &args, &reply),
+        ("standalone", CREATE, &standalone_args, &original),
+    ] {
+        assert!(original["receipt"].get("seq_range").is_none());
+        assert_eq!(
+            recover(&case, ACTOR, &[Read, Work], request).await,
+            *original
+        );
+        let replay = case.cli(ACTOR, &[Work], script, args).await;
+        assert_replay(&replay["value"], original);
+        assert_eq!(replay["receipts"], json!([replay["value"]["receipt"]]));
+        assert_eq!(replay["unresolved_request_ids"], json!([]));
+    }
+    assert_eq!(case.events().await, before);
+}
+
+fn observation_pair(request: &str) -> Value {
+    batch(
+        request,
+        ["First receipt observation", "Second receipt observation"]
+            .into_iter()
+            .map(|title| make("observation", None, json!({}), json!({"title": title})))
+            .collect(),
+    )
+}
+
+fn assert_observation_pair_range(reply: &Value, request: &str, events: &[Value]) {
+    let [first, second] = results(reply) else {
+        panic!("expected two committed Observations");
+    };
+    let [created_first, created_second] = events else {
+        panic!("expected two new creation events");
+    };
+    assert_item_event(created_first, first, "create");
+    assert_item_event(created_second, second, "create");
+    assert_range(reply, request, events);
+}
 
 #[tokio::test]
 async fn test_cv_030_completion_fixture_rolls_back_evidence_and_recovers_a_lost_reply() {

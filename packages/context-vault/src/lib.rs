@@ -19,10 +19,14 @@ mod internal;
 mod limits;
 #[path = "internal/operations.rs"]
 mod operations;
+#[path = "internal/receipt.rs"]
+mod receipt;
 #[path = "internal/session.rs"]
 mod session;
 #[path = "internal/store.rs"]
 mod store;
+
+pub use receipt::MutationReceipt;
 
 /// An open connection to a local context vault.
 pub struct VaultStore(store::Store);
@@ -111,14 +115,18 @@ pub struct ExecutionReport {
     pub outcome: Result<serde_json::Value, ExecutionFailure>,
 }
 
-/// Metadata identifying an acknowledged successful mutation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MutationReceipt {
-    pub request_id: String,
-    pub operation: String,
-    pub replayed: bool,
-    pub changed: bool,
-    pub commit_seq: Option<u64>,
+impl MutationReceipt {
+    /// The inclusive event range of a batch that emitted events.
+    pub fn seq_range(&self) -> Option<SequenceRange> {
+        receipt::seq_range(self)
+    }
+}
+
+/// The first and last event sequences affected by a batch, both inclusive.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SequenceRange {
+    pub first: u64,
+    pub last: u64,
 }
 
 /// A checked execution that stopped without producing its final value.
