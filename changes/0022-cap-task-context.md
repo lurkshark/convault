@@ -1,6 +1,6 @@
 ---
 module: context-vault
-phase: audit
+phase: impl
 run: 20261206T024759-bdfd6e68d528150a9bc41418
 ---
 
@@ -27,7 +27,11 @@ Task context MUST fit the smaller of the requested byte budget and 256 KiB, incl
 
 - `NEXTEST_TEST_THREADS=4 fireweed verify cap-task-context` passed the fail-first gate with Monty 1.7.0. All 129 existing evals passed and all four CV-024 evals failed. With a 524,288-byte request, direct dispatch and the checked guest returned 267,014-byte packs, and `worker.next` returned a 267,404-byte pack. The mandatory-content case marked the claim executable even though the Task, Goal and guidance bodies alone exceeded 262,144 serialized bytes.
 - `packages/context-vault/src/internal/store/context.rs` is implementation-writable and owns the shared mandatory and optional pack assembly, omission metadata and byte accounting. Direct dispatch, checked guest calls and `worker.next` already reach this builder through the existing interface.
+## Audit
+
+No findings; checked CV-024
 ## Provenance
 
 - evals 2026-12-06T02:54:02.352171Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=133 failing=4 passing=129
+- audit 2026-12-06T02:54:27.623943Z agent=python3 fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
