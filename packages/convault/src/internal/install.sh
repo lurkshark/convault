@@ -2,7 +2,7 @@
 set -eu
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || [ -z "$1" ]; then
-    echo "Usage: sh packages/context-vault/src/internal/install.sh PREFIX [ABSOLUTE_MONTY_WORKER]" >&2
+    echo "Usage: sh packages/convault/src/internal/install.sh PREFIX [ABSOLUTE_MONTY_WORKER]" >&2
     exit 2
 fi
 
@@ -29,7 +29,7 @@ trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 
 cd "$source_root"
-cargo install --locked --path packages/context-vault --bin cv --root "$stage/host"
+cargo install --locked --path packages/convault --bin cv --root "$stage/host"
 mkdir "$stage/bin"
 install -m 0755 "$stage/host/bin/cv" "$stage/bin/cv"
 if [ -z "$worker" ]; then

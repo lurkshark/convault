@@ -175,7 +175,7 @@ Install `cv` and its matching worker using the
 With `cv` and `python3` on `PATH`, run the fixture from the checkout root.
 
 ```sh
-recipe=packages/context-vault/src/internal/scheduled_coordination
+recipe=packages/convault/src/internal/scheduled_coordination
 python3 -IB "$recipe/demo.py" "$(command -v cv)" "$recipe/fixture.json"
 ```
 

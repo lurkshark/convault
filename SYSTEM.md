@@ -15,7 +15,7 @@ check current ownership before acting on a claim.
 ## Development
 
 The application starts as one Cargo package and one Fireweed module,
-`packages/context-vault` (CV). Its retained Rust interface lives in
+`packages/convault` (CV). Its retained Rust interface lives in
 `src/lib.rs`. Put private Rust modules under `src/internal/` and exercise public
 behavior from `tests/`. The CLI is a thin caller of the same library. The
 [roadmap](ROADMAP.md) assigns responsibilities and identifies when each part

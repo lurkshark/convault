@@ -37,7 +37,7 @@ a second public interface. [Workspace design](handoff/docs/07-implementation-and
 | CLI | M0 probe, M1 product | Select vault/actor/grants, bind inputs, wire runtime to store, return envelopes and exit status, expose admin commands | Runtime, store, and later the file adapter |
 | Files | M4 | Stable virtual paths, bounded Markdown rendering, export manifests and deliberate ingestion mapping | Store snapshots and ordinary authorized operations |
 
-Keep the retained entry points in `packages/context-vault/src/lib.rs` and the
+Keep the retained entry points in `packages/convault/src/lib.rs` and the
 implementations under `src/internal/`. Add a thin `cv` binary target when the
 first CLI behavior needs it. The domain owns the rules for a valid transition.
 The store is the sole writer and checks those rules against live rows before
@@ -48,7 +48,7 @@ Exercise each boundary through its observable service or CLI outcome.
 ## Working through a milestone
 
 1. Read [SYSTEM.md](SYSTEM.md), [STATUS.md](STATUS.md), the selected gate, the
-   [module spec](packages/context-vault/SPEC.md), and its projected version
+   [module spec](packages/convault/SPEC.md), and its projected version
    (`fireweed show context-vault --projected`). Inspect `fireweed status` and
    `fireweed list`. Resume the first unfinished behavior. The baseline has
    an empty queue.
@@ -60,7 +60,7 @@ Exercise each boundary through its observable service or CLI outcome.
 3. Run `fireweed check` and commit the authored change with any required
    scaffolding. When adding a dependency, resolve the workspace lockfile and
    prime the Cargo cache before offline hooks run. Put spec-linked integration
-   evals in `packages/context-vault/tests/` and use the retained API or real
+   evals in `packages/convault/tests/` and use the retained API or real
    CLI. See the [Cargo recipe](.fireweed/recipes/rust-cargo.md).
 4. From a clean worktree use `fireweed next` for the next eligible change.
    When intentionally implementing an authored change on its own branch,

@@ -41,7 +41,7 @@ Sources are retrieval recipes, not executable integrations. One Source can suppo
 10. **contracts/**, **examples/**, and **templates/** — declarations, runnable guest examples, and body conventions.
 11. **reviews/** — historical validation and independent consistency review.
 
-The numbered chapters describe the design. The repository's [module spec](../packages/context-vault/SPEC.md) governs the implementation, and the [usage guide](../README.md) gives commands for the installed CLI.
+The numbered chapters describe the design. The repository's [module spec](../packages/convault/SPEC.md) governs the implementation, and the [usage guide](../README.md) gives commands for the installed CLI.
 
 ## How the six kinds relate
 

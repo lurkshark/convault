@@ -29,7 +29,7 @@ existing `bin` entry. Use a new prefix for another installation.
 
 ```sh
 install_dir="$HOME/.local/context-vault"
-sh packages/context-vault/src/internal/install.sh "$install_dir"
+sh packages/convault/src/internal/install.sh "$install_dir"
 export PATH="$install_dir/bin:$PATH"
 env -u MONTY_BINARY cv doctor
 ```
@@ -137,7 +137,7 @@ cv run evidence.compare --vault "$work_dir/vault" --actor reader --allow read \
 
 ## Run scheduled coordination
 
-Use the [coordinator runbook and worker prompt](packages/context-vault/src/internal/scheduled_coordination/RUNBOOK.md)
+Use the [coordinator runbook and worker prompt](packages/convault/src/internal/scheduled_coordination/RUNBOOK.md)
 with an external runner that owns the cadence, provider tools and worker
 allocations. The runbook includes a portable CLI invocation and a
 deterministic demonstration of one bounded cycle and later recovery.
