@@ -80,6 +80,9 @@ Each prior attempt returned in a Task context pack MUST identify its own exact p
 ### CV-023
 A Task context pack MUST expose evidence of its open attempt in the same snapshot as prior attempts. A worker replaying a current poll can recover its recorded provider marker from the exact evidence. Respect the pack budget, account for omissions, and exclude tokens. Settlement or replacement moves that evidence into the owning historical attempt without duplication.
 
+### CV-024
+Task context MUST fit the smaller of the requested byte budget and 256 KiB, including budget and omission metadata. Both the service and worker.next must visibly omit optional records or report BUDGET_EXCEEDED when mandatory content exceeds that ceiling.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.

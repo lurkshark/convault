@@ -11,20 +11,16 @@ use super::{
 };
 use crate::{FixtureLimits, VaultError, VaultErrorKind};
 
+const MAX_CONTEXT_BYTES: u64 = 256 * 1024;
+
 impl Store {
     pub(crate) fn get_context(
         &self,
         task_id: &str,
         max_bytes: u64,
     ) -> Result<Result<Value, DomainError>, VaultError> {
-        // Leave space for the callback envelope in the checked runner.
-        let reply_overhead = json!({"ok": true, "receipt": null, "value": null})
-            .to_string()
-            .len()
-            - "null".len();
-        let limit = max_bytes
-            .min((FixtureLimits::default().max_result_bytes - reply_overhead) as u64)
-            as usize;
+        // The ceiling applies to the pack value, which fits inside the checked reply budget.
+        let limit = max_bytes.min(MAX_CONTEXT_BYTES) as usize;
         let tx = self.0.unchecked_transaction()?;
         let snapshot_seq: i64 = tx.query_row(
             "SELECT coalesce(max(seq), 0) FROM vault_events",
