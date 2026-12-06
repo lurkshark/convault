@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T154613-124f30917001ab9537562493
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Expose an opt-in summary on get_context for a Concern. It carries the current ex
 
 ## Added
 
-### new:compact-concern-brief
+### CV-046
 A coordination brief MUST expose bounded, exact Concern–Goal links independently of authored body sizes and distinguish check times from unexamined scope.
 
 ## Modified
@@ -20,3 +22,7 @@ A coordination brief MUST expose bounded, exact Concern–Goal links independent
 ## Removed
 
 ## Decisions
+## Provenance
+
+- evals 2026-12-06T15:47:35.842418Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=220 failing=2 passing=218
+

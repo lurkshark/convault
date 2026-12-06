@@ -407,3 +407,115 @@ async fn test_cv_045_builtin_catalog_and_host_ceiling_deny_claim_mutation_and_ac
     .await;
     assert_eq!(bad["error"]["code"], "VALIDATION_ERROR");
 }
+
+#[tokio::test]
+async fn test_cv_046_cli_keeps_exact_concern_links_for_large_records() {
+    let case = initialized();
+    let concern = success(&direct(
+        &case,
+        ACTOR,
+        &[Policy],
+        "create_item",
+        &creation(
+            "concern",
+            "large-concern",
+            json!({"source_ids": [], "scope": {}}),
+            json!({"body": "c".repeat(90_000), "summary": "Review the pending decision"}),
+        ),
+    ))
+    .clone();
+    let goal = success(&direct(
+        &case,
+        ACTOR,
+        &[Work],
+        "create_item",
+        &creation(
+            "goal",
+            "large-goal",
+            json!({"concern_refs": [concern["ref"]], "basis": []}),
+            json!({"body": "g".repeat(90_000), "work_key": "large-linked-goal"}),
+        ),
+    ))
+    .clone();
+    let goal = success(&direct(
+        &case,
+        EDITOR,
+        &[Work],
+        "revise_item",
+        &edit(
+            &goal,
+            "large-goal-current",
+            json!({"title": "Current linked Goal"}),
+        ),
+    ))
+    .clone();
+
+    let events = case.events().await;
+    let report = brief(&case, &json!({"sections": ["concerns"]}), "read", &worker()).await;
+    assert_eq!(report["status"], "completed", "{report}");
+    let section = &report["value"]["concerns"];
+    assert_eq!(section["detail_omitted"], false, "{section}");
+    let item = &section["items"][0];
+    assert_eq!(item["ref"], concern["ref"]);
+    assert_eq!(item["summary"], concern["item"]["summary"]);
+    assert_eq!(item["checked_at"], "2030-01-01T00:00:00Z");
+    assert_eq!(
+        item["linked_goals"],
+        json!([{"ref": goal["ref"], "state": goal["item"]["state"]}])
+    );
+
+    let script = "ctx.get_context(args['id'], max_bytes=args['max_bytes'], summary=True)";
+    let summary = case
+        .ok(
+            ACTOR,
+            &[Read],
+            script,
+            &json!({"id": id(&concern), "max_bytes": 500}),
+        )
+        .await;
+    assert_eq!(summary["subject_ref"], concern["ref"]);
+    assert!(serde_json::to_vec(&summary).unwrap().len() <= 500);
+    assert_eq!(summary["linked_goals"], item["linked_goals"]);
+    let less = case
+        .ok(
+            ACTOR,
+            &[Read],
+            script,
+            &json!({"id": id(&concern), "max_bytes": 365}),
+        )
+        .await;
+    assert_eq!(less["linked_goals"], json!([]));
+    assert_eq!(
+        less["omissions"],
+        json!([{"section": "linked_goals", "count": 1}])
+    );
+    let tiny = case
+        .call(
+            &[Read],
+            script,
+            &json!({"id": id(&concern), "max_bytes": 1}),
+        )
+        .await;
+    assert_error(&tiny, "BUDGET_EXCEEDED");
+    assert_eq!(case.events().await, events);
+}
+
+#[tokio::test]
+async fn test_cv_046_cli_does_not_stamp_unexamined_source_scope_as_checked() {
+    let case = initialized();
+    let report = brief(
+        &case,
+        &json!({"sections": ["sources"], "streams": [{
+            "source_id": "src_missing", "stream": "fixture", "parameters": {},
+        }]}),
+        "read",
+        &worker(),
+    )
+    .await;
+    assert_eq!(report["status"], "completed", "{report}");
+    let section = &report["value"]["sources"];
+    assert_eq!(section["checked_at"], Value::Null);
+    assert_eq!(section["items"][0]["checked_at"], Value::Null);
+    assert_eq!(section["items"][0]["error"]["code"], "NOT_FOUND");
+    assert_eq!(section["unexamined"], true);
+}
