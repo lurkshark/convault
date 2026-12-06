@@ -49,6 +49,14 @@ cv run evidence.compare --vault "$work_dir/vault" --actor reader --allow read \
   --args "$work_dir/lookup.json"
 ```
 
+## Run scheduled coordination
+
+Use the [coordinator runbook and worker prompt](packages/context-vault/src/internal/scheduled_coordination/RUNBOOK.md)
+with an external runner that owns the cadence, provider tools and worker
+allocations. The runbook includes a portable CLI invocation and a
+deterministic demonstration of one bounded cycle and later recovery.
+[M6 results](STATUS.md#m6-gate)
+
 ## Transfer knowledge or recover a vault
 
 `cv export` takes a selection of exact local references and writes a
