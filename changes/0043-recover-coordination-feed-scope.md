@@ -1,0 +1,33 @@
+---
+bases:
+    CV-047: 5e4acb79
+module: context-vault
+---
+
+## Motivation
+
+Sections 4 and 8 of the coordination addendum require the next invocation
+to resume unfinished review without overstating feed coverage. The M6
+demonstration reports completion of feed scope when it finishes a recovered
+page, even if the reopened feed has advanced beyond that page.
+
+## Interface
+
+Run the fixture ticks and the overlap contender in independent coordinator
+processes. Later ticks use the scratch vault and private runner journal.
+The demonstration admits a new Source association after the first page is
+opened. Recovering and acknowledging the original page leaves a visible
+feed continuation. A subsequent tick reviews and acknowledges the new
+association. The final tick still exercises time-based review and Task
+eligibility at an unchanged semantic watermark.
+
+## Added
+
+## Modified
+
+### CV-047
+The external coordination recipe MUST demonstrate bounded intake, planning, dispatch and evidence-based follow-up in one cycle, then resume unfinished scope and unknown mutations in a fresh coordinator process from runner state with the original request identity. Its report MUST distinguish observed outcomes, omissions, current waits and unresolved recovery, including newer feed scope beyond a recovered page's acknowledgement.
+
+## Removed
+
+## Decisions
