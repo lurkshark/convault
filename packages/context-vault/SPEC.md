@@ -158,6 +158,9 @@ Callers MUST be able to restrict a new claim to one eligible current Task revisi
 ### CV-049
 The latest `worker.next` MUST support the exact Task selector and preserve the live ownership and context checks. Revision 1 remains runnable with its original unscoped interface. The scheduled recipe MUST constrain new polls to the Task revision checked for the allocation.
 
+### CV-050
+The scheduled coordination recipe MUST acknowledge newly scanned feed positions after durable disposition even when a completed filtered page has no matches. A poll with no additional scanned positions leaves the checkpoint version unchanged.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.

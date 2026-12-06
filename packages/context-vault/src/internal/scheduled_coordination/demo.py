@@ -277,7 +277,8 @@ class Cycle:
                 self.save()
         retry_page = any(event["seq"] not in self.state["disposed"] for event in pending["items"])
         if not retry_page:
-            if pending["items"] or not pending["complete"]:
+            # This feed issues the same checkpoint cursor for an unchanged position.
+            if pending["scanned_through"] > 0 and pending["checkpoint_cursor"] != checkpoint["cursor"]:
                 self.state["ack"] = dict(
                     args, expected_version=checkpoint["version"], cursor=pending["checkpoint_cursor"],
                     request_id=f"ack-intake-{checkpoint['version']}",
@@ -517,9 +518,12 @@ class Cycle:
                 report["concerns"]["due"] = ["time-review"]
                 report["tasks"]["newly_eligible"] = "timed"
                 report["goals"]["waiting"].remove("timed-goal")
+                _, report["caught_up_feed"] = self.consume()
 
             report["sources"] = self.source_report()
             if phase == "catch-up":
+                self.vault.create("observation", "unrelated", "This evidence is outside the feed filter.",
+                                  {"capture_key": "unrelated"})
                 end = self.vault.call("changes", {
                     "subscription": "evidence-watermark", "filters": {}, "limit": 1,
                 }, grants="read")

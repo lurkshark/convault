@@ -109,7 +109,9 @@ and tighter budgets. It runs independently of any production harness.
    candidates and outstanding results separately from feed checkpoints.
    Acknowledge a feed page using its checkpoint cursor and expected
    checkpoint version only after every corresponding effect or disposition
-   is durable. A bounded batch may include that acknowledgement. When a
+   is durable. Advance through scanned positions even if a final filtered
+   page has no matches. Leave the checkpoint alone when nothing new was
+   scanned. A bounded batch may include that acknowledgement. When a
    page is unfinished, keep the checkpoint and replay with deduplication.
    Poll from the stored checkpoint after completed acknowledgement to open
    a fresh window. When a recovered page ends before the current high
