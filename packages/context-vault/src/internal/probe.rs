@@ -203,7 +203,8 @@ async fn execute(
     let source = read_bounded(required("file")?, limits.max_source_bytes)?;
     let source = String::from_utf8(source).map_err(|_| invalid("guest source must be UTF-8"))?;
     // Leave space for whitespace in a formatted JSON file. The runner limits the compact value.
-    let args = read_bounded(required("args")?, 1024 * 1024)?;
+    let mut args = read_bounded(required("args")?, 1024 * 1024)?;
+    normalize_integer_zero(&mut args);
     let args: Value = serde_json::from_slice(&args)
         .map_err(|error| invalid(&format!("invalid JSON args: {error}")))?;
 
@@ -222,6 +223,34 @@ async fn execute(
             },
         )
         .await)
+}
+
+fn normalize_integer_zero(json: &mut [u8]) {
+    // serde_json represents bare -0 as a float. Keep it an integer and preserve
+    // byte offsets for parse errors. Decimal and exponent forms stay floats.
+    let mut in_string = false;
+    let mut escaped = false;
+    for index in 0..json.len() {
+        match json[index] {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            b'-' if !in_string
+                && json.get(index + 1) == Some(&b'0')
+                && (index == 0
+                    || matches!(
+                        json[index - 1],
+                        b' ' | b'\t' | b'\r' | b'\n' | b':' | b'[' | b','
+                    ))
+                && json.get(index + 2).is_none_or(|byte| {
+                    matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b']' | b'}' | b',')
+                }) =>
+            {
+                json[index] = b' ';
+            }
+            _ => {}
+        }
+    }
 }
 
 fn read_bounded(file: &OsStr, max_bytes: usize) -> Result<Vec<u8>, ExecutionFailure> {

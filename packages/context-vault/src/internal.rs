@@ -29,8 +29,8 @@ use crate::{
     FixtureError, FixtureErrorKind, FixtureInterruption, FixtureLimit, FixtureLimits,
     FixtureOperations,
     limits::{
-        ExecutionError, HostWork, categorized_error, charge, check_input, json_input, limit_error,
-        operation_reply, result_to_json,
+        ExecutionError, HostWork, ValueMode, categorized_error, charge, check_input, json_input,
+        limit_error, operation_reply, result_to_json,
     },
 };
 
@@ -298,19 +298,19 @@ async fn execute(
         () = print_exceeded.notified() => Err(limit_error(FixtureLimit::PrintBytes)),
         result = async {
             let result = async {
-                let inputs = match program.args {
-                    GuestArgs::Strings(args) => bind_inputs(args).await,
+                let (inputs, mode) = match program.args {
+                    GuestArgs::Strings(args) => (bind_inputs(args).await, ValueMode::FixtureCompatible),
                     GuestArgs::Json(args) => {
                         let mut inputs = NamedValues::new();
                         inputs.push("args", json_input(args, limits.max_args_bytes).await?);
-                        inputs
+                        (inputs, ValueMode::Plain)
                     }
                 };
                 yield_now().await;
                 let value = drive(
                     &mut checkout, program.source, inputs, limits.max_fixture_calls, module, &mut on_print,
                 ).await?;
-                result_to_json(value.as_ref(), limits).await
+                result_to_json(value.as_ref(), limits, mode).await
             }.await;
             // Check for cancellation after the last batch of host work, even if it returned an error.
             yield_now().await;
