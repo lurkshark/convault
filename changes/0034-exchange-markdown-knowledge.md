@@ -1,7 +1,7 @@
 ---
-audit_rounds: 1
+audit_rounds: 2
 module: context-vault
-phase: audit
+phase: evals
 run: 20261206T071227-65087a6f75ba8fdcaaeccc20
 ---
 
@@ -42,13 +42,9 @@ Ingestion MUST accept only explicit bounded local content mappings through norma
 - evals 2026-12-06T07:23:12.066585Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=201 failing=2 passing=199
 - audit 2026-12-06T07:25:41.963035Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-06T07:28:34.821265Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=203 failing=26 passing=177
+- audit 2026-12-06T07:29:39.241223Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 
 ## Audit
 
-- CV-036: "a bounded manifest" — Exercise a selection above the documented limit and verify there is no pack.
-- CV-036: "from one committed watermark" — Pin the expected sequence and verify the exact revisions included at the recorded watermark.
-- CV-036: "Missing historical references remain visible with their exact revisions." — Assert the referring Markdown contains the omitted revision as well as checking the manifest.
-- CV-036: "Files exclude operational secrets." — Export claimed work and assert its token is absent from the output.
-- CV-037: "only explicit bounded local content mappings" — Reject an oversized input and verify that selected Markdown has no authority to activate a queue.
-- CV-037: "Imported text confers no local identity" — Include a foreign ID in the file and verify that the new record receives a distinct local identity.
-- CV-037: "automatic execution" — Save an imported work-capable script and verify its write occurs only on explicit invocation.
+- CV-036: "a bounded manifest" — No assertion verifies that an export exceeding a selection limit fails and leaves the destination absent.
+- CV-036: "Missing historical references remain visible with their exact revisions." — No assertion verifies that the manifest and the referring Markdown each identify the omitted capture by both ID and revision.
