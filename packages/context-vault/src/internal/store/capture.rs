@@ -289,6 +289,9 @@ pub(crate) enum Mutation {
         evidence_refs: Value,
         note: String,
     },
+    RecordScan {
+        report: Value,
+    },
 }
 
 pub(crate) struct ClaimAuthority {
@@ -298,7 +301,7 @@ pub(crate) struct ClaimAuthority {
 }
 
 impl Mutation {
-    fn is_worker_coordination(&self) -> bool {
+    fn checks_reply_budget(&self) -> bool {
         matches!(
             self,
             Self::ClaimNextTask { .. }
@@ -311,6 +314,7 @@ impl Mutation {
                 | Self::ReportAttemptEvidence { .. }
                 | Self::CompleteTask { .. }
                 | Self::FinishGoal { .. }
+                | Self::RecordScan { .. }
         )
     }
 
@@ -326,6 +330,7 @@ impl Mutation {
             Self::CompleteTask { .. } => "complete_task",
             Self::FinishGoal { .. } => "finish_goal",
             Self::ReportAttemptEvidence { .. } => "report_attempt_evidence",
+            Self::RecordScan { .. } => "record_scan",
         }
     }
 
@@ -429,6 +434,13 @@ impl Mutation {
                 "task_id": task_id, "attempt_id": attempt_id, "evidence_refs": evidence_refs,
                 "note": note,
             }),
+            Self::RecordScan { report } => {
+                let mut report = report.as_object().expect("validated scan report").clone();
+                for key in ["source_ref", "diagnostic", "progress"] {
+                    report.entry(key).or_insert(Value::Null);
+                }
+                json!({"report": report})
+            }
         }
     }
 
@@ -662,7 +674,7 @@ impl Store {
             return Ok(result);
         }
 
-        let check_reply_budget = mutation.is_worker_coordination();
+        let check_reply_budget = mutation.checks_reply_budget();
         let (value, seq) = match mutation.stage(&tx, actor)? {
             Ok(staged) => staged,
             Err(error) => return Ok(MutationResult::Rejected(error)),

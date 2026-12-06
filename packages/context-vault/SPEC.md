@@ -89,6 +89,9 @@ Completing a Task or Goal MUST enforce the 256 KiB UTF-8 limit on the resulting 
 ### CV-026
 A new worker coordination mutation MUST only commit if its successful response and receipt lookup fit the fixed host callback byte budget. Oversized serialized replies return BUDGET_EXCEEDED before committing any effects. A smaller valid retry can commit and recover its exact result. Previously stored receipts retain their original values.
 
+### CV-027
+Source scan reports MUST distinguish complete, partial and unavailable coverage. Only a compatible current definition and expected progress revision may advance the scoped opaque cursor after exact Observation refs resolve. Failed advancement preserves prior coverage. Bookkeeping emits no semantic event.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -192,3 +195,13 @@ guidance flag compares the current and claim-time guidance revisions.
 - evaluate-finished-goal: `finish_goal` reports `REVISION_CONFLICT` with `details.current_ref` for a stale Goal revision or `details.current_revision` for stale guidance. An ineligible Goal state or unfinished owned Tasks returns `VALIDATION_ERROR`.
 
 - recover-open-attempt-evidence: Use `attempt_number` and `evidence` in `open_attempt`, matching the fields on prior attempt entries. Use the same evidence report shape and report order for open and prior attempts.
+
+- record-source-scans: `get_source_progress` returns `source_id`, `stream`, `purpose`, and `parameters` alongside `progress_revision`, `cursor`, and the last acknowledged exact `source_ref`. An unbound scope has a null `source_ref`, and rebinding to a changed definition advances the same scope's CAS revision.
+
+- record-source-scans: `record_scan` returns `scan_id`, the historical payload under `report`, and host attribution in `recorded_by` and `recorded_at`. Its optional `progress` uses the same shape as `get_source_progress`, and `diagnostic` accepts text or null.
+
+- record-source-scans: Advancement uses `DEFINITION_CHANGED` for an old or inactive Source, or `continue` without a compatible binding. A stale expected progress revision against the current definition returns `CHECKPOINT_CONFLICT`.
+
+- record-source-scans: The exact Source revision serves as the definition binding. A new Source revision requires an explicit progress mode even when the edit only changes metadata.
+
+- record-source-scans: Omission and null are equivalent for the optional `source_ref`, `diagnostic`, and `progress` fields in receipt matching. The saved report retains the original field presence and Observation reference order.

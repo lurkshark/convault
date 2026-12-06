@@ -7,7 +7,7 @@ use super::{
     capture::{
         DomainError, Mutation, associate_source, item_ref, json_column, read_item, timestamp,
     },
-    claims, read_identity, vault_error,
+    claims, read_identity, scans, vault_error,
 };
 use crate::{VaultError, VaultErrorKind, dispatch::arguments::item_body_fits};
 
@@ -242,6 +242,7 @@ impl Mutation {
                 evidence_refs,
                 note,
             } => claims::report_evidence(tx, actor, &task_id, &attempt_id, &evidence_refs, &note),
+            Self::RecordScan { report } => scans::record(tx, actor, report),
             Self::ReviseGuidance {
                 expected_revision,
                 body,
@@ -701,7 +702,7 @@ pub(super) fn item_value(item: Value) -> Value {
     json!({"ref": item_ref(&item), "item": item})
 }
 
-fn next_revision(current: i64) -> Result<i64, VaultError> {
+pub(super) fn next_revision(current: i64) -> Result<i64, VaultError> {
     current
         .checked_add(1)
         .ok_or_else(|| vault_error(VaultErrorKind::Other, "revision overflow"))

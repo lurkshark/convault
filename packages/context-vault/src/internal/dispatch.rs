@@ -82,6 +82,9 @@ pub(super) fn call(
         Call::GetContext { task_id, max_bytes } => {
             return queried(store.get_context(&task_id, max_bytes));
         }
+        Call::GetSourceProgress { scope } => {
+            return queried(store.get_source_progress(&scope));
+        }
         Call::LookupWork {
             kind,
             work_key,
@@ -198,6 +201,8 @@ pub(super) enum Operation {
     CompleteTask,
     FinishGoal,
     ReportAttemptEvidence,
+    GetSourceProgress,
+    RecordScan,
     GetReceipt,
     Changes,
 }
@@ -223,6 +228,8 @@ impl Operation {
             "complete_task" => Self::CompleteTask,
             "finish_goal" => Self::FinishGoal,
             "report_attempt_evidence" => Self::ReportAttemptEvidence,
+            "get_source_progress" => Self::GetSourceProgress,
+            "record_scan" => Self::RecordScan,
             "get_receipt" => Self::GetReceipt,
             "changes" => Self::Changes,
             _ => return None,
@@ -246,6 +253,7 @@ impl Operation {
             | Self::ReleaseClaim
             | Self::CompleteTask
             | Self::FinishGoal
+            | Self::RecordScan
             | Self::ReportAttemptEvidence => return VaultGrant::Work,
             _ => return VaultGrant::Read,
         };
@@ -268,6 +276,9 @@ enum Call {
     GetContext {
         task_id: String,
         max_bytes: u64,
+    },
+    GetSourceProgress {
+        scope: Value,
     },
     LookupWork {
         kind: Kind,

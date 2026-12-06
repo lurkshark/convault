@@ -89,6 +89,8 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
             &["task_id"],
             &["attempt_id", "evidence_refs", "note", "request_id"],
         ),
+        Operation::GetSourceProgress => (&["source_id"], &["stream", "purpose", "parameters"]),
+        Operation::RecordScan => (&["report"], &["request_id"]),
         Operation::GetReceipt => (&["request_id"], &[]),
         Operation::Changes => (
             &["subscription"],
@@ -278,11 +280,120 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
                 note: args.required_string("note")?,
             },
         }),
+        Operation::GetSourceProgress => get_source_progress(args),
+        Operation::RecordScan => record_scan(args),
         Operation::GetReceipt => Ok(Call::GetReceipt {
             request_id: args.required_string("request_id")?,
         }),
         Operation::Changes => changes(args),
     }
+}
+
+fn get_source_progress(args: Arguments) -> Result<Call, DomainError> {
+    let mut scope = Value::Object(args.0);
+    if !id_of_kind(&scope["source_id"], Kind::Source) {
+        return Err(invalid("expected a Source ID"));
+    }
+    validate_scan_scope(&scope)?;
+    scope.sort_all_objects();
+    Ok(Call::GetSourceProgress { scope })
+}
+
+fn validate_scan_scope(scope: &Value) -> Result<(), DomainError> {
+    if !nonempty_string(&scope["stream"])
+        || !matches!(scope["purpose"].as_str(), Some("routine" | "investigation"))
+        || !scope["parameters"].is_object()
+    {
+        return Err(invalid("invalid scan stream, purpose, or parameters"));
+    }
+    // Leave room for the receipt lookup wrapper around the historical parameters.
+    let mut remaining = usize::MAX;
+    if !charge_value(
+        &scope["parameters"],
+        4,
+        FixtureLimits::default().max_result_depth,
+        &mut remaining,
+    ) {
+        return Err(invalid("scan parameters exceed the nesting limit"));
+    }
+    Ok(())
+}
+
+fn record_scan(mut args: Arguments) -> Result<Call, DomainError> {
+    let mut report = args.take("report");
+    let fields = report
+        .as_object()
+        .ok_or_else(|| invalid("report must be an object"))?;
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "source_ref"
+                | "stream"
+                | "purpose"
+                | "parameters"
+                | "outcome"
+                | "coverage"
+                | "observation_refs"
+                | "diagnostic"
+                | "progress"
+        )
+    }) {
+        return Err(invalid("unexpected scan report field"));
+    }
+    validate_scan_scope(&report)?;
+    if !report["source_ref"].is_null() {
+        exact_ref(&report["source_ref"], Some(Kind::Source))?;
+    }
+    if !matches!(
+        report["outcome"].as_str(),
+        Some("complete" | "partial" | "unavailable")
+    ) || !report["coverage"]
+        .as_str()
+        .is_some_and(|text| !text.trim().is_empty())
+        || !(report["diagnostic"].is_null() || report["diagnostic"].is_string())
+    {
+        return Err(invalid("invalid scan outcome, coverage, or diagnostic"));
+    }
+    let refs = report["observation_refs"]
+        .as_array()
+        .ok_or_else(|| invalid("observation_refs must be a list"))?;
+    for reference in refs {
+        exact_ref(reference, Some(Kind::Observation))?;
+    }
+    let progress = &report["progress"];
+    if !progress.is_null() {
+        if report["source_ref"].is_null() || report["outcome"] == "unavailable" {
+            return Err(invalid(
+                "scan advancement requires a Source and available coverage",
+            ));
+        }
+        validate_scan_advancement(progress)?;
+    }
+    report.sort_all_objects();
+    Ok(Call::Mutate {
+        request_id: args.required_string("request_id")?,
+        mutation: Mutation::RecordScan { report },
+    })
+}
+
+fn validate_scan_advancement(progress: &Value) -> Result<(), DomainError> {
+    let mode = progress["progress_mode"].as_str();
+    let cursor = progress.get("cursor_after");
+    if !progress.as_object().is_some_and(|fields| fields.len() == 4)
+        || !progress["expected_progress_revision"]
+            .as_i64()
+            .is_some_and(|revision| revision >= 0)
+        || !cursor.is_some_and(|cursor| cursor.is_null() || cursor.is_string())
+        || !matches!(mode, Some("continue" | "restart" | "backfill" | "boundary"))
+        || !progress["progress_note"]
+            .as_str()
+            .is_some_and(|note| mode == Some("continue") || !note.trim().is_empty())
+    {
+        return Err(invalid(
+            "invalid scan progress revision, cursor, mode, or note",
+        ));
+    }
+    Ok(())
 }
 
 fn select_task(operation: Operation, mut args: Arguments) -> Result<Call, DomainError> {
