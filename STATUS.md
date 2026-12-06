@@ -55,6 +55,18 @@ fireweed status
 
 The durability checks use local SQLite connections, fault injection and process restarts. Physical power loss and installed distribution on other platforms were outside this run. M2 adds claim ownership and Goal completion. M3 extends the bounded event reads with the full consumer feed and checkpoints, and M4 adds backup-before-migration and restore.
 
+### Pre-merge review
+
+The review found three cases where public reads or execution results disagreed with the handoff. Each fix went through a fail-first Fireweed eval, independent audit and implementation verification.
+
+| Spec | Regression and verification |
+| --- | --- |
+| CV-015 | A second Source could acquire an existing Observation, but link traversal omitted the acquisition. After the fix, independent CLI readers traversed the same edge outbound from the Source and inbound to the Observation. Both refs retained their acquisition-time revisions after a Source edit. Pagination covers the combined authored and acquisition links under both record and byte limits. [Acquisition link evals](packages/context-vault/tests/support/acquisition_links.rs) |
+| CV-016 | The product runner accepted floats and out-of-range integers in bound args, and coerced tuple results to lists. The checked CLI and Rust execution API now reject invalid inputs before guest effects and preserve earlier receipts on an invalid final value. Signed integer endpoints and nested plain values round-trip. The fixture API retains its existing conversions. [Execution value evals](packages/context-vault/tests/support/execution_values.rs) |
+| CV-017 | The unfiltered changes read returned cursors that a fresh caller could not use. The reader now reports the subscription and completion flag, holds the original high water on continuation and opens a fresh window on checkpoint resume. The evals exercise the prior token format, cross-process writes and invalid bindings. [Event pagination evals](packages/context-vault/tests/support/changes_pagination.rs) |
+
+At `55f77d2`, all 99 workspace evals passed with zero skipped. Formatting and Clippy passed. A separate CLI run traversed events 1–6 exactly once while event 7 was written, then read event 7 from the checkpoint. On the original M1 vault, two fresh CLI processes consumed a continuation and a checkpoint saved before the fix. Each resumed after sequence 1 and reached sequence 8.
+
 ## M0 gate
 
 The Rust `cv probe` executed the handoff's `roundtrip.py` against the separately installed Monty worker and printed `"roundtrip-ok"` (exit 0). A separate build of the archived host in a temporary directory passed its five original assertions against the same executable.
