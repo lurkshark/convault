@@ -77,6 +77,9 @@ finish_goal MUST reject stale Goal or guidance revisions and unfinished children
 ### CV-022
 Each prior attempt returned in a Task context pack MUST identify its own exact post-claim Task, preexisting Goal and guidance revision. A successor can use these references to reconstruct the context under which its predecessor acted after the current Goal and guidance have changed. Prior attempt entries remain token-free and subject to the pack's byte budget.
 
+### CV-023
+A Task context pack MUST expose evidence of its open attempt in the same snapshot as prior attempts. A worker replaying a current poll can recover its recorded provider marker from the exact evidence. Respect the pack budget, account for omissions, and exclude tokens. Settlement or replacement moves that evidence into the owning historical attempt without duplication.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -178,3 +181,5 @@ guidance flag compares the current and claim-time guidance revisions.
 - recover-worker-context: `worker.next` intersects the requested grants with read and work. It checks ownership again after a successful context read to detect lease expiry or revocation during retrieval.
 
 - evaluate-finished-goal: `finish_goal` reports `REVISION_CONFLICT` with `details.current_ref` for a stale Goal revision or `details.current_revision` for stale guidance. An ineligible Goal state or unfinished owned Tasks returns `VALIDATION_ERROR`.
+
+- recover-open-attempt-evidence: Use `attempt_number` and `evidence` in `open_attempt`, matching the fields on prior attempt entries. Use the same evidence report shape and report order for open and prior attempts.

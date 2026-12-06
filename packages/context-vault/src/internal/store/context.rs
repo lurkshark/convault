@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row, Statement};
 use serde_json::{Value, json};
 
 use super::{
@@ -40,14 +40,15 @@ impl Store {
         let guidance = read_guidance(&tx, None)?
             .ok_or_else(|| vault_error(VaultErrorKind::Other, "vault guidance is missing"))?;
         let vault_id = stored_str(&task["vault_id"]);
-        let claim_pins = current_claim_pins(&tx, vault_id, task_id)?;
-        let (attempt_count, evidence_count) = prior_counts(&tx, task_id)?;
+        let (open_attempt, claim_pins) = read_open_attempt(&tx, vault_id, task_id)?;
+        let (attempt_count, evidence_count) = attempt_counts(&tx, task_id)?;
         let dependencies = stored_list(&task["fields"]["dependencies"]);
         let mandatory = json!({
             "snapshot_seq": snapshot_seq,
             "subject_ref": item_ref(&task),
             "guidance": guidance,
             "claim_pins": claim_pins,
+            "open_attempt": open_attempt,
             "prior_attempt_count": attempt_count,
             "prior_attempts": [],
             "dependency_results": [],
@@ -72,7 +73,7 @@ impl Store {
                     items: 0,
                 },
             );
-            pack.read_prior_attempts(&tx, vault_id, task_id)?;
+            pack.read_attempts(&tx, vault_id, task_id, &open_attempt)?;
             pack.read_dependencies(&tx, dependencies)?;
             pack.read_items(&tx, vault_id, &task, &goal)?;
             Ok(pack.finish())
@@ -92,19 +93,31 @@ impl Store {
     }
 }
 
-fn current_claim_pins(
+fn read_open_attempt(
     db: &Connection,
     vault_id: &str,
     task_id: &str,
-) -> Result<Option<Value>, VaultError> {
+) -> Result<(Value, Value), VaultError> {
+    // Expiry ends authority but leaves the attempt open until it is closed.
     Ok(db
         .query_row(
-            "SELECT task_revision, goal_id, goal_revision, guidance_revision
+            "SELECT attempt_id, attempt_number, owner, expires_at,
+                    task_revision, goal_id, goal_revision, guidance_revision
              FROM task_attempts WHERE task_id = ?1 AND status = 'current'",
             [task_id],
-            |row| claim_pins(row, vault_id, task_id),
+            |row| {
+                let attempt = json!({
+                    "attempt_id": row.get_ref(0)?.as_str()?,
+                    "attempt_number": row.get::<_, i64>(1)?,
+                    "owner": row.get_ref(2)?.as_str()?,
+                    "expires_at": row.get_ref(3)?.as_str()?,
+                    "evidence": [],
+                });
+                Ok((attempt, claim_pins(row, vault_id, task_id)?))
+            },
         )
-        .optional()?)
+        .optional()?
+        .unwrap_or_default())
 }
 
 fn claim_pins(row: &Row<'_>, vault_id: &str, task_id: &str) -> rusqlite::Result<Value> {
@@ -120,12 +133,12 @@ fn claim_pins(row: &Row<'_>, vault_id: &str, task_id: &str) -> rusqlite::Result<
     }))
 }
 
-fn prior_counts(db: &Connection, task_id: &str) -> Result<(u64, u64), VaultError> {
+fn attempt_counts(db: &Connection, task_id: &str) -> Result<(u64, u64), VaultError> {
     Ok(db.query_row(
-        "SELECT count(*), coalesce(sum(
+        "SELECT count(*) FILTER (WHERE status <> 'current'), coalesce(sum(
              (SELECT count(*) FROM attempt_evidence WHERE attempt_id = attempt.attempt_id)
          ), 0)
-         FROM task_attempts AS attempt WHERE task_id = ?1 AND status <> 'current'",
+         FROM task_attempts AS attempt WHERE task_id = ?1",
         [task_id],
         |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
     )?)
@@ -173,55 +186,69 @@ impl Pack {
         true
     }
 
-    fn read_prior_attempts(
+    fn read_attempts(
         &mut self,
         db: &Connection,
         vault_id: &str,
         task_id: &str,
+        open_attempt: &Value,
     ) -> Result<(), VaultError> {
+        let mut evidence = db.prepare(
+            "SELECT reported_at, note, evidence_refs, late FROM attempt_evidence
+             WHERE attempt_id = ?1 ORDER BY evidence_id",
+        )?;
+        if !open_attempt.is_null() {
+            self.value["open_attempt"]["evidence"] =
+                self.read_evidence(&mut evidence, task_id, open_attempt)?;
+        }
         let mut attempts = db.prepare(
             "SELECT attempt_id, attempt_number, owner, status, expires_at, closed_seq, close_note,
                     task_revision, goal_id, goal_revision, guidance_revision
              FROM task_attempts WHERE task_id = ?1 AND status <> 'current'
              ORDER BY attempt_number DESC",
         )?;
-        let mut evidence = db.prepare(
-            "SELECT reported_at, note, evidence_refs, late FROM attempt_evidence
-             WHERE attempt_id = ?1 ORDER BY evidence_id",
-        )?;
         let mut rows = attempts.query([task_id])?;
         while let Some(row) = rows.next()? {
-            let attempt_id: String = row.get(0)?;
-            let owner: String = row.get(2)?;
-            let index = stored_list(&self.value["prior_attempts"]).len();
-            let attempt = json!({
-                "attempt_id": attempt_id, "attempt_number": row.get::<_, i64>(1)?,
-                "owner": owner, "status": row.get::<_, String>(3)?,
+            let mut attempt = json!({
+                "attempt_id": row.get::<_, String>(0)?, "attempt_number": row.get::<_, i64>(1)?,
+                "owner": row.get::<_, String>(2)?, "status": row.get::<_, String>(3)?,
                 "expires_at": row.get::<_, String>(4)?,
                 "closed_seq": row.get::<_, Option<i64>>(5)?,
                 "close_note": row.get::<_, Option<String>>(6)?, "evidence": [],
                 "claim_pins": claim_pins(row, vault_id, task_id)?,
             });
-            if !self.push("prior_attempts", attempt) {
+            if !self.charge(entry_bytes(&self.value["prior_attempts"], &attempt)) {
                 break;
             }
+            attempt["evidence"] = self.read_evidence(&mut evidence, task_id, &attempt)?;
+            push_entry(&mut self.value["prior_attempts"], attempt);
             self.omitted.attempts -= 1;
-            let mut reports = evidence.query([&attempt_id])?;
-            while let Some(report) = reports.next()? {
-                let entry = json!({
-                    "task_id": task_id, "attempt_id": attempt_id, "owner": owner,
-                    "reported_at": report.get::<_, String>(0)?, "note": report.get::<_, String>(1)?,
-                    "evidence_refs": json_column(report, 2)?, "late": report.get::<_, bool>(3)?,
-                });
-                let bytes = entry_bytes(&self.value["prior_attempts"][index]["evidence"], &entry);
-                if !self.charge(bytes) {
-                    break;
-                }
-                push_entry(&mut self.value["prior_attempts"][index]["evidence"], entry);
-                self.omitted.evidence -= 1;
-            }
         }
         Ok(())
+    }
+
+    fn read_evidence(
+        &mut self,
+        query: &mut Statement<'_>,
+        task_id: &str,
+        attempt: &Value,
+    ) -> Result<Value, VaultError> {
+        let attempt_id = stored_str(&attempt["attempt_id"]);
+        let mut rows = query.query([attempt_id])?;
+        let mut reports = json!([]);
+        while let Some(row) = rows.next()? {
+            let report = json!({
+                "task_id": task_id, "attempt_id": attempt_id, "owner": attempt["owner"],
+                "reported_at": row.get::<_, String>(0)?, "note": row.get::<_, String>(1)?,
+                "evidence_refs": json_column(row, 2)?, "late": row.get::<_, bool>(3)?,
+            });
+            if !self.charge(entry_bytes(&reports, &report)) {
+                break;
+            }
+            push_entry(&mut reports, report);
+            self.omitted.evidence -= 1;
+        }
+        Ok(reports)
     }
 
     fn read_dependencies(
@@ -265,9 +292,16 @@ impl Pack {
         goal: &Value,
     ) -> Result<(), VaultError> {
         // Give exact recovery evidence first choice of the remaining space.
-        let references: Vec<_> = stored_list(&self.value["prior_attempts"])
-            .iter()
-            .flat_map(|attempt| stored_list(&attempt["evidence"]))
+        let reports = self.value["open_attempt"]["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                stored_list(&self.value["prior_attempts"])
+                    .iter()
+                    .flat_map(|attempt| stored_list(&attempt["evidence"])),
+            );
+        let references: Vec<_> = reports
             .flat_map(|report| stored_list(&report["evidence_refs"]))
             .chain(
                 stored_list(&self.value["dependency_results"])
