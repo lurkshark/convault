@@ -137,6 +137,9 @@ An installed CLI MUST resolve a matching Monty worker in documented precedence o
 ### CV-042
 Transfer commands MUST reject duplicate JSON argument members without publishing a pack or changing local records. Ingestion MUST open and read a regular file confined to the selected root.
 
+### CV-043
+Reading an exact Source stream scope MUST independently expose the latest scan and latest known complete coverage with attribution, compatibility with the current Source, and the existing checkpoint even when a newer capture is partial or unavailable or the Source has changed.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -324,3 +327,5 @@ guidance flag compares the current and claim-time guidance revisions.
 - install-matching-worker: Use `cv doctor [--worker /absolute/path]` without a vault. It reports the CLI version, build target, linked SQLite version and verified worker path, version and SHA-256. Missing worker and incompatible version diagnostics use `WORKER_NOT_FOUND` and `WORKER_MISMATCH` respectively.
 
 - install-matching-worker: The POSIX source installer takes a fresh prefix and optionally an absolute native worker path. Its default worker comes from the pinned platform wheel. Build the CLI with the workspace lockfile and place it with the verified worker under the prefix's `bin` directory.
+
+- source-stream-coverage: Request the scan projection with `include_scans=true`. The default read and mutation receipt keep the original checkpoint-only shape.

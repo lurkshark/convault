@@ -116,7 +116,10 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
             &["task_id"],
             &["attempt_id", "evidence_refs", "note", "request_id"],
         ),
-        Operation::GetSourceProgress => (&["source_id"], &["stream", "purpose", "parameters"]),
+        Operation::GetSourceProgress => (
+            &["source_id"],
+            &["stream", "purpose", "parameters", "include_scans"],
+        ),
         Operation::RecordScan => (&["report"], &["request_id"]),
         Operation::RecordReview => (&["review"], &["request_id"]),
         Operation::ListReviews => (
@@ -513,14 +516,18 @@ fn save_script(mut args: Arguments) -> Result<Mutation, DomainError> {
     })
 }
 
-fn get_source_progress(args: Arguments) -> Result<Call, DomainError> {
+fn get_source_progress(mut args: Arguments) -> Result<Call, DomainError> {
+    let include_scans = args.optional_flag("include_scans")?;
     let mut scope = Value::Object(args.0);
     if !id_of_kind(&scope["source_id"], Kind::Source) {
         return Err(invalid("expected a Source ID"));
     }
     validate_scan_scope(&scope)?;
     scope.sort_all_objects();
-    Ok(Call::GetSourceProgress { scope })
+    Ok(Call::GetSourceProgress {
+        scope,
+        include_scans,
+    })
 }
 
 fn validate_scan_scope(scope: &Value) -> Result<(), DomainError> {
@@ -812,6 +819,14 @@ fn invalid(message: &'static str) -> DomainError {
 struct Arguments(Map<String, Value>);
 
 impl Arguments {
+    fn optional_flag(&mut self, key: &str) -> Result<bool, DomainError> {
+        match self.0.remove(key) {
+            None => Ok(false),
+            Some(Value::Bool(flag)) => Ok(flag),
+            _ => Err(invalid("read projection flags must be boolean")),
+        }
+    }
+
     fn take(&mut self, key: &str) -> Value {
         self.0.remove(key).unwrap_or(Value::Null)
     }

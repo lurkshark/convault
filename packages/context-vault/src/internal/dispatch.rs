@@ -114,8 +114,11 @@ pub(super) fn call(
         } => {
             return queried(store.get_context(&id, kind, max_bytes));
         }
-        Call::GetSourceProgress { scope } => {
-            return queried(store.get_source_progress(&scope));
+        Call::GetSourceProgress {
+            scope,
+            include_scans,
+        } => {
+            return queried(store.get_source_progress(&scope, include_scans));
         }
         Call::ListReviews {
             concern_id,
@@ -420,6 +423,7 @@ enum Call {
     },
     GetSourceProgress {
         scope: Value,
+        include_scans: bool,
     },
     ListReviews {
         concern_id: Option<String>,

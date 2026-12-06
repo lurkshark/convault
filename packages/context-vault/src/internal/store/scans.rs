@@ -84,6 +84,47 @@ impl<'a> Scope<'a> {
             .optional()?)
     }
 
+    fn latest_scan(
+        &self,
+        db: &Connection,
+        current_ref: &Value,
+        active: bool,
+        complete_only: bool,
+    ) -> Result<Option<Value>, VaultError> {
+        Ok(db
+            .query_row(
+                "SELECT scan_id, source_revision, recorded_at,
+                    report ->> '$.outcome', report ->> '$.coverage'
+             FROM source_scans
+             WHERE source_id = ?1 AND report ->> '$.stream' = ?2
+               AND report ->> '$.purpose' = ?3 AND report -> '$.parameters' = ?4
+               AND (NOT ?5 OR report ->> '$.outcome' = 'complete')
+             ORDER BY rowid DESC LIMIT 1",
+                params![
+                    self.source_id,
+                    self.stream,
+                    self.purpose,
+                    self.parameters.to_string(),
+                    complete_only
+                ],
+                |row| {
+                    let revision: i64 = row.get(1)?;
+                    Ok(json!({
+                        "scan_id": row.get_ref(0)?.as_str()?,
+                        "recorded_at": row.get_ref(2)?.as_str()?,
+                        "outcome": row.get_ref(3)?.as_str()?,
+                        "coverage": row.get_ref(4)?.as_str()?,
+                        "source_ref": {
+                            "vault_id": current_ref["vault_id"], "id": self.source_id,
+                            "revision": revision,
+                        },
+                        "definition_compatible": active && current_ref["revision"] == revision,
+                    }))
+                },
+            )
+            .optional()?)
+    }
+
     fn advance(
         &self,
         tx: &Transaction<'_>,
@@ -168,16 +209,37 @@ impl Store {
     pub(crate) fn get_source_progress(
         &self,
         fields: &Value,
+        include_scans: bool,
     ) -> Result<Result<Value, DomainError>, VaultError> {
         let source_id = fields["source_id"].as_str().expect("validated Source ID");
         let scope = Scope::new(source_id, fields);
         let tx = self.0.unchecked_transaction()?;
-        let Some((_, progress)) = scope.read(&tx)? else {
+        let Some((revision, progress)) = scope.read(&tx)? else {
             return Ok(Err(DomainError::not_found()));
         };
         let (vault_id, _) = read_identity(&tx)?;
+        let mut value = progress.value(&scope, &json!(vault_id));
+        if include_scans {
+            let state: String = tx.query_row(
+                "SELECT item ->> '$.state' FROM item_history WHERE id = ?1 AND revision = ?2",
+                params![source_id, revision],
+                |row| row.get(0),
+            )?;
+            let current_ref = json!({"vault_id": vault_id, "id": source_id, "revision": revision});
+            let active = state == "active";
+            let latest_scan = scope.latest_scan(&tx, &current_ref, active, false)?;
+            let latest_complete = match &latest_scan {
+                Some(scan) if scan["outcome"] == "complete" => latest_scan.clone(),
+                Some(_) => scope.latest_scan(&tx, &current_ref, active, true)?,
+                None => None,
+            };
+            value["checked_at"] = json!(UtcInstant::now(&tx)?.timestamp());
+            value["current_source_ref"] = current_ref;
+            value["source_state"] = json!(state);
+            value["latest_scan"] = json!(latest_scan);
+            value["latest_complete"] = json!(latest_complete);
+        }
         tx.commit()?;
-        let value = progress.value(&scope, &json!(vault_id));
         if !callback_reply_fits(&read_envelope(value.clone())) {
             return Ok(Err(DomainError::new(
                 "BUDGET_EXCEEDED",
