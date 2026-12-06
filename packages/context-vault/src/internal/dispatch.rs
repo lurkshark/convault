@@ -126,6 +126,7 @@ pub(super) fn call(
             due_before,
             limit,
             cursor,
+            with_check_time,
         } => {
             return queried(store.list_reviews(
                 concern_id.as_deref(),
@@ -133,6 +134,7 @@ pub(super) fn call(
                 due_before.as_deref(),
                 limit,
                 cursor.as_deref(),
+                with_check_time,
             ));
         }
         Call::LookupWork {
@@ -144,8 +146,9 @@ pub(super) fn call(
             filters,
             limit,
             cursor,
+            with_check_time,
         } => {
-            return queried(store.list_items(&filters, limit, cursor.as_deref()));
+            return queried(store.list_items(&filters, limit, cursor.as_deref(), with_check_time));
         }
         Call::ListLinks {
             id,
@@ -155,7 +158,12 @@ pub(super) fn call(
         } => {
             return queried(store.list_links(&id, &direction, limit, cursor.as_deref()));
         }
-        Call::ReadGuidance { revision } => store.read_guidance(revision),
+        Call::ReadGuidance {
+            revision,
+            with_check_time,
+        } => {
+            return queried(store.read_guidance(revision, with_check_time));
+        }
         Call::ReadScript { alias, revision } => store.read_script(&alias, revision),
         Call::ListScripts { limit, cursor } => {
             return queried(store.list_scripts(limit, cursor.as_deref()));
@@ -179,10 +187,11 @@ pub(super) fn call(
         Call::PeekNextTask {
             capabilities,
             goal_id,
+            summary,
         } => {
             return queried(
                 store
-                    .peek_next_task(&capabilities, goal_id.as_deref())
+                    .peek_next_task(&capabilities, goal_id.as_deref(), summary)
                     .map(Ok),
             );
         }
@@ -431,6 +440,7 @@ enum Call {
         due_before: Option<String>,
         limit: usize,
         cursor: Option<String>,
+        with_check_time: bool,
     },
     LookupWork {
         kind: Kind,
@@ -441,6 +451,7 @@ enum Call {
         filters: Map<String, Value>,
         limit: usize,
         cursor: Option<String>,
+        with_check_time: bool,
     },
     ListLinks {
         id: String,
@@ -450,6 +461,7 @@ enum Call {
     },
     ReadGuidance {
         revision: Option<i64>,
+        with_check_time: bool,
     },
     ReadScript {
         alias: String,
@@ -477,6 +489,7 @@ enum Call {
     PeekNextTask {
         capabilities: Value,
         goal_id: Option<String>,
+        summary: bool,
     },
     GetClaimStatus {
         task_id: String,

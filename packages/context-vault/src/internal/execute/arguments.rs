@@ -54,9 +54,9 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::GetItem => (&["item_id"], &["revision"]),
         Operation::GetContext => (&["item_id"], &["max_bytes"]),
         Operation::LookupWork => (&["kind", "work_key"], &["goal_id"]),
-        Operation::ListItems => (&[], &["filters", "limit", "cursor"]),
+        Operation::ListItems => (&[], &["filters", "limit", "cursor", "with_check_time"]),
         Operation::ListLinks => (&["item_id"], &["direction", "limit", "cursor"]),
-        Operation::ReadGuidance => (&[], &["revision"]),
+        Operation::ReadGuidance => (&[], &["revision", "with_check_time"]),
         Operation::SaveScript => (
             &["alias"],
             &[
@@ -77,7 +77,7 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::ListPaths => (&["pattern"], &["limit", "cursor"]),
         Operation::SearchText => (&["query"], &["filters", "limit", "cursor"]),
         Operation::ReviseGuidance => (&[], &["expected_revision", "body", "request_id"]),
-        Operation::PeekNextTask => (&[], &["capabilities", "goal_id"]),
+        Operation::PeekNextTask => (&[], &["capabilities", "goal_id", "summary"]),
         Operation::ClaimNextTask => (
             &[],
             &["capabilities", "request_id", "goal_id", "lease_seconds"],
@@ -124,7 +124,14 @@ fn signature(operation: Operation) -> (&'static [&'static str], &'static [&'stat
         Operation::RecordReview => (&["review"], &["request_id"]),
         Operation::ListReviews => (
             &[],
-            &["concern_id", "input_id", "due_before", "limit", "cursor"],
+            &[
+                "concern_id",
+                "input_id",
+                "due_before",
+                "limit",
+                "cursor",
+                "with_check_time",
+            ],
         ),
         Operation::GetReceipt => (&["request_id"], &[]),
         Operation::Changes => (
@@ -322,6 +329,7 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             filters: filters(args.take("filters"))?,
             limit: args.page_limit()?,
             cursor: args.cursor()?,
+            with_check_time: args.optional_flag("with_check_time")?,
         }),
         Operation::ListLinks => {
             let direction = args.0.remove("direction").unwrap_or_else(|| json!("both"));
@@ -338,6 +346,7 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
         }
         Operation::ReadGuidance => Ok(Call::ReadGuidance {
             revision: args.revision()?,
+            with_check_time: args.optional_flag("with_check_time")?,
         }),
         Operation::ReadScript => Ok(Call::ReadScript {
             alias: args.script_alias()?,
@@ -366,6 +375,7 @@ pub(super) fn parse(operation: Operation, values: Map<String, Value>) -> Result<
             Ok(Call::PeekNextTask {
                 capabilities,
                 goal_id,
+                summary: args.optional_flag("summary")?,
             })
         }
         Operation::GetClaimStatus => Ok(Call::GetClaimStatus {
@@ -702,6 +712,7 @@ fn list_reviews(mut args: Arguments) -> Result<Call, DomainError> {
         due_before,
         limit: args.page_limit()?,
         cursor: args.cursor()?,
+        with_check_time: args.optional_flag("with_check_time")?,
     })
 }
 

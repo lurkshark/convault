@@ -143,6 +143,9 @@ Reading an exact Source stream scope MUST independently expose the latest scan a
 ### CV-044
 Goal context MUST report snapshot-coherent, exact all-Task totals and bounded, token-free Task details with usable omissions. Goal and Task context MUST expose applicable authored blocking evidence with provenance and identify unknown explanations.
 
+### CV-045
+The saved coordinator.brief MUST report bounded, independently resumable guidance, Source, Goal, Concern and per-profile work facts via existing vault reads. The brief cannot claim, mutate or acknowledge and MUST surface omissions, capacity failure and the check time of its constituent reads.
+
 ## Decisions
 
 - roundtrip-monty-callback: Worker validation failures return `FixtureError::Worker` with the requested path. Guest execution failures return `FixtureError::Execution`.
@@ -332,3 +335,7 @@ guidance flag compares the current and claim-time guidance revisions.
 - install-matching-worker: The POSIX source installer takes a fresh prefix and optionally an absolute native worker path. Its default worker comes from the pinned platform wheel. Build the CLI with the workspace lockfile and place it with the verified worker under the prefix's `bin` directory.
 
 - source-stream-coverage: Request the scan projection with `include_scans=true`. The default read and mutation receipt keep the original checkpoint-only shape.
+
+- coordination-brief: `coordinator.brief` exposes Sources, Goals with work previews, Concerns, and due reviews as selectable sections. A page selects up to two entries in each section and up to three profiles per Goal. Guidance is mandatory in every selection. Source and profile offsets are separate from vault list cursors.
+
+- coordination-brief: `peek_next_task(summary=True)` returns an optional compact candidate, the exact Goal ref when known and the host check time. `list_items`, `list_reviews` and `read_guidance` expose the check time when requested with `with_check_time=True`.

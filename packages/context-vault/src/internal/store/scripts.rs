@@ -17,7 +17,13 @@ struct Builtin {
     max_capabilities: &'static [&'static str],
 }
 
-const BUILTINS: [Builtin; 2] = [
+const BUILTINS: [Builtin; 3] = [
+    Builtin {
+        alias: "coordinator.brief",
+        description: "Read bounded intake coverage, Goal work, and Concern review candidates.",
+        code: include_str!("../execute/coordinator_brief.py"),
+        max_capabilities: &["read"],
+    },
     Builtin {
         alias: "planner.inbox",
         description: "Read the planner inbox and its current context.",

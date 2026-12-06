@@ -1,7 +1,7 @@
 ---
 audit_rounds: 1
 module: context-vault
-phase: impl
+phase: applied
 run: 20261206T102922-dcb5084926ac84465f8f4f15
 ---
 
@@ -23,6 +23,9 @@ The saved coordinator.brief MUST report bounded, independently resumable guidanc
 ## Removed
 
 ## Decisions
+
+- `coordinator.brief` exposes Sources, Goals with work previews, Concerns, and due reviews as selectable sections. A page selects up to two entries in each section and up to three profiles per Goal. Guidance is mandatory in every selection. Source and profile offsets are separate from vault list cursors.
+- `peek_next_task(summary=True)` returns an optional compact candidate, the exact Goal ref when known and the host check time. `list_items`, `list_reviews` and `read_guidance` expose the check time when requested with `with_check_time=True`.
 ## Audit
 
 No findings; checked CV-045
@@ -32,4 +35,5 @@ No findings; checked CV-045
 - audit 2026-12-06T10:31:11.703913Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
 - evals 2026-12-06T10:31:43.904208Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=218 failing=4 passing=214
 - audit 2026-12-06T10:32:30.858347Z agent=manual fireweed=0.3.1 playbook=af82dfbbb21a41a13c693f48de95ff7540e3b1a20f18c8f6a1a65e0106b7dc96 tests=0 failing=0 passing=0
+- impl 2026-12-06T10:34:21.690395Z agent=manual fireweed=0.3.1 playbook=5f856d6bcab308b9ff1a8a7c03b9d2547744112aba81dd30dea8f61ec8062b03 tests=218 failing=0 passing=218
 

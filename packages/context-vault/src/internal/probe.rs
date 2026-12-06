@@ -20,6 +20,8 @@ mod script_schema;
 
 #[path = "probe/admin.rs"]
 mod admin;
+#[path = "probe/brief_args.rs"]
+mod brief_args;
 #[path = "probe/delivery.rs"]
 mod delivery;
 #[path = "probe/transfer.rs"]
@@ -349,6 +351,10 @@ fn read_args(file: &OsStr) -> Result<Value, ExecutionFailure> {
 
 fn validate_builtin_args(alias: &str, args: &Value) -> Result<(), ExecutionFailure> {
     let message = match alias {
+        "coordinator.brief" => {
+            return brief_args::validate(args)
+                .map_err(|message| exec_failure("VALIDATION_ERROR", message));
+        }
         "worker.next"
             if args.as_object().is_none_or(|args| {
                 args.keys()

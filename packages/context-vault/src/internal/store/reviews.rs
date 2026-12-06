@@ -5,7 +5,7 @@ use super::{
     Store,
     capture::{DomainError, json_column},
     clock::UtcInstant,
-    discovery::{LIST_ITEMS_BYTE_BUDGET, Page, QueryResult, collect_page},
+    discovery::{LIST_ITEMS_BYTE_BUDGET, Page, QueryResult, collect_page, timed_page},
     read_identity,
     records::Staged,
 };
@@ -115,6 +115,7 @@ impl Store {
         due_before: Option<&str>,
         limit: usize,
         cursor: Option<&str>,
+        with_check_time: bool,
     ) -> QueryResult {
         let tx = self.0.unchecked_transaction()?;
         let (_, epoch) = read_identity(&tx)?;
@@ -155,8 +156,10 @@ impl Store {
             )?;
             collect_page(&mut page, rows)?
         };
+        let value = result.map(|()| page.into_value());
+        let value = timed_page(&tx, value, with_check_time)?;
         tx.commit()?;
-        Ok(result.map(|()| page.into_value()))
+        Ok(value)
     }
 }
 
