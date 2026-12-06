@@ -12,7 +12,7 @@ See the [roadmap](ROADMAP.md) for milestone assignments and the [handoff validat
 
 ## M4 gate
 
-The release build at `41ad9f8663a048917a2c85357310d863e0b803b5` passed
+The release build at `c48d76e200743f823ad483ba43990ee39323a7e5` passed
 the chapter 7 checks with the matching Monty 1.7.0 worker. Both clean source installations ran all five supplied
 guest examples, both builtins and the files, scripts, transfer and recovery
 scenarios from outside the checkout. The fixture represented the provider
@@ -20,8 +20,8 @@ with synthetic draft records. [Installed scenario](evidence/m4_scenarios.py)
 
 | Platform | Linked runtime | Results |
 | --- | --- | --- |
-| macOS 26.5.1 (25F80), Darwin 25.5.0 arm64 | Rust/Cargo 1.98.0, aarch64-apple-darwin, SQLite 3.54.1, Monty 1.7.0 | 208 evals passed, 0 skipped. Installed guest, transfer, restore, Sentry, support and checkpoint scenarios passed. [Recorded M4 run](evidence/m4-macos-arm64.json) |
-| Debian 12.15, Linux 6.8.0-100-generic aarch64 in Colima, glibc 2.36 | Rust/Cargo 1.98.0, aarch64-unknown-linux-gnu, SQLite 3.54.1, Monty 1.7.0 | 208 release-profile evals passed, 0 ignored. The same installed scenarios passed. [Recorded M4 run](evidence/m4-linux-arm64.json) |
+| macOS 26.5.1 (25F80), Darwin 25.5.0 arm64 | Rust/Cargo 1.98.0, aarch64-apple-darwin, SQLite 3.54.1, Monty 1.7.0 | 212 evals passed, 0 skipped. Installed guest, transfer, restore, Sentry, support and checkpoint scenarios passed. [Recorded M4 run](evidence/m4-macos-arm64.json) |
+| Debian 12.15, Linux 6.8.0-100-generic aarch64 in Colima, glibc 2.36 | Rust/Cargo 1.98.0, aarch64-unknown-linux-gnu, SQLite 3.54.1, Monty 1.7.0 | 212 release-profile evals passed, 0 ignored. The same installed scenarios passed. [Recorded M4 run](evidence/m4-linux-arm64.json) |
 
 The linked SQLite is from rusqlite 0.43.0 and libsqlite3-sys 0.40.0.
 Both worker executables match the pinned platform wheel RECORD. The
@@ -41,6 +41,7 @@ Monty host crates and worker package are version 1.7.0 from upstream
 | File views | Stable paths, exact revisions, UTF-8 pagination, bounded literal excerpts, traversal denial and token redaction passed. [CV-032 and CV-033](changes/archive/0032-virtual-file-reads.md) |
 | Saved scripts | The installed CLI ran revisions 1 and 2, rejected stale CAS and invalid bound args, and denied mutation under a read ceiling. Evals verified fresh globals, fixed resolution during a concurrent save and both builtins. [CV-034 and CV-035](changes/archive/0033-save-and-run-scripts.md) |
 | Export and ingestion | Packs resolved an exact Observation after its current state changed and named omissions with zero expansion. A foreign Task became attributed local Observation content. Root traversal, escaping symlinks, foreign Assessment basis and work-only Source adoption failed. The saved Python source produced its mutation only on explicit invocation. [CV-036 and CV-037](changes/archive/0034-exchange-markdown-knowledge.md) |
+| Transfer validation review | Duplicate arguments fail before publication or mutation. Ingestion retains its selected directory while opening files and rejects out-of-root and nonregular targets. [CV-042](changes/archive/0037-validate-transfer-inputs.md) |
 | Backup, migration and restore | A committed WAL snapshot preceded the simulated drafts. Restore held ready and claimed work, invalidated old ownership and cursors, and required separate Goal and Task decisions. [CV-038 through CV-040](changes/archive/0035-restore-and-reconcile-vaults.md) |
 | Packaging | Both clean installs ran outside the checkout with the colocated worker. Missing and mismatched workers produced distinct doctor diagnostics. Each unpacked release archive matched its installed worker hash and returned `"roundtrip-ok"`. [CV-041](changes/archive/0036-install-matching-worker.md) |
 
@@ -75,10 +76,10 @@ compact UTF-8 JSON for the callback and emitted bytes for the CLI report.
 
 | Platform and lookup | Guest source / bound args | Callback / CLI response | Median / max latency |
 | --- | ---: | ---: | ---: |
-| macOS typed | 68 / 63 B | 903 / 1039 B | 42.44 / 46.31 ms |
-| macOS markdown | 39 / 61 B | 996 / 1132 B | 46.38 / 49.74 ms |
-| Debian typed | 68 / 63 B | 903 / 1037 B | 15.20 / 15.59 ms |
-| Debian markdown | 39 / 61 B | 996 / 1130 B | 15.30 / 16.38 ms |
+| macOS typed | 68 / 63 B | 903 / 1039 B | 25.38 / 31.07 ms |
+| macOS markdown | 39 / 61 B | 996 / 1132 B | 24.62 / 30.93 ms |
+| Debian typed | 68 / 63 B | 903 / 1037 B | 20.34 / 20.93 ms |
+| Debian markdown | 39 / 61 B | 996 / 1130 B | 18.66 / 20.50 ms |
 
 Planner and worker context JSON measured 3,155 and 4,605 bytes on both
 targets. The platform runs shared the Apple host, with Debian in a
@@ -89,12 +90,12 @@ existing defaults. The measurements cover this fixture and hardware.
 
 | Artifact | macOS arm64 | Debian arm64 |
 | --- | --- | --- |
-| Release tar.gz | `cd0df3a80f5b6d0cfc5cc2b449afd4f3b62b534c7b49a0fe6fd50ae72d446d93` | `dab1d0c08e5386744228a157cb1e5dd67bd88b8f5dec19fb06afd7e9f22ecf05` |
-| Installed cv | `86acdfa5b6d088b03c57eae9117731464f83046d1928f8853e21d5bc911f3ba8` | `62bfe698c45442f5e7f1f186bdd492160eac10452db9c13c94191cc7db50f324` |
+| Release tar.gz | `92f46c47ca1d2c70dab4a6d8080e541a0dfd0a8e6e6fd47e7faf863c75241d41` | `90cabc60ad83846df58e53d4bef50603fbb392fcaae04022ccff4b377d1653fb` |
+| Installed cv | `6284d3e8cb612f53c43985f6bc89356173e3ac4eceb4933e5a8b1c4b6878e9f6` | `9e890d56476c5c2a43433acb514db671f00381c15694f04cedfce49a04e4f1ec` |
 | Installed monty | `b3d4f60e0c1211e003d685c527c6b341baac8a209462f1bdfbb3e180644b8718` | `1233dffa47442b2bcb85415a5e682d7a596b6ab72fc65ba09398f6dbf3aed5fb` |
 | Monty 1.7.0 wheel | `206a7533bdb1743f6ac1d55dd608dbaca509da7d0c865a9ebc0ea3244d2ca112` | `061c3fc7a3a66726571b467c76aca4b0994b075332d6ce3915e6f79739df3580` |
 
-The workspace lockfile SHA-256 is `26faf60ffd19d762bd233be3f8885d257c4e6a52ca164ac5bb4ca0de4ea87b5f`.
+The workspace lockfile SHA-256 is `7d13ded089f44959f3a0dd9dbd2d86ef8ed13eda9dca5b6c914496b5aaf38e3a`.
 The archives include both executables and the Context Vault and Monty licenses.
 
 ### Release commands

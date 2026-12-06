@@ -54,7 +54,8 @@ cv run evidence.compare --vault "$work_dir/vault" --actor reader --allow read \
 `cv export` takes a selection of exact local references and writes a
 Markdown pack with hashes and reference coverage. `cv ingest` reads one
 file under an explicit local root and applies the selected operation with
-the caller's grant. Use observation mode to keep an exported Task as
+the caller's grant. Transfer commands reject duplicate JSON members, and
+ingestion reads files within the selected root. Use observation mode to keep an exported Task as
 historical content. You can explicitly adopt Source or Concern text or set
 guidance with policy grant. The file carries no local identity or authority.
 A Python file saved through script mode runs only on explicit invocation.
