@@ -61,6 +61,29 @@ Completing the Task preserves those exact evidence refs. A separate
 `finish_goal` call evaluates the Goal against a specific guidance revision.
 [Interrupted draft walkthrough](evidence/m2-interrupted-action.md)
 
+## Resume a planner
+
+Use the provider cursor from `get_source_progress` to resume a Source scan.
+Save the retrieved Observations before submitting `record_scan` with the exact
+Source ref and expected progress revision. A poller that stops between those
+calls can recover its captures and retry the report.
+
+For planning, pass the consumer name, filters, processor version and Concern ID
+in a JSON args file. The reserved builtin opens a fresh read-only session.
+
+```sh
+target/debug/cv run --vault "$work_dir/vault" --actor planner --allow read \
+  planner.inbox --args "$work_dir/inbox.json"
+```
+
+Use the page's `next_cursor` to finish its fixed window. To acknowledge a
+scanned position, pass its `checkpoint_cursor` to `put_checkpoint` with the
+expected checkpoint version. A page can advance even when its item list is
+empty. Use `apply_batch` to commit the intended work, review and checkpoint
+together. When the policy changes how you interpret the feed, select a new
+processor version and an explicit replay boundary.
+[Synthetic CLI scenarios](evidence/m3-recurring-intake.md)
+
 The [roadmap](ROADMAP.md) defines the five milestones and their acceptance gates.
 
 - [Consolidated design](handoff/context-vault-design.md)
