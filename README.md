@@ -84,9 +84,10 @@ together. When the policy changes how you interpret the feed, select a new
 processor version and an explicit replay boundary.
 [Synthetic CLI scenarios](evidence/m3-recurring-intake.md)
 
-The [roadmap](ROADMAP.md) defines the five milestones and their acceptance gates.
+The [roadmap](ROADMAP.md) defines the implementation milestones and their acceptance gates.
 
 - [Consolidated design](handoff/context-vault-design.md)
+- [Scheduled coordination addendum](handoff/context-vault-coordination-addendum.md)
 - [Handoff package and contracts](handoff/README.md)
 - [Repository conventions](SYSTEM.md)
 
