@@ -2,6 +2,8 @@
 bases:
     CV-027: 7655db20
 module: context-vault
+phase: audit
+run: 20261206T052053-64eac8c03228708a0c68fa52
 ---
 
 ## Motivation
@@ -22,3 +24,22 @@ Source scan reports MUST distinguish complete, partial and unavailable coverage.
 ## Removed
 
 ## Decisions
+
+## Notes
+
+- `fireweed verify discover-reported-captures` passed the evals gate.
+  The module eval hook ran 175 tests against `12dbc2a` with Monty 1.7.0.
+  All 173 existing tests passed. Both new CV-027 tests reached successful scan
+  responses and failed on missing discovery events. The fresh Source subscription
+  returned zero of two expected events. The retry after rejected scans and an
+  injected precommit rollback advanced progress but returned zero of one expected
+  event in the unfiltered feed.
+- The evals use checked `cv exec` and the retained `VaultStore` API. The
+  implementation-writable scan handler is `packages/context-vault/src/internal/store/scans.rs`.
+  `packages/context-vault/src/internal/store/capture.rs` owns the shared acquisition
+  writer and mutation receipt transaction. The existing public entry points
+  exercise the missing behavior without a stub.
+## Provenance
+
+- evals 2026-12-06T05:24:43.062086Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=175 failing=2 passing=173
+

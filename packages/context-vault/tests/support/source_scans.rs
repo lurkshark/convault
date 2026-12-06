@@ -9,6 +9,247 @@ const STREAM: &str = "production-unresolved";
 const CURSOR: &str = "z/é:8\nopaque=+";
 
 #[tokio::test]
+async fn test_cv_027_reports_discover_existing_captures_at_the_exact_reported_revisions() {
+    let case = initialized();
+    let original_source = create_source(&case, "original-poller");
+    let reporting_source = create_source(&case, "reporting-poller");
+    let captured = case
+        .create(
+            Work,
+            "observation",
+            json!({"source_ref": original_source["ref"], "origin": origin()}),
+            json!({}),
+        )
+        .await;
+    let second = case.create(Work, "observation", json!({}), json!({})).await;
+    let known = case
+        .create(
+            Work,
+            "observation",
+            json!({"source_ref": reporting_source["ref"]}),
+            json!({}),
+        )
+        .await;
+    let current_source = case
+        .ok(
+            EDITOR,
+            &[Policy],
+            REVISE,
+            &edit(&reporting_source, "edit-recipe", json!({"body": EDIT})),
+        )
+        .await;
+    let current_capture = case
+        .ok(
+            EDITOR,
+            &[Work],
+            REVISE,
+            &edit(&captured, "tag-capture", json!({"tags": ["seen"]})),
+        )
+        .await;
+    let reported_refs = json!([captured["ref"], second["ref"], second["ref"], known["ref"]]);
+    let baseline = changes_since(&case, &json!({}), 0).await["high_water"]
+        .as_u64()
+        .unwrap();
+    let filters = json!({"kind": "observation", "source_id": id(&reporting_source)});
+
+    // The same captures can be reported without a Source before being acquired by one.
+    let mut ad_hoc = scan(&reporting_source, "ad-hoc-discovery", reported_refs.clone());
+    ad_hoc["report"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source_ref");
+    ad_hoc["report"]["purpose"] = json!("investigation");
+    let ad_hoc_reply = case.call(&[Work], RECORD, &ad_hoc).await;
+    assert_scan(&ad_hoc_reply, &ad_hoc, ACTOR);
+    ad_hoc["report"]["source_ref"] = Value::Null;
+    assert_replay(&record(&case, ACTOR, &ad_hoc), &ad_hoc_reply);
+    assert_eq!(
+        changes_since(&case, &json!({}), baseline).await["items"],
+        json!([])
+    );
+    assert_ids(&case.list(filters.clone()).await, &[id(&known)]);
+
+    // A delayed report may carry historical refs without advancing Source progress.
+    let args = scan(&reporting_source, "discover-captures", reported_refs);
+    let written = case.cli(EDITOR, &[Work], RECORD, &args).await;
+    let original = &written["value"];
+    assert!(assert_recorded_scan(original, &args, EDITOR)["progress"].is_null());
+    assert_eq!(written["receipts"], json!([original["receipt"]]));
+    let page = changes_since(&case, &filters, baseline).await;
+    let events = page["items"].as_array().unwrap();
+    assert_eq!(
+        events.len(),
+        2,
+        "fresh Source subscription missed discoveries: {page}"
+    );
+    for observation in [&captured, &second] {
+        let event = events
+            .iter()
+            .find(|event| event["observation_ref"] == observation["ref"])
+            .expect("discovery must use the reported Observation revision");
+        assert_eq!(event["subject_type"], "source_observation");
+        assert_eq!(event["source_id"], id(&reporting_source));
+        assert_eq!(event["source_ref"], reporting_source["ref"]);
+    }
+    let last = page["high_water"].as_u64().unwrap();
+    assert!(events[0]["seq"].as_u64().unwrap() > baseline);
+    assert!(events[0]["seq"].as_u64().unwrap() < last);
+    assert_eq!(events[1]["seq"].as_u64(), Some(last));
+    assert_eq!(original["receipt"]["commit_seq"].as_u64(), Some(last));
+    assert_eq!(original["receipt"]["changed"], true);
+    assert_eq!(
+        changes_since(&case, &json!({}), baseline).await["items"],
+        page["items"]
+    );
+    assert_ids(
+        &case.list(filters).await,
+        &[id(&captured), id(&second), id(&known)],
+    );
+
+    let later = scan(
+        &current_source,
+        "report-again",
+        json!([current_capture["ref"]]),
+    );
+    assert_scan(&record(&case, ACTOR, &later), &later, ACTOR);
+    let recapture = creation(
+        "observation",
+        "capture-after-report",
+        json!({"source_ref": current_source["ref"], "origin": origin()}),
+        json!({}),
+    );
+    let repeated = case.call(&[Work], CREATE, &recapture).await;
+    assert_match(&repeated, &current_capture, "observation_identity");
+    assert_eq!(repeated["receipt"].get("commit_seq"), Some(&Value::Null));
+    let replay = case.cli(EDITOR, &[Work], RECORD, &args).await;
+    assert_replay(&replay["value"], original);
+    let saved = case.ok(EDITOR, &[Read, Work], RECEIPT, &args).await;
+    assert_eq!(
+        saved,
+        json!({"value": original["value"], "receipt": original["receipt"]})
+    );
+    assert_eq!(
+        changes_since(&case, &json!({}), last).await["items"],
+        json!([])
+    );
+    assert_eq!(case.get(id(&captured), None).await, current_capture);
+    assert_eq!(
+        case.get(id(&captured), Some(1)).await,
+        item_value(&captured)
+    );
+
+    let outbound = case.links(id(&reporting_source), "outbound").await;
+    assert_eq!(outbound.as_array().unwrap().len(), 3);
+    for observation in [&captured, &second, &known] {
+        assert_edge(
+            &outbound,
+            "source_observation",
+            &reporting_source["ref"],
+            &observation["ref"],
+            None,
+        );
+    }
+    let inbound = case.links(id(&captured), "inbound").await;
+    assert_eq!(inbound.as_array().unwrap().len(), 2);
+    for source in [&original_source, &reporting_source] {
+        assert_edge(
+            &inbound,
+            "source_observation",
+            &source["ref"],
+            &captured["ref"],
+            None,
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_cv_027_scan_discovery_and_progress_roll_back_together() {
+    let case = initialized();
+    let source = create_source(&case, "transactional-feed");
+    let capture = case.create(Work, "observation", json!({}), json!({})).await;
+    let scope = scope(&source);
+    let initial = advancing(
+        scan(&source, "bind-progress", json!([])),
+        0,
+        json!(CURSOR),
+        "boundary",
+    );
+    let bound = record(&case, ACTOR, &initial);
+    let before = case.read(PROGRESS, &scope).await;
+    assert_eq!(assert_scan(&bound, &initial, ACTOR)["progress"], before);
+    assert_progress(&before, &scope, &source["ref"], 1, json!(CURSOR));
+    let feed = case.events().await;
+    let baseline = feed.as_array().unwrap().last().unwrap()["seq"]
+        .as_u64()
+        .unwrap();
+
+    let request = "retry-discovery";
+    let args = advancing(
+        scan(&source, request, json!([capture["ref"]])),
+        1,
+        json!("next/é"),
+        "continue",
+    );
+    let mut stale = args.clone();
+    stale["report"]["progress"]["expected_progress_revision"] = json!(0);
+    let mut unresolved = args.clone();
+    unresolved["report"]["observation_refs"] = json!([capture["ref"], exact(&capture, 99)]);
+    let filters = json!({"kind": "observation", "source_id": id(&source)});
+    for (invalid, code) in [(&stale, "CHECKPOINT_CONFLICT"), (&unresolved, "NOT_FOUND")] {
+        assert_rejected_scan(&case, ACTOR, invalid, code).await;
+        assert_eq!(case.read(PROGRESS, &scope).await, before);
+        assert_eq!(case.events().await, feed);
+        assert_ids(&case.list(filters.clone()).await, &[]);
+        assert_eq!(case.links(id(&source), "outbound").await, json!([]));
+    }
+
+    let fault = ExecutionFault::BeforeCommit {
+        request_id: request,
+    };
+    let rolled_back = case
+        .execute(ACTOR, &[Work], RECORD, &args, Some(fault))
+        .await;
+    let failure = rolled_back.outcome.unwrap_err();
+    assert_eq!(failure.status, ExecutionFailureStatus::NotCommitted);
+    assert_eq!(failure.code, "NOT_COMMITTED");
+    assert!(rolled_back.receipts.is_empty());
+    assert!(rolled_back.unresolved_request_ids.is_empty());
+    assert_error(&case.call(&[Read, Work], RECEIPT, &args).await, "NOT_FOUND");
+    assert_eq!(case.read(PROGRESS, &scope).await, before);
+    assert_eq!(case.events().await, feed);
+    assert_ids(&case.list(filters.clone()).await, &[]);
+    assert_eq!(case.links(id(&source), "outbound").await, json!([]));
+
+    let written = case.cli(ACTOR, &[Work], RECORD, &args).await;
+    let reply = &written["value"];
+    let value = assert_recorded_scan(reply, &args, ACTOR);
+    let progress = case.read(PROGRESS, &scope).await;
+    assert_progress(&progress, &scope, &source["ref"], 2, json!("next/é"));
+    assert_eq!(value["progress"], progress);
+    let page = changes_since(&case, &json!({}), baseline).await;
+    let [event] = page["items"].as_array().unwrap().as_slice() else {
+        panic!("expected one discovery after retry, got {page}");
+    };
+    assert_eq!(event["subject_type"], "source_observation");
+    assert_eq!(event["source_ref"], source["ref"]);
+    assert_eq!(event["observation_ref"], capture["ref"]);
+    assert!(event["seq"].as_u64().unwrap() > baseline);
+    assert_eq!(reply["receipt"]["commit_seq"], event["seq"]);
+    assert_eq!(written["receipts"], json!([reply["receipt"]]));
+}
+
+async fn changes_since(case: &VaultCase, filters: &Value, after_seq: u64) -> Value {
+    let page = case
+        .read(
+            "ctx.changes('scan-discovery', filters=args['filters'], after_seq=args['after_seq'])",
+            &json!({"filters": filters, "after_seq": after_seq}),
+        )
+        .await;
+    assert_eq!(page["complete"], true);
+    page
+}
+
+#[tokio::test]
 async fn test_cv_027_restarts_after_capture_before_acknowledging_coverage() {
     let case = initialized();
     let source = create_source(&case, "incident-feed");
@@ -644,6 +885,12 @@ fn assert_progress(progress: &Value, scope: &Value, binding: &Value, revision: i
 }
 
 fn assert_scan<'a>(reply: &'a Value, args: &Value, actor: &str) -> &'a Value {
+    let value = assert_recorded_scan(reply, args, actor);
+    assert_eq!(reply["receipt"].get("commit_seq"), Some(&Value::Null));
+    value
+}
+
+fn assert_recorded_scan<'a>(reply: &'a Value, args: &Value, actor: &str) -> &'a Value {
     let value = success(reply);
     assert!(value["scan_id"].as_str().is_some_and(|id| !id.is_empty()));
     for (key, expected) in args["report"].as_object().unwrap() {
@@ -654,7 +901,6 @@ fn assert_scan<'a>(reply: &'a Value, args: &Value, actor: &str) -> &'a Value {
     assert_eq!(reply["receipt"]["request_id"], args["request_id"]);
     assert_eq!(reply["receipt"]["operation"], "record_scan");
     assert_eq!(reply["receipt"]["replayed"], false);
-    assert_eq!(reply["receipt"].get("commit_seq"), Some(&Value::Null));
     value
 }
 
