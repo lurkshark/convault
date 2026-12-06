@@ -6,7 +6,7 @@ SQLite and read it back from a fresh process. Every later milestone extends
 that path. Chapter 7 sets the [acceptance gates](handoff/docs/07-implementation-and-acceptance.md).
 Record implementation evidence in [STATUS.md](STATUS.md).
 
-M0–M2 are complete and M3 is in progress. The scheduled coordination
+M0–M4 are complete. The scheduled coordination
 addendum builds on M3 intake and M4 saved scripts. Its read contracts land
 in M5 and its external runner workflow in M6.
 [Scheduled coordination addendum](handoff/context-vault-coordination-addendum.md)
