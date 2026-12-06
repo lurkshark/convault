@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "recover_open_attempt_evidence.rs"]
+mod recover_open_attempt_evidence;
+
 const CONTEXT: &str = "ctx.get_context(args['item_id'], max_bytes=args['max_bytes'])";
 const COMPLETE: &str = r#"
 ctx.complete_task(args["task_id"], attempt_id=args["attempt_id"], token=args["token"],

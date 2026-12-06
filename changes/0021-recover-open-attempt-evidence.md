@@ -1,5 +1,7 @@
 ---
 module: context-vault
+phase: audit
+run: 20261206T023935-af864d2338c04010557e959f
 ---
 
 ## Motivation
@@ -12,7 +14,7 @@ Extend the Task get_context snapshot with an open_attempt entry containing attem
 
 ## Added
 
-### new:open-attempt-evidence
+### CV-023
 A Task context pack MUST expose evidence of its open attempt in the same snapshot as prior attempts. A worker replaying a current poll can recover its recorded provider marker from the exact evidence. Respect the pack budget, account for omissions, and exclude tokens. Settlement or replacement moves that evidence into the owning historical attempt without duplication.
 
 ## Modified
@@ -20,3 +22,16 @@ A Task context pack MUST expose evidence of its open attempt in the same snapsho
 ## Removed
 
 ## Decisions
+
+Use `attempt_number` and `evidence` in `open_attempt`, matching the fields on prior attempt entries. Use the same evidence report shape and report order for open and prior attempts.
+
+## Notes
+
+- `NEXTEST_TEST_THREADS=4 fireweed verify recover-open-attempt-evidence --json` passed the evals gate with Monty 1.7.0. The baseline passed all 126 existing evals. The current-lease replay and expiry evals failed because the pack omitted `open_attempt`. At 8 KiB the budget eval reported one omitted evidence report, although the open and prior attempts each had one oversized report.
+- The replay eval uses a local simulated provider whose draft creation loses its reply. A fresh CLI invocation uses the original poll key after another actor edits the Observation. The eval looks up the draft using the marker from the exact revision in the returned pack.
+- The implementation-writable file `packages/context-vault/src/internal/store/context.rs` owns the snapshot, attempt reports, exact record selection, and budget accounting. The existing `get_context` entry points already reach this file.
+- `cargo clippy --all-targets --offline --locked -- -D warnings` passed.
+## Provenance
+
+- evals 2026-12-06T02:44:29.125992Z agent=python3 fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=129 failing=3 passing=126
+
