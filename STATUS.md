@@ -12,6 +12,8 @@
 
 See the [roadmap](ROADMAP.md) for milestone assignments and the [handoff validation](handoff/reviews/VALIDATION.md) for the original fixture checks.
 
+The current build initializes, opens and restores SQLite schema 14. The milestone results below describe the builds verified at the time.
+
 ## Code and handoff review
 
 - [CV-048 and CV-049](changes/archive/0044-bind-worker-allocation.md) bind a
@@ -289,15 +291,12 @@ The archives include both executables and the Context Vault and Monty licenses.
 
 From the current checkout, use the locked Rust 1.98.0 toolchain, Fireweed
 0.3.1, cargo-nextest 0.9.150, uv 0.13.13 and Python 3.11 or later.
-For the populated-vault migration check, build the M3 CLI from
-`fb54009` in a separate tree on the same target and set `m3_cli` to that
-executable's absolute path.
 
 ```sh
 cargo fetch --locked
 release_dir=$(mktemp -d)
 sh packages/convault/src/internal/install.sh "$release_dir/install"
-python3 -IB evidence/m4_scenarios.py "$release_dir/install/bin/cv" "$m3_cli"
+python3 -IB evidence/m4_scenarios.py "$release_dir/install/bin/cv"
 COPYFILE_DISABLE=1 tar -C "$release_dir/install" -czf "$release_dir/cv-macos-arm64.tar.gz" bin
 shasum -a 256 "$release_dir/cv-macos-arm64.tar.gz" \
   "$release_dir/install/bin/cv" "$release_dir/install/bin/monty"
@@ -312,7 +311,7 @@ fireweed status
 For Linux arm64, build [the verification image](evidence/m4-linux.Dockerfile)
 with `docker build --platform linux/arm64 -t convault-m4-release-arm64 -f
 evidence/m4-linux.Dockerfile evidence`. Run the same source installer and
-scenario inside the container against a native M3 reference binary. Run
+scenario inside the container. Run
 `MONTY_BINARY=/tmp/cv-release/bin/monty cargo test --locked --offline
 --release --workspace -- --test-threads=2` after install. The Linux artifact
 was written with `tar -C /tmp/cv-release -czf /tmp/cv-linux-arm64.tar.gz bin`
@@ -456,7 +455,7 @@ fireweed ci origin/main..HEAD
 fireweed status
 ```
 
-The durability checks use local SQLite connections, fault injection and process restarts. Physical power loss and installed distribution on other platforms were outside this run. M2 adds claim ownership and Goal completion. M3 extends the bounded event reads with the full consumer feed and checkpoints, and M4 adds backup-before-migration and restore.
+The durability checks use local SQLite connections, fault injection and process restarts. Physical power loss and installed distribution on other platforms were outside this run. M2 adds claim ownership and Goal completion. M3 extends the bounded event reads with the full consumer feed and checkpoints, and M4 added backup and restore.
 
 ### Pre-merge review
 

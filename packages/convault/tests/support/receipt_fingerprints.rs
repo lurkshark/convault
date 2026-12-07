@@ -142,16 +142,6 @@ fn database(case: &VaultCase) -> Connection {
     .unwrap()
 }
 
-async fn assert_receipt(case: &VaultCase, actor: &str, grant: VaultGrant, original: &Value) {
-    let args = json!({"request_id": original["receipt"]["request_id"]});
-    let report = case.cli(actor, &[Read, grant], RECEIPT, &args).await;
-    assert_eq!(
-        success(&report["value"]),
-        &json!({"value": original["value"], "receipt": original["receipt"]}),
-    );
-    assert_eq!(report["receipts"], json!([]));
-}
-
 fn assert_fingerprint(db: &Connection, actor: &str, request: &str, op: &str, arguments: &Value) {
     let mut query = db
         .prepare("SELECT * FROM mutation_receipts WHERE actor = ?1 AND request_id = ?2")
