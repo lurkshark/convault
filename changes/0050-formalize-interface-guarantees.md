@@ -10,6 +10,8 @@ bases:
     CV-034: fc75695e
     CV-035: 8dbf4258
 module: convault
+phase: audit
+run: 20261207T082535-32b9f0dc136cf227aaca54c2
 ---
 
 ## Motivation
@@ -60,3 +62,7 @@ An explicit named invocation MUST resolve one revision, report it after resoluti
 - save-and-run-scripts: A supplied `args_schema` must be a JSON Schema object with root `type: "object"`, at most 8 KiB in compact UTF-8 JSON and at most eight nested schema levels below the root. Each schema node has one `type` from `null`, `boolean`, `integer` (signed 64-bit), `string`, `array`, or `object`. Object nodes may use `properties` (named child schemas), `required` (distinct declared names), and boolean `additionalProperties` (default true). Array nodes use `items` (one child schema). Reject every other keyword or shape at save with `VALIDATION_ERROR`.
 
 - save-and-run-scripts: An omitted or null schema accepts the same plain bound values as inline execution. A schema mismatch returns `VALIDATION_ERROR` before Python starts.
+## Provenance
+
+- evals 2026-12-07T08:27:28.993332Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=226 failing=1 passing=224
+
