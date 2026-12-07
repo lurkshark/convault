@@ -155,7 +155,10 @@ jobs:
           overwrite: true
 
   publish:
-    if: github.repository == 'lurkshark/convault' && ((github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
+    if: >-
+      ${{ !cancelled() && needs.bottle.result == 'success' && github.repository == 'lurkshark/convault'
+          && ((github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted)
+              || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) }}
     needs: bottle
     runs-on: ubuntu-24.04
     timeout-minutes: 15
