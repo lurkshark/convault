@@ -16,6 +16,25 @@ Use `cv help ctx` for the checked Python API and
 
 ## Install the CLI and worker
 
+### Homebrew
+
+After the first tagged release, install from the Convault tap on Apple
+Silicon (macOS 15 or later) or arm64 Linux (glibc 2.35 or later).
+
+```sh
+brew tap lurkshark/tap
+brew trust --formula lurkshark/tap/convault  # Homebrew 6 or later
+brew install lurkshark/tap/convault
+env -u MONTY_BINARY cv doctor
+```
+
+On Homebrew versions without `brew trust`, skip that command. The formula
+installs the native `cv` and its matching Monty worker. To upgrade, run
+`brew update` and `brew upgrade lurkshark/tap/convault`.
+See the [release setup](.github/HOMEBREW.md) for maintainer instructions.
+
+### Build from source
+
 The source installer builds `cv` from the workspace lockfile and installs it
 alongside the Monty 1.7.0 worker. The release checks cover macOS arm64 and
 Debian Linux arm64. [Platform and release evidence](STATUS.md#m4-gate)
