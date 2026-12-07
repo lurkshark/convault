@@ -128,10 +128,11 @@ jobs:
       - name: Check out the public Homebrew tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: lurkshark/homebrew-convault
+          repository: lurkshark/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           ref: main
           path: homebrew-tap
+          fetch-depth: 0
       - name: Publish GitHub Release and retrieve its archives
         env:
           GH_TOKEN: ${{ github.token }}
@@ -154,6 +155,7 @@ jobs:
           done
       - name: Update the tap formula
         run: |
+          git -C homebrew-tap pull --ff-only origin main
           version=${GITHUB_REF_NAME#v}
           formula=homebrew-tap/Formula/convault.rb
           if [[ -f "$formula" ]]; then

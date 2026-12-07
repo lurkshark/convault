@@ -22,15 +22,15 @@ After the first tagged release, install from the Convault tap on Apple
 Silicon (macOS 15 or later) or arm64 Linux (glibc 2.35 or later).
 
 ```sh
-brew tap lurkshark/convault
-brew trust --formula lurkshark/convault/convault  # Homebrew 6 or later
-brew install lurkshark/convault/convault
+brew tap lurkshark/tap
+brew trust --formula lurkshark/tap/convault  # Homebrew 6 or later
+brew install lurkshark/tap/convault
 env -u MONTY_BINARY cv doctor
 ```
 
 On Homebrew versions without `brew trust`, skip that command. The formula
 installs the native `cv` and its matching Monty worker. To upgrade, run
-`brew update` and `brew upgrade lurkshark/convault/convault`.
+`brew update` and `brew upgrade lurkshark/tap/convault`.
 See the [release setup](.github/HOMEBREW.md) for maintainer instructions.
 
 ### Build from source
