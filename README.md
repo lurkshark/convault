@@ -28,8 +28,8 @@ brew install lurkshark/tap/convault
 env -u MONTY_BINARY cv doctor
 ```
 
-On Homebrew versions without `brew trust`, skip that command. The formula
-installs the native `cv` and its matching Monty worker. To upgrade, run
+On Homebrew versions without `brew trust`, skip that command. Homebrew bottles
+include the native `cv` and its matching Monty worker. To upgrade, run
 `brew update` and `brew upgrade lurkshark/tap/convault`.
 See the [release setup](.github/HOMEBREW.md) for maintainer instructions.
 

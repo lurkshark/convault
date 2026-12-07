@@ -11,14 +11,17 @@ two arm64 platforms covered by the M4 release checks.
 ## Interface
 
 Pushing a stable `vMAJOR.MINOR.PATCH` tag that matches the Cargo package
-version builds and checks macOS and Linux arm64 archives. A manual Actions
-run checks the packages without publishing. The release publishes the archives
-before updating the `lurkshark/tap/convault` formula with their SHA-256
-checksums. Rerunning a tag can repair a failed tap update without replacing
-published assets or downgrading an already newer formula.
+version builds and checks macOS and Linux arm64 archives. The workflow builds
+and tests bottles for macOS 15, macOS 26, and Linux arm64. A manual Actions run
+without a tag checks the packages without publishing. A manual run with a
+released tag bottles the existing archives and uploads missing bottle assets.
+The release publishes its assets before updating the `lurkshark/tap/convault`
+formula with their SHA-256 checksums. Rerunning a tag can repair a failed tap
+update without replacing published assets or downgrading a newer formula.
 
-Homebrew installs `cv` on PATH and keeps its version-matched worker beside
-the resolved executable. The package includes both license notices and
+On bottled platforms, Homebrew uses its binary install path. It installs `cv`
+on PATH and keeps its version-matched worker beside the resolved executable.
+The package includes both license notices and
 `cv doctor` resolves the bundled worker without an environment override.
 
 ## Added

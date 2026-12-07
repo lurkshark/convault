@@ -5,6 +5,10 @@ on:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing release to add bottles to, or leave blank for a dry run'
+        type: string
 
 permissions:
   contents: read
@@ -15,6 +19,7 @@ defaults:
 
 jobs:
   build:
+    if: github.event_name == 'push' || inputs.release_tag == ''
     name: Package ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -73,42 +78,88 @@ jobs:
           compression-level: 0
           overwrite: true
 
-  verify-formula:
+  bottle:
+    name: Bottle ${{ matrix.runner }}
     needs: build
-    runs-on: macos-15
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.release_tag != '')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.release_tag == '' || github.event_name == 'push'
         with:
           pattern: convault-*
           merge-multiple: true
           path: dist
-      - name: Install and test from a local tap
+      - name: Download existing release archives
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
         env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          tap="$RUNNER_TEMP/homebrew-convault-test"
-          mkdir -p "$tap/Formula"
-          version=$(sed -nE 's/^version = "(.*)"$/\1/p' packages/convault/Cargo.toml)
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          test "$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
+          gh release download "$RELEASE_TAG" --dir dist --pattern 'convault-*-arm64.tar.gz'
+      - uses: Homebrew/actions/setup-homebrew@63a2d4d8d4193eab3e62b1b782ff3ab8408f5b29
+      - name: Build and test the native bottle
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: |
+          tap="$RUNNER_TEMP/homebrew-tap"
+          formula=lurkshark/tap/convault
+          version=${RELEASE_TAG#v}
+          if [[ -z "$version" ]]; then
+            version=$(sed -nE 's/^version = "(.*)"$/\1/p' packages/convault/Cargo.toml)
+          fi
+          release_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$version"
+          mkdir -p "$tap/Formula" bottles
           python3 scripts/render-homebrew-formula.py "$version" dist > "$tap/Formula/convault.rb"
           git -C "$tap" init --quiet
           git -C "$tap" add Formula/convault.rb
           git -C "$tap" -c user.name=CI -c user.email=ci@example.invalid commit --quiet -m 'Test formula'
-          brew tap convault-ci/convault-test "$tap"
-          formula=convault-ci/convault-test/convault
-          if brew trust --help >/dev/null 2>&1; then
-            brew trust --formula "$formula"
-          fi
-          brew install "$formula"
+          brew tap lurkshark/tap "$tap"
+          brew trust --formula "$formula"
+          brew install --build-bottle "$formula"
+
+          cd bottles
+          brew bottle --json --no-rebuild --root-url="$release_url" "$formula"
+          brew uninstall "$formula"
+          brew trust --formula "$formula"
+          brew install ./convault--*.bottle.tar.gz
+          brew info --json=v2 "$formula" | jq -e '.formulae[0].installed[0].poured_from_bottle'
           brew test "$formula"
-          env -u MONTY_BINARY "$(brew --prefix)/bin/cv" doctor
+          env -u MONTY_BINARY "$(brew --prefix)/bin/cv" doctor | \
+            jq -e --arg version "$version" '.cli_version == $version'
+          for metadata in ./*.bottle.json; do
+            IFS=$'\t' read -r local_name asset_name < <(
+              jq -er '.[].bottle.tags[] | [.local_filename, .filename] | @tsv' "$metadata"
+            )
+            mv -- "$local_name" "$asset_name"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bottles-${{ matrix.runner }}
+          path: bottles/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'lurkshark/convault'
-    needs: verify-formula
+    if: >-
+      ${{ !cancelled() && needs.bottle.result == 'success' && github.repository == 'lurkshark/convault'
+          && ((github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted)
+              || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) }}
+    needs: bottle
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -116,15 +167,23 @@ jobs:
       queue: max
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'push'
         with:
           pattern: convault-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bottles-*
+          merge-multiple: true
+          path: bottles
       - name: Check out the public Homebrew tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,26 +196,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="$GITHUB_REF_NAME"
-          if ! draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
-            gh release create "$tag" --verify-tag --draft --generate-notes --title "$tag"
-            draft=true
+          tag="$RELEASE_TAG"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            if ! draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+              gh release create "$tag" --verify-tag --draft --generate-notes --title "$tag"
+              draft=true
+            fi
+            if [[ "$draft" == true ]]; then
+              gh release upload "$tag" --clobber dist/convault-*-arm64.tar.gz bottles/*.bottle.tar.gz
+              gh release edit "$tag" --draft=false
+            fi
           fi
-          if [[ "$draft" == true ]]; then
-            gh release upload "$tag" --clobber \
-              dist/convault-macos-arm64.tar.gz dist/convault-linux-arm64.tar.gz
-            gh release edit "$tag" --draft=false
-          fi
+
+          # Backfills and retries may find bottle assets already uploaded.
+          assets=$(gh release view "$tag" --json assets --jq .assets)
+          for bottle in bottles/*.bottle.tar.gz; do
+            name=${bottle##*/}
+            if ! jq -e --arg name "$name" 'any(.[]; .name == $name)' <<< "$assets" >/dev/null; then
+              gh release upload "$tag" "$bottle"
+            fi
+          done
+
           mkdir -p published
           release_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
-          for archive in convault-macos-arm64.tar.gz convault-linux-arm64.tar.gz; do
+          for archive in convault-macos-arm64.tar.gz convault-linux-arm64.tar.gz bottles/*.bottle.tar.gz; do
+            name=${archive##*/}
             curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
-              "$release_url/$archive" -o "published/$archive"
+              "$release_url/$name" -o "published/$name"
           done
       - name: Update the tap formula
         run: |
           git -C homebrew-tap pull --ff-only origin main
-          version=${GITHUB_REF_NAME#v}
+          version=${RELEASE_TAG#v}
           formula=homebrew-tap/Formula/convault.rb
           if [[ -f "$formula" ]]; then
             current=$(sed -nE 's/^  version "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$formula")
@@ -168,8 +239,8 @@ jobs:
           fi
 
           mkdir -p "$(dirname "$formula")"
-          python3 scripts/render-homebrew-formula.py "$version" published \
-            --base-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" > "$formula"
+          python3 scripts/render-homebrew-formula.py "$version" published --bottles bottles \
+            --base-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG" > "$formula"
           git -C homebrew-tap add Formula/convault.rb
           if git -C homebrew-tap diff --cached --quiet; then
             exit 0
