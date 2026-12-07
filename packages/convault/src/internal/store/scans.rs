@@ -10,33 +10,6 @@ use super::{
 };
 use crate::{VaultError, dispatch::read_envelope, limits::callback_reply_fits};
 
-pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
-    tx.execute_batch(
-        "CREATE TABLE source_scans (
-            scan_id TEXT PRIMARY KEY NOT NULL,
-            source_id TEXT,
-            source_revision INTEGER,
-            report TEXT NOT NULL,
-            recorded_by TEXT NOT NULL,
-            recorded_at TEXT NOT NULL,
-            CHECK ((source_id IS NULL) = (source_revision IS NULL)),
-            FOREIGN KEY (source_id, source_revision) REFERENCES item_history (id, revision)
-        );
-        CREATE TABLE source_progress (
-            source_id TEXT NOT NULL,
-            stream TEXT NOT NULL,
-            purpose TEXT NOT NULL,
-            parameters TEXT NOT NULL,
-            source_revision INTEGER NOT NULL,
-            progress_revision INTEGER NOT NULL CHECK (progress_revision > 0),
-            cursor TEXT,
-            PRIMARY KEY (source_id, stream, purpose, parameters),
-            FOREIGN KEY (source_id, source_revision) REFERENCES item_history (id, revision)
-        );",
-    )?;
-    Ok(())
-}
-
 struct Scope<'a> {
     source_id: &'a str,
     stream: &'a str,

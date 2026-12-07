@@ -9,30 +9,6 @@ use super::{
     read_identity,
     records::Staged,
 };
-use crate::VaultError;
-
-pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
-    tx.execute_batch(
-        "CREATE TABLE concern_reviews (
-            review_id TEXT PRIMARY KEY NOT NULL,
-            concern_id TEXT NOT NULL,
-            concern_revision INTEGER NOT NULL,
-            review TEXT NOT NULL,
-            review_after_key TEXT,
-            recorded_by TEXT NOT NULL,
-            recorded_at TEXT NOT NULL,
-            FOREIGN KEY (concern_id, concern_revision) REFERENCES item_history (id, revision)
-        );
-        CREATE INDEX concern_reviews_by_concern ON concern_reviews (concern_id);
-        CREATE TABLE review_supersessions (
-            predecessor_id TEXT NOT NULL REFERENCES concern_reviews (review_id),
-            successor_id TEXT NOT NULL REFERENCES concern_reviews (review_id),
-            PRIMARY KEY (predecessor_id, successor_id)
-        );",
-    )?;
-    Ok(())
-}
-
 pub(super) fn record(tx: &Transaction<'_>, actor: &str, review: Value) -> Staged {
     let (vault_id, _) = read_identity(tx)?;
     let concern_ref = &review["concern_ref"];

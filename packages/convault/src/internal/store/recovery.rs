@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use crate::{VaultError, VaultErrorKind};
 
 use super::{
-    DATABASE_FILE, SCHEMA_VERSION, StagingDirectory, Store,
+    DATABASE_FILE, StagingDirectory, Store,
     capture::{read_item, timestamp},
-    configure_connection, connect, migrate, read_identity, records, supported_schema, vault_error,
+    configure_connection, connect, read_identity, records, supported_schema, vault_error,
 };
 
 const RESTORE_NOTE: &str =
@@ -45,7 +45,6 @@ impl Store {
         validate_snapshot(&db)?;
         configure_connection(&db)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        migrate(&tx, supported_schema(&tx)?)?;
         apply_restore(&tx)?;
         tx.commit()?;
         let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
@@ -64,30 +63,6 @@ impl Store {
         File::open(parent)?.sync_all()?;
         Self::open(&vault)
     }
-}
-
-pub(super) fn prior_schema_backup(path: &Path, version: u32) -> Result<(), VaultError> {
-    debug_assert!(version < SCHEMA_VERSION);
-    // The migration caller holds an immediate transaction on a separate
-    // connection. WAL readers can copy the exact pre-migration snapshot.
-    let source = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let parent = output_parent(path)?;
-    for attempt in 0..100 {
-        let name = if attempt == 0 {
-            format!("vault.pre-migration-v{version}.sqlite3")
-        } else {
-            format!("vault.pre-migration-v{version}-{attempt}.sqlite3")
-        };
-        let target = parent.join(name);
-        if super::entry_exists(&target)? {
-            continue;
-        }
-        return publish_backup(&source, &target);
-    }
-    Err(vault_error(
-        VaultErrorKind::Other,
-        "pre-migration backup names are exhausted",
-    ))
 }
 
 fn publish_backup(source: &Connection, output: &Path) -> Result<(), VaultError> {

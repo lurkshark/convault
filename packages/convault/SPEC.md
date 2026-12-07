@@ -30,7 +30,7 @@ Invocations MUST start with fresh globals. Interrupting an executing worker MUST
 A Rust caller MUST be able to supply the two fixture operations for one invocation. A checked program receives their plain nested results. Invalid arguments and unregistered operations MUST fail before calling either supplied operation. The probe and default runners continue to use a fresh in-memory fixture.
 
 ### CV-007
-Independent processes initializing and reopening a local vault MUST observe the same durable identity, epoch and supported schema version. Another vault receives distinct identities. Initialization and supported schema upgrades are atomic, preserve existing data on reopen and refuse an unknown or newer schema. Every real store connection MUST use and verify WAL, FULL synchronization, enabled foreign keys and a positive bounded busy timeout on linked SQLite containing the documented WAL-reset fix. A lock that outlasts the bound yields a distinguishable busy failure.
+Independent initializers and reopeners MUST share the durable identity, epoch and current schema version. Separate vaults have distinct identities. Initialization is atomic and reopen preserves data. Reject every other schema version with UNSUPPORTED_SCHEMA before rewriting the database. Each store connection verifies WAL, FULL synchronization, enabled foreign keys and a positive bounded busy timeout on linked SQLite containing the documented WAL-reset fix. Report a distinguishable busy failure when the lock outlasts the timeout.
 
 ### CV-008
 A checked guest MUST be able to create an Observation and recover its exact ref, item and successful receipt through `get_item`, `get_receipt` or retry across CLI processes. Validate the host-bound actor, grants, plain arguments and request ID. Atomically commit current state, exact history, semantic events and the actor-scoped receipt. Match the operation and canonical validated semantic arguments before stale-state checks. Return the original value and replay flag on matching retries and `IDEMPOTENCY_CONFLICT` on mismatches. Deny unauthorized replay. `get_receipt` requires `read` and the grant of the original operation. Ordinary guest computation holds no database transaction.
@@ -51,7 +51,7 @@ Creating an Observation MUST deduplicate by external service, namespace, object 
 Concurrent planners MUST converge on one Goal per vault work key and one Task per owning Goal and work key. Reuse compares normalized original creation intent including authored fields, sets, defaults, relationships, state and scope. A match returns current work without overwriting later edits. Different intent returns WORK_KEY_CONFLICT with the existing exact ref. Terminal work retains its key, freezes its definition and cannot reopen. A terminal Goal rejects new Tasks. Existing work is discoverable through lookup_work.
 
 ### CV-014
-Each successful mutation MUST persist its operation name and a fixed-size SHA-256 digest of the canonical operation and arguments as its replay identity. Upgrading existing receipts preserves their original results and actor namespaces. Matching retries after an edit return the original result. A changed semantic argument or operation under the same key returns IDEMPOTENCY_CONFLICT.
+Each successful mutation MUST persist its operation name and a fixed-size SHA-256 digest of the canonical operation and arguments as its replay identity. Matching retries after an edit return the original result. A changed semantic argument or operation under the same key returns IDEMPOTENCY_CONFLICT.
 
 ### CV-015
 list_links MUST expose each durable source_observation association once, outbound from its Source and inbound to its Observation, including both-direction queries. Return its acquisition-time endpoint revisions after either item changes. Page the combined authored and acquisition links without skips or duplicates on an unchanged vault.
@@ -123,10 +123,10 @@ Knowledge export MUST publish a bounded manifest and readable files from one com
 Ingestion MUST accept only explicit bounded local content mappings through normal authorization and validators. Imported text confers no local identity, revision, workflow state, policy authority or automatic execution.
 
 ### CV-038
-Backup MUST preserve committed WAL state in a new validated SQLite artifact. An existing supported vault MUST get an independently readable prior-schema backup before migration.
+Backup MUST preserve committed WAL state in a new validated SQLite artifact.
 
 ### CV-039
-Quiesced restore MUST publish a new instance epoch for the same vault identity, retain historical state and receipts, invalidate old ownership and feed cursors, and pause every unfinished Goal and block every unfinished Task with inspectable recovery metadata.
+Quiesced restore MUST publish a new instance epoch for the same vault identity, retain historical state and receipts, invalidate old ownership and feed cursors, and pause every unfinished Goal and block every unfinished Task with inspectable recovery metadata. Reject backup artifacts outside the current schema with UNSUPPORTED_SCHEMA before publishing a restored vault.
 
 ### CV-040
 Work-authorized reconciliation MUST separately clear a restored Goal or Task hold only with the current revision and a nonempty note. Ordinary edits and state changes cannot bypass holds. Resume and cancellation obey current dependency and terminal rules.
@@ -182,11 +182,7 @@ The installed CLI MUST offer successful, offline help on stdout for its overview
 
 - bind-fixture-operations: The default result byte and depth budgets apply independently to each operation reply. The limits supplied by the caller continue to govern the guest's final value.
 
-- initialize-local-vault: `VaultStore::initialize` creates a vault or reopens an existing one. `VaultStore::open` and `cv info` require an initialized vault, and both initialization and open apply pending supported migrations.
-
 - initialize-local-vault: `VaultStore::info` returns typed identity, schema version, linked SQLite version, and the effective settings read from its connection. Both CLI commands report the same fields as a JSON object with settings under `connection`, and lock timeouts return `VaultErrorKind::Busy` in Rust or a nonzero exit with `error.code` set to `BUSY` in the CLI's JSON diagnostic on stderr. The per-connection busy timeout is positive and at most 5,000 ms.
-
-- replay-durable-capture: `cv exec --worker /absolute/path` takes precedence over `MONTY_BINARY`. The initial capture migration is schema version 3.
 
 - replay-durable-capture: `VaultStore::execute` runs a checked program with plain JSON args, actor, independent grants and limits. Its host-only fault option targets a request ID and stops execution either after staging all writes before commit or after commit before acknowledgment.
 
@@ -204,15 +200,9 @@ The installed CLI MUST offer successful, offline help on stdout for its overview
 
 - version-vault-records: Missing local relationship targets return `NOT_FOUND`. Malformed, foreign, or wrong-kind references, cross-Goal dependencies, and dependency cycles return `VALIDATION_ERROR`.
 
-- version-vault-records: The numbered migration for versioned records is schema 4.
-
 - converge-vault-identities: The bounded `changes` read exposes `source_observation` events with the handoff's `source_id`, exact `source_ref`, and exact `observation_ref`. An empty-filter read can start after a sequence number and use a page limit without a continuation cursor.
 
 - converge-vault-identities: `lookup_work` returns the current `{item, ref}` in its read envelope, using the same exact ref shape as `get_item`.
-
-- converge-vault-identities: When earlier writes produced duplicate identities, future creates and work lookups resolve to the earliest committed item. Earlier IDs, revisions, and receipts stay recoverable.
-
-- converge-vault-identities: Upgrading to schema 5 appends one association event for each validated original Source reference, preserving the original event sequence numbers and receipt values.
 
 - fingerprint-request-receipts: Hash the compact UTF-8 JSON array `[operation, arguments]` with the canonical
 operation name first, the normalized semantic arguments object second,
@@ -332,8 +322,6 @@ guidance flag compares the current and claim-time guidance revisions.
 
 - exchange-markdown-knowledge: The pack is an application profile named `context-vault-markdown` at version 1. Its manifest names the origin vault and snapshot epoch, export time, watermark, exact selection, file paths with SHA-256, and exact-reference resolution. A limit or missing selection does not publish the destination. Select up to 64 item refs and 16 script revisions, with up to 128 additional historical items and up to 8 MiB total pack bytes.
 
-- restore-and-reconcile-vaults: Reserve new output paths without replacing existing artifacts. A migration snapshot is named `vault.pre-migration-v<schema>.sqlite3` with a numeric suffix when preserving earlier artifacts.
-
 - restore-and-reconcile-vaults: Publish each restored Goal and Task's new state with a host-owned `recovery` object containing its prior state and snapshot origin. It carries `required: true` until explicit reconciliation. A successful reconciliation retains the reason, note, actor and time, and sets `required: false` in a new revision.
 
 - restore-and-reconcile-vaults: An ordinary state change on held work that would change its state returns `RECOVERY_REQUIRED`. A reconciled Task remains blocked until its chosen disposition permits eligibility. The old claim receipt can replay with its original token while live renewal fails and the attempt is reported revoked.
@@ -348,4 +336,10 @@ guidance flag compares the current and claim-time guidance revisions.
 
 - coordination-brief: `peek_next_task(summary=True)` returns an optional compact candidate, the exact Goal ref when known and the host check time. `list_items`, `list_reviews` and `read_guidance` expose the check time when requested with `with_check_time=True`.
 
-- formalize-interface-guarantees: The vault database is `vault.sqlite3` with SQLite application ID `0x43564c54` (`CVLT`) and the schema version in `user_version`. Schema version 1 stored `vault_id` and `instance_epoch` in `vault_metadata` at singleton key `1`. The v1-to-v2 migration enforced the singleton constraint and preserved both values.
+- current-vault-schema: The vault database is `vault.sqlite3` with SQLite application ID `0x43564c54` (`CVLT`) and the current schema version in `user_version`.
+
+- current-vault-schema: `VaultStore::initialize` creates a vault or reopens an existing one. `VaultStore::open` and `cv info` require an initialized vault.
+
+- current-vault-schema: `cv exec --worker /absolute/path` takes precedence over `MONTY_BINARY`.
+
+- current-vault-schema: Backup and restore reserve new output paths without replacing existing artifacts.

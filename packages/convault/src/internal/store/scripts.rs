@@ -80,23 +80,6 @@ pub(crate) fn grant_named(name: &str) -> Option<VaultGrant> {
     }
 }
 
-pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
-    tx.execute_batch(
-        "CREATE TABLE script_history (
-            alias TEXT NOT NULL,
-            revision INTEGER NOT NULL CHECK (revision > 0),
-            definition TEXT NOT NULL,
-            PRIMARY KEY (alias, revision)
-        );
-        CREATE TABLE current_scripts (
-            alias TEXT PRIMARY KEY NOT NULL,
-            revision INTEGER NOT NULL,
-            FOREIGN KEY (alias, revision) REFERENCES script_history (alias, revision)
-        );",
-    )?;
-    Ok(())
-}
-
 pub(super) fn save(
     tx: &Transaction<'_>,
     actor: &str,
