@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Fireweed CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      NEXTEST_TEST_THREADS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.13'
+          python-version: '3.11'
+          enable-cache: false
+      - name: Install Fireweed and cargo-nextest
+        run: |
+          tools_dir="$RUNNER_TEMP/convault-tools"
+          mkdir -p "$tools_dir"
+          cd "$tools_dir"
+
+          fireweed_archive=fireweed_0.3.1_linux_amd64.tar.gz
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/lurkshark/fireweed/releases/download/v0.3.1/$fireweed_archive" -o "$fireweed_archive"
+          printf '%s  %s\n' f5a1a4a08a1e55f3c9b64409e309e0dbe3b472a9849deaed898c49fbb84bf274 "$fireweed_archive" | sha256sum -c -
+          tar -xzf "$fireweed_archive" fireweed
+
+          nextest_archive=cargo-nextest-0.9.150-x86_64-unknown-linux-gnu.tar.gz
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.150/$nextest_archive" -o "$nextest_archive"
+          printf '%s  %s\n' b0959bc64232974224cf9fb22c915845398c0e8668fa7831eb5b43fb1eef781f "$nextest_archive" | sha256sum -c -
+          tar -xzf "$nextest_archive" cargo-nextest
+          printf '%s\n' "$tools_dir" >> "$GITHUB_PATH"
+      - name: Prepare Rust and Monty
+        run: |
+          toolchain=$(sed -nE 's/^channel = "(.*)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal
+          cargo fetch --locked
+
+          uv python install 3.11
+          worker_dir="$RUNNER_TEMP/convault-monty"
+          uv pip install --python 3.11 --target "$worker_dir" \
+            --no-deps --only-binary :all: --link-mode copy 'pydantic-monty-runtime==1.7.0'
+          "$worker_dir/bin/monty" --version
+          printf 'MONTY_BINARY=%s\n' "$worker_dir/bin/monty" >> "$GITHUB_ENV"
+      - name: Check Fireweed specs, history and integration tests
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GIT_AUTHOR_NAME: CI
+          GIT_AUTHOR_EMAIL: ci@example.invalid
+          GIT_COMMITTER_NAME: CI
+          GIT_COMMITTER_EMAIL: ci@example.invalid
+        run: |
+          if [[ "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+            fireweed ci
+          else
+            fireweed ci "$BASE_SHA..HEAD"
+          fi
