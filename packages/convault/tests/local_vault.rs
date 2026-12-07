@@ -8,18 +8,16 @@ use std::{
 };
 
 use context_vault::{VaultError, VaultErrorKind, VaultInfo, VaultStore};
-use rusqlite::{Connection, ErrorCode, OpenFlags, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde_json::Value;
 use tokio::{process::Command, sync::oneshot, time::timeout};
 
 const DATABASE_FILE: &str = "vault.sqlite3";
 const APPLICATION_ID: i32 = 0x4356_4c54;
-const CAPTURE_SCHEMA_VERSION: u32 = 3;
+const CURRENT_SCHEMA_VERSION: u32 = 14;
 const MAX_BUSY_MS: u64 = 5_000;
 const PROCESS_DEADLINE: Duration = Duration::from_secs(10);
-const VAULT_ID: &str = "prior-vault";
-const EPOCH: &str = "prior-epoch";
-const PAYLOAD: &[u8] = b"legacy evidence\x00\xff\n";
+const PAYLOAD: &[u8] = b"vault evidence\x00\xff\n";
 
 #[tokio::test]
 async fn test_cv_007_independent_initializers_and_reopens_share_one_durable_identity() {
@@ -46,6 +44,7 @@ async fn test_cv_007_independent_initializers_and_reopens_share_one_durable_iden
 
     let db = existing_database(&vault);
     assert_eq!(pragma::<u32>(&db, "user_version"), info.schema_version);
+    assert_eq!(pragma::<i32>(&db, "application_id"), APPLICATION_ID);
     assert!(pragma::<String>(&db, "journal_mode").eq_ignore_ascii_case("wal"));
     db.execute_batch("CREATE TABLE eval_evidence (body BLOB NOT NULL)")
         .unwrap();
@@ -88,7 +87,14 @@ async fn test_cv_007_unrelated_database_is_never_adopted() {
     let vault = &directory.0;
     // Even a database with recognizable tables and a supported version is foreign
     // without the vault's application marker.
-    seed_v1(vault, 0);
+    drop(VaultStore::initialize(vault).unwrap());
+    let db = existing_database(vault);
+    db.pragma_update(None, "application_id", 0).unwrap();
+    db.execute_batch("CREATE TABLE eval_evidence (body BLOB NOT NULL)")
+        .unwrap();
+    db.execute("INSERT INTO eval_evidence VALUES (?1)", [PAYLOAD])
+        .unwrap();
+    drop(db);
     let path = vault.join(DATABASE_FILE);
     let original = fs::read(&path).unwrap();
 
@@ -105,9 +111,9 @@ async fn test_cv_007_unrelated_database_is_never_adopted() {
 }
 
 #[tokio::test]
-async fn test_cv_007_unknown_and_newer_versions_are_refused_without_rewriting() {
+async fn test_cv_007_noncurrent_versions_are_refused_without_rewriting() {
     let directory = TestDirectory::new();
-    for version in [0, i32::MAX] {
+    for version in [0, 1, CURRENT_SCHEMA_VERSION as i32 - 1, i32::MAX] {
         let vault = directory.0.join(version.to_string());
         let created = VaultStore::initialize(&vault).expect("initialize a genuine vault");
         drop(created);
@@ -117,85 +123,20 @@ async fn test_cv_007_unknown_and_newer_versions_are_refused_without_rewriting() 
         let path = vault.join(DATABASE_FILE);
         let original = fs::read(&path).unwrap();
 
-        assert_rejected(run_cv("info", &vault).await);
-        assert_rejected(run_cv("init", &vault).await);
+        for command in ["info", "init"] {
+            let output = run_cv(command, &vault).await;
+            assert_rejected(output.clone());
+            let report: Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(report["error"]["code"], "UNSUPPORTED_SCHEMA");
+        }
         assert_error_kind(VaultStore::open(&vault), VaultErrorKind::UnsupportedSchema);
         assert_error_kind(
             VaultStore::initialize(&vault),
             VaultErrorKind::UnsupportedSchema,
         );
         assert_eq!(fs::read(path).unwrap(), original);
+        assert_eq!(fs::read_dir(&vault).unwrap().count(), 1);
     }
-}
-
-#[tokio::test]
-async fn test_cv_007_supported_upgrade_keeps_identity_epoch_and_existing_data() {
-    let directory = TestDirectory::new();
-    let vault = &directory.0;
-    seed_v1(vault, APPLICATION_ID);
-
-    let upgraded = run_cv("init", vault).await;
-    assert!(
-        upgraded.status.success(),
-        "cv could not upgrade v1: {upgraded:?}"
-    );
-    let info = VaultStore::open(vault).unwrap().info().unwrap();
-    assert_settings(&info);
-    assert_eq!(info.vault_id, VAULT_ID);
-    assert_eq!(info.instance_epoch, EPOCH);
-    assert_cli_info(upgraded, &info);
-    assert_cli_info(run_cv("info", vault).await, &info);
-
-    let db = existing_database(vault);
-    assert_eq!(pragma::<u32>(&db, "user_version"), info.schema_version);
-    assert_eq!(evidence(&db), PAYLOAD);
-    let duplicate_metadata = db.execute(
-        "INSERT INTO vault_metadata (singleton, vault_id, instance_epoch)
-         VALUES (2, 'another-id', 'another-epoch')",
-        [],
-    );
-    assert_eq!(
-        duplicate_metadata.unwrap_err().sqlite_error_code(),
-        Some(ErrorCode::ConstraintViolation),
-        "v2 must enforce the singleton metadata row"
-    );
-}
-
-#[tokio::test]
-async fn test_cv_007_failed_upgrade_leaves_prior_schema_and_data_intact() {
-    let directory = TestDirectory::new();
-    let vault = &directory.0;
-    seed_v1(vault, APPLICATION_ID);
-    let db = existing_database(vault);
-    // This v1 table permits a second row, which cannot be migrated to the v2 singleton.
-    db.execute(
-        "INSERT INTO vault_metadata (singleton, vault_id, instance_epoch)
-         VALUES (2, 'duplicate', 'duplicate')",
-        [],
-    )
-    .unwrap();
-    let schema = schema_objects(&db);
-    let rows = metadata_rows(&db);
-    drop(db);
-
-    assert!(VaultStore::open(vault).is_err());
-    assert_rejected(run_cv("init", vault).await);
-    let db = existing_database(vault);
-    assert_eq!(pragma::<u32>(&db, "user_version"), 1);
-    assert_eq!(pragma::<i32>(&db, "application_id"), APPLICATION_ID);
-    assert_eq!(schema_objects(&db), schema);
-    assert_eq!(metadata_rows(&db), rows);
-    assert_eq!(evidence(&db), PAYLOAD);
-
-    db.execute("DELETE FROM vault_metadata WHERE singleton = 2", [])
-        .unwrap();
-    drop(db);
-    // An operational open can complete the upgrade after the underlying failure is fixed.
-    let info = VaultStore::open(vault).unwrap().info().unwrap();
-    assert_settings(&info);
-    assert_eq!(info.vault_id, VAULT_ID);
-    assert_eq!(info.instance_epoch, EPOCH);
-    assert_eq!(evidence(&existing_database(vault)), PAYLOAD);
 }
 
 #[tokio::test]
@@ -254,7 +195,7 @@ async fn test_cv_007_outlasting_busy_timeout_reports_busy_and_reopen_recovers() 
 }
 
 fn assert_settings(info: &VaultInfo) {
-    assert!(info.schema_version >= CAPTURE_SCHEMA_VERSION);
+    assert_eq!(info.schema_version, CURRENT_SCHEMA_VERSION);
     assert!(!info.vault_id.trim().is_empty());
     assert!(!info.instance_epoch.trim().is_empty());
     assert!(info.connection.journal_mode.eq_ignore_ascii_case("wal"));
@@ -346,52 +287,8 @@ fn pragma<T: rusqlite::types::FromSql>(db: &Connection, name: &str) -> T {
     db.pragma_query_value(None, name, |row| row.get(0)).unwrap()
 }
 
-// Construct old/foreign storage at the SQLite boundary because the current API cannot create v1.
-fn seed_v1(vault: &Path, application_id: i32) {
-    let mut db = Connection::open(vault.join(DATABASE_FILE)).unwrap();
-    let tx = db.transaction().unwrap();
-    tx.execute_batch(
-        "CREATE TABLE vault_metadata (
-            singleton INTEGER PRIMARY KEY,
-            vault_id TEXT NOT NULL,
-            instance_epoch TEXT NOT NULL
-        );
-        CREATE TABLE eval_evidence (body BLOB NOT NULL)",
-    )
-    .unwrap();
-    tx.execute(
-        "INSERT INTO vault_metadata VALUES (1, ?1, ?2)",
-        params![VAULT_ID, EPOCH],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO eval_evidence VALUES (?1)", [PAYLOAD])
-        .unwrap();
-    tx.pragma_update(None, "application_id", application_id)
-        .unwrap();
-    tx.pragma_update(None, "user_version", 1).unwrap();
-    tx.commit().unwrap();
-}
-
 fn evidence(db: &Connection) -> Vec<u8> {
     db.query_row("SELECT body FROM eval_evidence", [], |row| row.get(0))
-        .unwrap()
-}
-
-fn schema_objects(db: &Connection) -> Vec<(String, Option<String>)> {
-    db.prepare("SELECT name, sql FROM sqlite_schema ORDER BY type, name")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-}
-
-fn metadata_rows(db: &Connection) -> Vec<(i64, String, String)> {
-    db.prepare("SELECT singleton, vault_id, instance_epoch FROM vault_metadata ORDER BY singleton")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
         .unwrap()
 }
 

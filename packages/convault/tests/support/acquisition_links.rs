@@ -65,21 +65,12 @@ async fn test_cv_015_pages_authored_and_acquisition_links_by_record_count() {
 #[tokio::test]
 async fn test_cv_015_pages_authored_and_acquisition_links_by_reply_bytes() {
     let case = VaultCase::new();
-    // New vaults have short generated IDs. Upgrade a v1 vault with a valid
-    // longer ID so exact refs can exhaust the reply budget below the record cap.
-    fs::create_dir(&case.vault).unwrap();
+    // Enlarge the vault ID so exact refs exhaust the reply budget below the record cap.
+    drop(VaultStore::initialize(&case.vault).unwrap());
     let db = Connection::open(case.vault.join("vault.sqlite3")).unwrap();
-    db.execute_batch(
-        "PRAGMA application_id = 0x43564c54;
-         PRAGMA user_version = 1;
-         CREATE TABLE vault_metadata (
-             singleton INTEGER PRIMARY KEY, vault_id TEXT NOT NULL, instance_epoch TEXT NOT NULL
-         );",
-    )
-    .unwrap();
     let vault_id = "é".repeat(4096);
     db.execute(
-        "INSERT INTO vault_metadata VALUES (1, ?1, 'legacy-epoch')",
+        "UPDATE vault_metadata SET vault_id = ?1 WHERE singleton = 1",
         [&vault_id],
     )
     .unwrap();

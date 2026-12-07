@@ -1,7 +1,5 @@
 use std::fmt::Write;
 
-use rusqlite::Connection;
-
 use super::*;
 
 const SUBSCRIPTION: &str = "intake/café";
@@ -127,18 +125,16 @@ async fn test_cv_017_fresh_cli_processes_traverse_each_event_once_across_writes(
 #[tokio::test]
 async fn test_cv_017_accepts_prechange_continuation_and_checkpoint_tokens() {
     let case = VaultCase::new();
-    fs::create_dir(&case.vault).unwrap();
-    let db = Connection::open(case.vault.join("vault.sqlite3")).unwrap();
-    db.execute_batch(include_str!("identity_schema_four.sql"))
-        .unwrap();
-    drop(db);
+    let info = VaultStore::initialize(&case.vault).unwrap().info().unwrap();
+    for number in 1..=8 {
+        create_observation(&case, &format!("event-{number}"));
+    }
 
-    // These are the claims emitted by the pre-change reader after the first
-    // event of this fixture. Keep the fixture independent of the current encoder.
+    // Construct the prior wire-format token independently of the current encoder.
     let legacy_token = |watermark: Value| {
         cv1(&json!([
-            "58316bbbad430f119335d189b66864f5",
-            "ba04791fa8364be93f7d944c838a2447",
+            info.vault_id,
+            info.instance_epoch,
             SUBSCRIPTION,
             {},
             1,

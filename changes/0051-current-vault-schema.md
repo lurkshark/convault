@@ -8,6 +8,8 @@ bases:
     CV-038: b33e5daa
     CV-039: 2a863932
 module: convault
+phase: audit
+run: 20261207T090107-d5df9bfb2d71f1ef9e56709b
 ---
 
 ## Motivation
@@ -63,3 +65,7 @@ Quiesced restore MUST publish a new instance epoch for the same vault identity, 
 - restore-and-reconcile-vaults: Reserve new output paths without replacing existing artifacts. A migration snapshot is named `vault.pre-migration-v<schema>.sqlite3` with a numeric suffix when preserving earlier artifacts.
 
 - formalize-interface-guarantees: The vault database is `vault.sqlite3` with SQLite application ID `0x43564c54` (`CVLT`) and the schema version in `user_version`. Schema version 1 stored `vault_id` and `instance_epoch` in `vault_metadata` at singleton key `1`. The v1-to-v2 migration enforced the singleton constraint and preserved both values.
+## Provenance
+
+- evals 2026-12-07T09:03:43.563438Z agent=manual fireweed=0.3.1 playbook=5e05bacdae954379b468564c11429c5532016e26a7afbcd418f9bdb9441e151c tests=216 failing=2 passing=213
+

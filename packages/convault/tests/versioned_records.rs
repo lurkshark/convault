@@ -38,16 +38,12 @@ mod goal_coordination_context;
 mod identity_race;
 #[path = "support/planner_inbox.rs"]
 mod planner_inbox;
-#[path = "support/prior_identities.rs"]
-mod prior_identities;
 #[path = "support/receipt_fingerprints.rs"]
 mod receipt_fingerprints;
 #[path = "support/saved_scripts.rs"]
 mod saved_scripts;
 #[path = "support/source_scans.rs"]
 mod source_scans;
-#[path = "support/version_three.rs"]
-mod version_three;
 #[path = "support/versioned_items.rs"]
 mod versioned_items;
 #[path = "support/versioned_revisions.rs"]
