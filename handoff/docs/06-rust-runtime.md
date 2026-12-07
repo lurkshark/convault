@@ -15,7 +15,7 @@ Start with one Rust package containing a reusable library and the CLI binary. Us
 | Module | Responsibility |
 | --- | --- |
 | Domain | Six record kinds, revisions, validation, task state transitions, deduplication, guidance updates, and typed command results |
-| SQLite storage | Migrations, indexes, short transactions, atomic claims, idempotency receipts, historical revision access, and event metadata |
+| SQLite storage | Current schema, indexes, short transactions, atomic claims, idempotency receipts, historical revision access, and event metadata |
 | Runtime adapter | Plain-value conversion, `ctx` imports, stub delivery, suspension dispatch, limits, and worker lifecycle |
 | CLI | Vault selection, caller/session context, stdin and JSON argument handling, stable output, exit codes |
 | Scripts | Named Python source, description, parameters, and script revision; execution through the same runtime adapter |

@@ -1,6 +1,6 @@
 """Exercise a freshly installed cv from outside the checkout.
 
-Usage: python3 -IB evidence/m4_scenarios.py INSTALLED_CV [M3_REFERENCE_CV]
+Usage: python3 -IB evidence/m4_scenarios.py INSTALLED_CV
 The external result is synthetic. The script outputs JSON measurements/evidence.
 """
 import hashlib
@@ -503,43 +503,6 @@ def transfer_knowledge(cv, observation, goal, claim):
                 traversal_error=traversal["error"]["code"], symlink_error=symlink["error"]["code"])
 
 
-def migrate_prior(cv, baseline_binary):
-    prior = Installed(baseline_binary, cv.root)
-    prior.env["MONTY_BINARY"] = str(cv.cv.with_name("monty"))
-    prior.vault = cv.root / "m3-vault"
-    before, _ = prior.cli("init", "--vault", prior.vault)
-    capture = dict(title="Pre-migration evidence", captured_text="Retain exact bytes. 雪",
-                   provenance={}, request_id="pre-migration")
-    first = prior.example("capture", capture)
-    assert first["ok"], first
-
-    original = cv.vault
-    cv.vault = prior.vault
-    after, _ = cv.cli("info", "--vault", cv.vault)
-    assert after["schema_version"] > before["schema_version"], (before, after)
-    for key in ("vault_id", "instance_epoch"):
-        assert before[key] == after[key]
-    replay = cv.example("capture", capture)
-    assert replay["receipt"]["replayed"] and replay["value"] == first["value"]
-    backups = [
-        path for path in cv.vault.rglob("*") if path.is_file()
-        and "migration" in path.name and path.name != "vault.sqlite3"
-        and path.read_bytes()[:16] == b"SQLite format 3\x00"
-    ]
-    assert len(backups) == 1, backups
-    db = sqlite3.connect(backups[0].as_uri() + "?mode=ro&immutable=1", uri=True)
-    try:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == before["schema_version"]
-        assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
-        assert db.execute("SELECT count(*) FROM mutation_receipts").fetchone()[0] == 1
-    finally:
-        db.close()
-    cv.vault = original
-    return dict(prior_schema=before["schema_version"], upgraded_schema=after["schema_version"],
-                backup_sha256=sha256(backups[0]), recovered_ref=first["value"]["ref"])
-
-
 def main():
     cv_binary = Path(sys.argv[1]).resolve(strict=True)
     with TemporaryDirectory(prefix="cv-m4-installed-") as directory:
@@ -554,8 +517,6 @@ def main():
             transfer=transfer_knowledge(cv, observation, goal, claim),
             restored=restore_vault(cv, goal, task, claim),
         )
-        if len(sys.argv) == 3:
-            output["migration"] = migrate_prior(cv, Path(sys.argv[2]).resolve(strict=True))
     print(json.dumps(output, ensure_ascii=False, indent=2, sort_keys=True))
 
 

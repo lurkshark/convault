@@ -13,51 +13,6 @@ use super::{
 };
 use crate::{VaultError, VaultErrorKind};
 
-pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
-    tx.execute_batch(
-        "CREATE TABLE task_attempts (
-            attempt_id TEXT PRIMARY KEY NOT NULL,
-            task_id TEXT NOT NULL,
-            attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
-            owner TEXT NOT NULL,
-            token TEXT NOT NULL,
-            expires_at TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (
-                status IN ('current', 'replaced', 'completed', 'revoked', 'released')
-            ),
-            task_revision INTEGER NOT NULL,
-            goal_id TEXT NOT NULL,
-            goal_revision INTEGER NOT NULL,
-            guidance_revision INTEGER NOT NULL REFERENCES guidance_history (revision),
-            FOREIGN KEY (task_id, task_revision) REFERENCES item_history (id, revision),
-            FOREIGN KEY (goal_id, goal_revision) REFERENCES item_history (id, revision),
-            UNIQUE (task_id, attempt_number)
-        );
-        CREATE UNIQUE INDEX current_task_attempt ON task_attempts (task_id)
-            WHERE status = 'current';
-        CREATE INDEX task_creation_order ON vault_events (id, seq)
-            WHERE subject_type = 'item' AND kind = 'task' AND change = 'create';",
-    )?;
-    Ok(())
-}
-
-pub(super) fn migrate_settlement(tx: &Transaction<'_>) -> Result<(), VaultError> {
-    tx.execute_batch(
-        "ALTER TABLE task_attempts ADD COLUMN closed_seq INTEGER REFERENCES vault_events (seq);
-        ALTER TABLE task_attempts ADD COLUMN close_note TEXT;
-        CREATE TABLE attempt_evidence (
-            evidence_id INTEGER PRIMARY KEY,
-            attempt_id TEXT NOT NULL REFERENCES task_attempts (attempt_id),
-            reported_at TEXT NOT NULL,
-            note TEXT NOT NULL,
-            evidence_refs TEXT NOT NULL,
-            late INTEGER NOT NULL CHECK (late IN (0, 1))
-        );
-        CREATE INDEX attempt_evidence_history ON attempt_evidence (attempt_id, evidence_id);",
-    )?;
-    Ok(())
-}
-
 impl Store {
     pub(crate) fn peek_next_task(
         &self,

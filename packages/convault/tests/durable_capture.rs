@@ -54,29 +54,6 @@ async fn test_cv_008_capture_example_recovers_exact_value_in_independent_process
     assert_capture_roundtrip(&case, &info).await;
 }
 
-#[tokio::test]
-async fn test_cv_008_first_capture_upgrades_an_existing_v2_vault() {
-    let case = CaptureCase::new();
-    case.seed_version_two();
-
-    // No current init or info command may upgrade the fixture before the first exec.
-    let identity = json!({"vault_id": "v2-vault", "instance_epoch": "v2-epoch"});
-    assert_capture_roundtrip(&case, &identity).await;
-    let upgraded = case.info().await;
-    assert!(
-        upgraded["schema_version"]
-            .as_u64()
-            .is_some_and(|version| version >= 3)
-    );
-    assert_eq!(upgraded["vault_id"], identity["vault_id"]);
-    assert_eq!(upgraded["instance_epoch"], identity["instance_epoch"]);
-    let body: Vec<u8> = case
-        .database()
-        .query_row("SELECT body FROM prior_evidence", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(body, b"prior evidence\0\xff");
-}
-
 async fn assert_capture_roundtrip(case: &CaptureCase, info: &Value) {
     let args = capture_args(REQUEST);
     let first = completed(case.example(ACTOR, "read,work", &args, false).await);
@@ -809,10 +786,6 @@ impl CaptureCase {
         self.administration("init").await
     }
 
-    async fn info(&self) -> Value {
-        self.administration("info").await
-    }
-
     async fn administration(&self, command: &str) -> Value {
         let output = run(Command::new(env!("CARGO_BIN_EXE_cv"))
             .arg(command)
@@ -925,34 +898,6 @@ impl CaptureCase {
         )
         .await
         .expect("bounded Rust execution")
-    }
-
-    fn seed_version_two(&self) {
-        fs::create_dir(&self.vault).unwrap();
-        // The current Rust API cannot create a previous-version vault.
-        let db = Connection::open(self.vault.join(DATABASE_FILE)).unwrap();
-        db.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             BEGIN IMMEDIATE;
-             PRAGMA application_id = 0x43564c54;
-             PRAGMA user_version = 2;
-             CREATE TABLE vault_metadata (
-                 singleton INTEGER PRIMARY KEY,
-                 vault_id TEXT NOT NULL,
-                 instance_epoch TEXT NOT NULL
-             );
-             CREATE TRIGGER vault_metadata_singleton_insert
-                 AFTER INSERT ON vault_metadata WHEN NEW.singleton <> 1
-                 BEGIN SELECT RAISE(ABORT, 'vault metadata key must be 1'); END;
-             CREATE TRIGGER vault_metadata_singleton_update
-                 AFTER UPDATE ON vault_metadata WHEN NEW.singleton <> 1
-                 BEGIN SELECT RAISE(ABORT, 'vault metadata key must be 1'); END;
-             INSERT INTO vault_metadata VALUES (1, 'v2-vault', 'v2-epoch');
-             CREATE TABLE prior_evidence (body BLOB NOT NULL);
-             INSERT INTO prior_evidence VALUES (X'7072696f722065766964656e636500ff');
-             COMMIT;",
-        )
-        .unwrap();
     }
 
     fn database(&self) -> Connection {

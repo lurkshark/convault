@@ -11,7 +11,6 @@ Start with one Rust package and modules that separate concerns:
       store/         SQLite transactions, history, receipts, indexes, backup
       runtime/       Monty pool, host dispatch, envelopes, limits
       main.rs        vault selection, execution, script/run/admin commands
-    migrations/
     tests/           process-level integration and fixture workflows
 
 Split modules into crates only when a concrete build or reuse need warrants it. Prefer explicit Rust structs/enums for discriminated domain fields; validated JSON for bounded scope/optional metadata; SQL constraints for uniqueness, ownership, and references where practical. The SQLite and Monty adapters must not define divergent business rules.
@@ -28,7 +27,7 @@ This is the first empirical gate because the handoff environment could not compi
 
 ### M1 — Durable vault core
 
-Implement vault initialization, item/history schema, guidance, single-operation transaction wrapper, typed reads, optimistic revision edits, immutable Observations, capture identities, work keys, and successful receipts. Add migrations and a version diagnostic. Run the core service without Monty first to isolate persistence errors.
+Implement vault initialization, item/history schema, guidance, single-operation transaction wrapper, typed reads, optimistic revision edits, immutable Observations, capture identities, work keys, and successful receipts. Initialize the current schema and report its version. Run the core service without Monty first to isolate persistence errors.
 
 Complete one real create/read/replay round trip through the Rust CLI and Monty callback before broadening features.
 

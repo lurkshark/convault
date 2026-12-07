@@ -103,9 +103,9 @@ Source acquisition checkpoints are a different contract: provider-opaque progres
 
 Do not prune change history initially. Future expired cursors must fail with `RESYNC_REQUIRED`. Time passing alone emits no semantic event; callers need timers or bounded polling for `review_after`, lease expiry, and `not_before`.
 
-## 5. Backup, migration, and recovery
+## 5. Backup and recovery
 
-Use SQLite's online backup API or a documented consistent snapshot operation, not a copy of the live main database that ignores its WAL. Store schema version and perform bounded transactional migrations with a backup first. [SQLite backup API](https://www.sqlite.org/backup.html)
+Use SQLite's online backup API or a documented consistent snapshot operation, not a copy of the live main database that ignores its WAL. Record the current schema version in SQLite. Open and restore only vaults with that version. [SQLite backup API](https://www.sqlite.org/backup.html)
 
 Restore is an administrative, quiesced operation: stop relevant workers/connections, restore the consistent snapshot, rotate the instance epoch, and revoke outstanding claims/checkpoints before reopening the vault. Preserve prior ownership and origin metadata as history. Old receipts may still describe historical operations; they cannot grant live ownership after restore.
 

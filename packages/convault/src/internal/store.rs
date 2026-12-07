@@ -78,23 +78,11 @@ impl Store {
     }
 
     fn open_database(path: &Path) -> Result<Self, VaultError> {
-        let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        // Check ownership and compatibility before a persistent change to journal mode.
-        let version = supported_schema(&db)?;
+        let db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        // Check the schema before making a persistent change to journal mode.
+        supported_schema(&db)?;
         configure_connection(&db)?;
-        if version < SCHEMA_VERSION {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // Another process may have upgraded the database while acquiring the lock.
-            let current = supported_schema(&tx)?;
-            if current < SCHEMA_VERSION {
-                recovery::prior_schema_backup(path, current)?;
-                migrate(&tx, current)?;
-            }
-            read_identity(&tx)?;
-            tx.commit()?;
-        } else {
-            read_identity(&db)?;
-        }
+        read_identity(&db)?;
         Ok(Self(db))
     }
 
@@ -138,7 +126,8 @@ fn create_database(vault: &Path, path: &Path) -> Result<(), VaultError> {
     configure_connection(&db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-    migrate(&tx, 0)?;
+    tx.execute_batch(include_str!("store/schema.sql"))?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     read_identity(&tx)?;
     tx.commit()?;
 
@@ -283,14 +272,14 @@ fn supported_schema(db: &Connection) -> Result<u32, VaultError> {
             "database is missing the context vault application ID",
         ));
     }
-    let version: i32 = pragma(db, "user_version")?;
-    if !(1..=SCHEMA_VERSION as i32).contains(&version) {
+    let version: i64 = pragma(db, "user_version")?;
+    if version != i64::from(SCHEMA_VERSION) {
         return Err(vault_error(
             VaultErrorKind::UnsupportedSchema,
-            format!("unsupported vault schema version {version}"),
+            format!("unsupported vault schema version {version}; expected {SCHEMA_VERSION}"),
         ));
     }
-    Ok(version as u32)
+    Ok(SCHEMA_VERSION)
 }
 
 fn read_identity(db: &Connection) -> Result<(String, String), VaultError> {
@@ -299,99 +288,6 @@ fn read_identity(db: &Connection) -> Result<(String, String), VaultError> {
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?)
-}
-
-fn migrate(tx: &rusqlite::Transaction<'_>, version: u32) -> Result<(), VaultError> {
-    if version < 1 {
-        tx.execute_batch(
-            "CREATE TABLE vault_metadata (
-                singleton INTEGER PRIMARY KEY,
-                vault_id TEXT NOT NULL,
-                instance_epoch TEXT NOT NULL
-            );
-            INSERT INTO vault_metadata VALUES (1, lower(hex(randomblob(16))), lower(hex(randomblob(16))));",
-        )?;
-        tx.pragma_update(None, "user_version", 1)?;
-    }
-    if version < 2 {
-        if tx.query_row("SELECT count(*) FROM vault_metadata", [], |row| {
-            row.get::<_, i64>(0)
-        })? != 1
-        {
-            return Err(vault_error(
-                VaultErrorKind::Other,
-                "vault metadata must contain exactly one row",
-            ));
-        }
-        // Enforce key 1 without replacing the table or affecting references to it.
-        tx.execute_batch(
-            "CREATE TRIGGER vault_metadata_singleton_insert
-                AFTER INSERT ON vault_metadata WHEN NEW.singleton <> 1
-                BEGIN SELECT RAISE(ABORT, 'vault metadata key must be 1'); END;
-            CREATE TRIGGER vault_metadata_singleton_update
-                AFTER UPDATE ON vault_metadata WHEN NEW.singleton <> 1
-                BEGIN SELECT RAISE(ABORT, 'vault metadata key must be 1'); END;",
-        )?;
-        tx.pragma_update(None, "user_version", 2)?;
-    }
-    if version < 3 {
-        capture::migrate(tx)?;
-        tx.pragma_update(None, "user_version", 3)?;
-    }
-    if version < 4 {
-        records::migrate(tx)?;
-        tx.pragma_update(None, "user_version", 4)?;
-    }
-    if version < 5 {
-        capture::migrate_associations(tx)?;
-        records::migrate_identities(tx)?;
-        tx.pragma_update(None, "user_version", 5)?;
-    }
-    if version < 6 {
-        capture::migrate_receipt_fingerprints(tx)?;
-        tx.pragma_update(None, "user_version", 6)?;
-    }
-    if version < 7 {
-        claims::migrate(tx)?;
-        tx.pragma_update(None, "user_version", 7)?;
-    }
-    if version < 8 {
-        claims::migrate_settlement(tx)?;
-        tx.pragma_update(None, "user_version", 8)?;
-    }
-    if version < 9 {
-        scans::migrate(tx)?;
-        tx.pragma_update(None, "user_version", 9)?;
-    }
-    if version < 10 {
-        reviews::migrate(tx)?;
-        tx.pragma_update(None, "user_version", 10)?;
-    }
-    if version < 11 {
-        changes::migrate(tx)?;
-        tx.pragma_update(None, "user_version", 11)?;
-    }
-    if version < 12 {
-        capture::migrate_batch_receipts(tx)?;
-        tx.pragma_update(None, "user_version", 12)?;
-    }
-    if version < 13 {
-        scripts::migrate(tx)?;
-        tx.pragma_update(None, "user_version", 13)?;
-    }
-    if version < 14 {
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS task_blocking_notes (
-                 event_seq INTEGER PRIMARY KEY REFERENCES vault_events (seq),
-                 note TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS task_state_events ON vault_events (id, seq DESC)
-                 WHERE subject_type = 'item' AND kind = 'task'
-                   AND change IN ('create', 'state_change');",
-        )?;
-        tx.pragma_update(None, "user_version", 14)?;
-    }
-    Ok(())
 }
 
 fn pragma<T: FromSql>(db: &Connection, name: &str) -> Result<T, VaultError> {

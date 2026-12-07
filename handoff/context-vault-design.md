@@ -801,9 +801,9 @@ Source acquisition checkpoints are a different contract: provider-opaque progres
 
 Do not prune change history initially. Future expired cursors must fail with `RESYNC_REQUIRED`. Time passing alone emits no semantic event; callers need timers or bounded polling for `review_after`, lease expiry, and `not_before`.
 
-## 5. Backup, migration, and recovery
+## 5. Backup and recovery
 
-Use SQLite's online backup API or a documented consistent snapshot operation, not a copy of the live main database that ignores its WAL. Store schema version and perform bounded transactional migrations with a backup first. [SQLite backup API](https://www.sqlite.org/backup.html)
+Use SQLite's online backup API or a documented consistent snapshot operation, not a copy of the live main database that ignores its WAL. Record the current schema version in SQLite. Open and restore only vaults with that version. [SQLite backup API](https://www.sqlite.org/backup.html)
 
 Restore is an administrative, quiesced operation: stop relevant workers/connections, restore the consistent snapshot, rotate the instance epoch, and revoke outstanding claims/checkpoints before reopening the vault. Preserve prior ownership and origin metadata as history. Old receipts may still describe historical operations; they cannot grant live ownership after restore.
 
@@ -947,7 +947,7 @@ Start with one Rust package containing a reusable library and the CLI binary. Us
 | Module | Responsibility |
 | --- | --- |
 | Domain | Six record kinds, revisions, validation, task state transitions, deduplication, guidance updates, and typed command results |
-| SQLite storage | Migrations, indexes, short transactions, atomic claims, idempotency receipts, historical revision access, and event metadata |
+| SQLite storage | Current schema, indexes, short transactions, atomic claims, idempotency receipts, historical revision access, and event metadata |
 | Runtime adapter | Plain-value conversion, `ctx` imports, stub delivery, suspension dispatch, limits, and worker lifecycle |
 | CLI | Vault selection, caller/session context, stdin and JSON argument handling, stable output, exit codes |
 | Scripts | Named Python source, description, parameters, and script revision; execution through the same runtime adapter |
@@ -1044,7 +1044,6 @@ Start with one Rust package and modules that separate concerns:
       store/         SQLite transactions, history, receipts, indexes, backup
       runtime/       Monty pool, host dispatch, envelopes, limits
       main.rs        vault selection, execution, script/run/admin commands
-    migrations/
     tests/           process-level integration and fixture workflows
 
 Split modules into crates only when a concrete build or reuse need warrants it. Prefer explicit Rust structs/enums for discriminated domain fields; validated JSON for bounded scope/optional metadata; SQL constraints for uniqueness, ownership, and references where practical. The SQLite and Monty adapters must not define divergent business rules.
@@ -1061,7 +1060,7 @@ This is the first empirical gate because the handoff environment could not compi
 
 ### M1 — Durable vault core
 
-Implement vault initialization, item/history schema, guidance, single-operation transaction wrapper, typed reads, optimistic revision edits, immutable Observations, capture identities, work keys, and successful receipts. Add migrations and a version diagnostic. Run the core service without Monty first to isolate persistence errors.
+Implement vault initialization, item/history schema, guidance, single-operation transaction wrapper, typed reads, optimistic revision edits, immutable Observations, capture identities, work keys, and successful receipts. Initialize the current schema and report its version. Run the core service without Monty first to isolate persistence errors.
 
 Complete one real create/read/replay round trip through the Rust CLI and Monty callback before broadening features.
 

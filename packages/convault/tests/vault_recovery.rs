@@ -132,7 +132,7 @@ fn state(
 }
 
 #[test]
-fn test_cv_038_keeps_committed_wal_pages_and_backs_up_the_prior_schema() {
+fn test_cv_038_keeps_committed_wal_pages_in_validated_backup() {
     let tmp = Temp::new();
     let source = tmp.0.join("source");
     let mut store = VaultStore::initialize(&source).unwrap();
@@ -181,32 +181,6 @@ fn test_cv_038_keeps_committed_wal_pages_and_backs_up_the_prior_schema() {
     let hash_bytes = fs::read(&output).unwrap();
     cli("backup", &source, Some(("--output", &output)), false);
     assert_eq!(fs::read(&output).unwrap(), hash_bytes);
-    drop(reader);
-    drop(store);
-
-    // No scripts exist. Dropping these two empty tables recreates the schema-12
-    // layout while preserving the committed domain rows, vault ID and epoch.
-    let downgraded = Connection::open(&db_path).unwrap();
-    downgraded
-        .execute_batch(
-            "DROP TABLE current_scripts; DROP TABLE script_history; PRAGMA user_version = 12;",
-        )
-        .unwrap();
-    drop(downgraded);
-    let upgraded = cli("info", &source, None, true);
-    assert!(upgraded["schema_version"].as_u64().unwrap() > 12);
-    let prior = source.join("vault.pre-migration-v12.sqlite3");
-    let prior = Connection::open_with_flags(prior, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let version: u32 = prior
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .unwrap();
-    let id: String = prior
-        .query_row("SELECT id FROM current_items", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(version, 12);
-    assert_eq!(id, goal["id"].as_str().unwrap());
-    let mut reopened = VaultStore::open(&source).unwrap();
-    assert_eq!(read(&mut reopened, &goal, true)["title"], "Wal committed");
 }
 
 #[test]
@@ -547,26 +521,22 @@ fn test_cv_039_cv_040_restores_exact_history_and_requires_two_explicit_work_deci
 }
 
 #[test]
-fn test_cv_038_keeps_prior_schema_snapshot_when_migration_fails() {
+fn test_cv_039_rejects_noncurrent_backups_without_publishing_a_vault() {
     let tmp = Temp::new();
-    let vault = tmp.0.join("vault");
-    drop(VaultStore::initialize(&vault).unwrap());
-    let database = vault.join("vault.sqlite3");
-    let source = Connection::open(&database).unwrap();
-    // Leave a table that migrating from schema 12 would attempt to create.
-    source.pragma_update(None, "user_version", 12).unwrap();
-    drop(source);
-    cli("info", &vault, None, false);
-    let backup = vault.join("vault.pre-migration-v12.sqlite3");
-    for path in [database, backup] {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let version: i64 = db
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .unwrap();
-        let integrity: String = db
-            .query_row("PRAGMA quick_check", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, 12);
-        assert_eq!(integrity, "ok");
+    let source = tmp.0.join("source");
+    let store = VaultStore::initialize(&source).unwrap();
+    let current = store.info().unwrap().schema_version;
+    for version in [current - 1, current + 1] {
+        let backup = tmp.0.join(format!("backup-{version}.sqlite3"));
+        store.backup(&backup).unwrap();
+        let db = Connection::open(&backup).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        let original = fs::read(&backup).unwrap();
+        let restored = tmp.0.join(format!("restored-{version}"));
+        let report = cli("restore", &restored, Some(("--from", &backup)), false);
+        assert_eq!(report["error"]["code"], "UNSUPPORTED_SCHEMA");
+        assert!(!restored.exists());
+        assert_eq!(fs::read(&backup).unwrap(), original);
     }
 }

@@ -10,22 +10,6 @@ use super::{
 };
 use crate::{VaultError, dispatch::read_envelope, limits::callback_reply_fits};
 
-pub(super) fn migrate(tx: &Transaction<'_>) -> Result<(), VaultError> {
-    tx.execute_batch(
-        "ALTER TABLE vault_metadata ADD COLUMN changes_cursor_key BLOB;
-         UPDATE vault_metadata SET changes_cursor_key = randomblob(32);
-         CREATE TABLE consumer_checkpoints (
-             consumer TEXT PRIMARY KEY NOT NULL,
-             filters TEXT NOT NULL,
-             processor_version TEXT NOT NULL,
-             version INTEGER NOT NULL CHECK (version > 0),
-             cursor TEXT NOT NULL,
-             position INTEGER NOT NULL CHECK (position >= 0)
-         );",
-    )?;
-    Ok(())
-}
-
 pub(crate) struct CheckpointDefinition {
     pub consumer: String,
     pub filters: Map<String, Value>,
