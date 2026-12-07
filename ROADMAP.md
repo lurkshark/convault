@@ -33,7 +33,7 @@ a second public interface. [Workspace design](handoff/docs/07-implementation-and
 | --- | --- | --- | --- |
 | Runtime | M0 | Worker discovery, fresh sessions, typed `ctx` stubs, value limits, dispatch and execution outcomes | A narrow host-operation interface supplied at invocation, initially a fixture |
 | Domain | M1 | Six item kinds, canonical intent, exact refs, capabilities, relationships and transition rules | Pure Rust values and an explicit clock value |
-| Store | M1 | Vault identity/epoch, migrations, SQLite connections, history, receipts, claims, feeds, coherent reads and backup/restore | Domain validation using state read within the operation's transaction |
+| Store | M1 | Vault identity/epoch, schema, SQLite connections, history, receipts, claims, feeds, coherent reads and backup/restore | Domain validation using state read within the operation's transaction |
 | CLI | M0 probe, M1 product | Select vault/actor/grants, bind inputs, wire runtime to store, return envelopes and exit status, expose admin commands | Runtime, store, and later the file adapter |
 | Files | M4 | Stable virtual paths, bounded Markdown rendering, export manifests and deliberate ingestion mapping | Store snapshots and ordinary authorized operations |
 
@@ -95,7 +95,7 @@ session successfully. Fixture callbacks are sufficient for this gate.
 
 ## M1. Durable vault core
 
-1. Implement local initialization, reopen, schema version and migrations. Check
+1. Implement local initialization, reopen and current schema validation. Check
    the linked SQLite build against the handoff's WAL fix requirement. Verify
    WAL, FULL synchronization, foreign keys and bounded busy handling on real
    connections.
@@ -183,7 +183,7 @@ through the same fresh-session path. Produce bounded Markdown packs from one
 watermark. Resolve exact refs or mark their omission. Ingest selected content
 through ordinary operations with local attribution and explicit policy adoption.
 
-Implement WAL-aware backup, backup-before-migration, and quiesced restore with
+Implement WAL-aware backup and quiesced restore with
 epoch rotation. Hold every unfinished Goal paused and every unfinished Task
 blocked, including work that was ready at backup. Require separate reconciliation
 of both before claiming. Package the CLI with a matching worker or support an

@@ -432,7 +432,7 @@ The CV-008/009 evals stopped the host after staging a transaction and again afte
 | CV-012 | Adding a second Source to `obs_58c19fba8d24fb2341e0524094813a06@1` produced one `source_observation` event at sequence 9. Repeating the acquisition returned the same capture and a receipt with no new sequence. The second Source's item query found it. Changing selector or provider version created distinct captures. Conflicting versioned bytes returned `CAPTURE_CONFLICT` with the existing ref. With no provider version the byte hash distinguished LF from CRLF. |
 | CV-013 | Recreating a cancelled Goal with its original work key returned the same terminal record. Schema 5 also found the original schema 3 capture and the edited schema 4 Goal under new request IDs. An original request replay still returned revision 1, while business-key reuse returned current revision 2. |
 
-[Six-kind and grant evals](packages/convault/tests/versioned_records.rs) · [Process races](packages/convault/tests/support/identity_race.rs) · [Migration and historical receipts](packages/convault/tests/support/prior_identities.rs)
+[Six-kind and grant evals](packages/convault/tests/versioned_records.rs) · [Process races](packages/convault/tests/support/identity_race.rs) · [Historical migration evidence](changes/archive/0010-converge-vault-identities.md)
 
 ### Final verification
 

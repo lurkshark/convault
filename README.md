@@ -196,7 +196,8 @@ cv ingest --vault "$work_dir/destination" --actor importer --allow work \
 
 For Observation ingestion the args file supplies `title`, `request_id`
 and normal Observation `fields`. The selected file supplies the body.
-Use `cv backup` and `cv restore` for operational recovery.
+Use `cv backup` and `cv restore` for operational recovery. Convault opens
+and restores vaults with the current SQLite schema version.
 
 ```sh
 cv backup --vault "$work_dir/vault" --output "$work_dir/backup.sqlite3"
