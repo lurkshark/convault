@@ -33,7 +33,7 @@ A Rust caller MUST be able to supply the two fixture operations for one invocati
 Independent processes initializing and reopening a local vault MUST observe the same durable identity, epoch and supported schema version. Another vault receives distinct identities. Initialization and supported schema upgrades are atomic, preserve existing data on reopen and refuse an unknown or newer schema. Every real store connection MUST use and verify WAL, FULL synchronization, enabled foreign keys and a positive bounded busy timeout on linked SQLite containing the documented WAL-reset fix. A lock that outlasts the bound yields a distinguishable busy failure.
 
 ### CV-008
-A checked guest MUST be able to create an Observation and recover its exact ref, item and successful receipt across independent CLI processes through get_item, get_receipt or retry. Validate the bound actor, grants, plain arguments and request ID on the host. Atomically commit current state, exact history, semantic events and the actor-scoped receipt. Match requests by operation and canonical validated semantic arguments before stale-state checks. Return the original value and replay flag for a match and IDEMPOTENCY_CONFLICT for a mismatch. Deny unauthorized replay or receipt inspection. Ordinary guest computation holds no database transaction.
+A checked guest MUST be able to create an Observation and recover its exact ref, item and successful receipt through `get_item`, `get_receipt` or retry across CLI processes. Validate the host-bound actor, grants, plain arguments and request ID. Atomically commit current state, exact history, semantic events and the actor-scoped receipt. Match the operation and canonical validated semantic arguments before stale-state checks. Return the original value and replay flag on matching retries and `IDEMPOTENCY_CONFLICT` on mismatches. Deny unauthorized replay. `get_receipt` requires `read` and the grant of the original operation. Ordinary guest computation holds no database transaction.
 
 ### CV-009
 A rollback before commit MUST leave none of the mutation durable. Lost reply after dispatch MUST report unknown with the unresolved request ID and allow recovery by the same actor, operation, key and arguments. A later guest exception MUST preserve earlier confirmed receipts and committed items. Domain error envelopes, known noncommit, known commits and execution failures are distinguishable.
@@ -96,7 +96,7 @@ Source scan reports MUST distinguish complete, partial and unavailable coverage.
 A planner MUST be able to record and retrieve immutable decisions scoped to the exact Concern, considered inputs and resulting Goals. A deferred reminder becomes due by time alone and clears only upon explicit same-Concern supersession. Historical decisions stay discoverable. Review bookkeeping never changes the semantic feed.
 
 ### CV-029
-Filtered changes MUST advance by scanned position through an immutable fixed window. Only a checkpoint cursor may acknowledge a position for its bound consumer, filters and epoch. A CAS write stores that position and a subsequent poll opens a fresh window. Reads, receipts and acknowledgements emit no events.
+Filtered changes MUST advance by scanned position through a fixed, immutable window. Only a checkpoint cursor may acknowledge a position for its bound consumer, filters and epoch. A compare-and-swap write stores that position and the next poll opens a fresh window. `put_checkpoint` returns `CHECKPOINT_CONFLICT` for a stale expected version and `DEFINITION_CHANGED` for a filter or processor mismatch without an explicit reset. Reads, receipts and acknowledgements emit no events.
 
 ### CV-030
 apply_batch MUST atomically commit its allowed commands and one outer receipt or roll back every child and sequence. Typed markers can reference only earlier named results. Authorization and domain checks apply to each child. Matching retries recover the entire ordered outcome. Known batch receipts retain the same inclusive event range in the Rust and CLI execution reports as in the callback and receipt lookup, including after later guest failure.
@@ -111,10 +111,10 @@ Read-authorized file views MUST expose stable item paths, exact historical revis
 Read-authorized lexical search MUST return bounded current exact references and excerpts, support kind filtering and disclose truncated excerpts and additional results.
 
 ### CV-034
-Saved scripts MUST have immutable source revisions, compare-and-swap edits, reserved builtins, bounded discovery, and a declaration of capabilities no greater than those of the work-authorized save invocation.
+Saved scripts MUST have immutable source revisions, compare-and-swap edits, reserved builtins, bounded discovery, and a declaration of capabilities no greater than those of the work-authorized save invocation. `save_script` rejects any supplied argument schema outside the [supported subset](../../handoff/contracts/README.md#saved-script-argument-schemas) with `VALIDATION_ERROR`.
 
 ### CV-035
-An explicit named invocation MUST resolve one revision, report it after resolution, validate bound args, and run in the ordinary fresh session with the intersection of caller grants and script ceiling. Catalog reads and saves do not execute source.
+An explicit named invocation MUST resolve one revision, report it after resolution, validate bound args, and run in the ordinary fresh session with the intersection of caller grants and script ceiling. Arguments that fail the saved schema return `VALIDATION_ERROR` before guest execution. Catalog reads and saves do not execute source.
 
 ### CV-036
 Knowledge export MUST publish a bounded manifest and readable files from one committed watermark with origin, hashes and exact-reference coverage. Missing historical references remain visible with their exact revisions. Files exclude operational secrets.
@@ -186,15 +186,11 @@ The installed CLI MUST offer successful, offline help on stdout for its overview
 
 - initialize-local-vault: `VaultStore::info` returns typed identity, schema version, linked SQLite version, and the effective settings read from its connection. Both CLI commands report the same fields as a JSON object with settings under `connection`, and lock timeouts return `VaultErrorKind::Busy` in Rust or a nonzero exit with `error.code` set to `BUSY` in the CLI's JSON diagnostic on stderr. The per-connection busy timeout is positive and at most 5,000 ms.
 
-- initialize-local-vault: The database is `vault.sqlite3`, marked with SQLite application ID `0x43564c54` (`CVLT`), and `user_version` records its schema version. Version 1 stores `vault_id` and `instance_epoch` in `vault_metadata` at singleton key `1`; current version 2 enforces the singleton constraint and preserves those values when upgrading.
-
 - replay-durable-capture: `cv exec --worker /absolute/path` takes precedence over `MONTY_BINARY`. The initial capture migration is schema version 3.
 
 - replay-durable-capture: `VaultStore::execute` runs a checked program with plain JSON args, actor, independent grants and limits. Its host-only fault option targets a request ID and stops execution either after staging all writes before commit or after commit before acknowledgment.
 
 - replay-durable-capture: `cv exec` writes the execution report as JSON on stdout. It carries `execution_id`, `prints`, `receipts` and `unresolved_request_ids`; a `completed` report includes `value` and exits successfully, while `failed`, `not_committed` and `unknown` include an `error` and exit nonzero. Invalid actor or grant bindings report `VALIDATION_ERROR` and rejected checked programs report `TYPING_ERROR`.
-
-- replay-durable-capture: `get_receipt` requires both read and the grant of the original operation. It returns the stored mutation value and its original receipt in the read envelope's `value` as `{value, receipt}`; absent keys in the caller's scope return `NOT_FOUND`.
 
 - replay-durable-capture: An actor that is empty or consists only of whitespace, and an empty mutation request ID, are invalid.
 
@@ -288,8 +284,6 @@ guidance flag compares the current and claim-time guidance revisions.
 
 - record-concern-reviews: Review pages follow insertion order. Continuation cursors are bound to the vault epoch and the query filters, with equivalent UTC cutoff spellings sharing the same scope.
 
-- checkpoint-filtered-changes: A stale expected checkpoint version returns `CHECKPOINT_CONFLICT`. A filter or processor mismatch without a reset returns `DEFINITION_CHANGED`.
-
 - checkpoint-filtered-changes: Invalid cursor scope, purpose, or position returns `VALIDATION_ERROR`. Rewinding requires a nonblank reset reason and an explicit checkpoint cursor. A valid legacy unfiltered checkpoint cursor can acknowledge an unfiltered consumer.
 
 - checkpoint-filtered-changes: An explicit `after_seq` beyond the current high water returns `VALIDATION_ERROR`.
@@ -330,10 +324,6 @@ guidance flag compares the current and claim-time guidance revisions.
 
 - save-and-run-scripts: The virtual file adapter lists `/scripts/index.md` and `/scripts/<alias>.py` under `/scripts/*` and links the scripts index from `/index.md`. A source path returns the exact Python text and its revision through the ordinary `read_text` slice envelope.
 
-- save-and-run-scripts: A supplied `args_schema` must be a JSON Schema object with root `type: "object"`, at most 8 KiB in compact UTF-8 JSON and at most eight nested schema levels below the root. Each schema node has one `type` from `null`, `boolean`, `integer` (signed 64-bit), `string`, `array`, or `object`. Object nodes may use `properties` (named child schemas), `required` (distinct declared names), and boolean `additionalProperties` (default true). Array nodes use `items` (one child schema). Reject every other keyword or shape at save with `VALIDATION_ERROR`.
-
-- save-and-run-scripts: An omitted or null schema accepts the same plain bound values as inline execution. A schema mismatch returns `VALIDATION_ERROR` before Python starts.
-
 - save-and-run-scripts: A resolved `cv run` reports top-level `alias` and `revision`, including after argument validation, worker selection, typing, or guest failure. An unresolved alias or revision returns `NOT_FOUND` without reporting a resolved revision.
 
 - exchange-markdown-knowledge: The export request accepts `items`, `history_budget`, optional `guidance_revision` and optional `scripts` with alias and exact revision. Exported Markdown uses the same frontmatter as virtual reads. References omitted by the expansion budget are named in the manifest and in the referring document's generated metadata.
@@ -357,3 +347,5 @@ guidance flag compares the current and claim-time guidance revisions.
 - coordination-brief: `coordinator.brief` exposes Sources, Goals with work previews, Concerns, and due reviews as selectable sections. A page selects up to two entries in each section and up to three profiles per Goal. Guidance is mandatory in every selection. Source and profile offsets are separate from vault list cursors.
 
 - coordination-brief: `peek_next_task(summary=True)` returns an optional compact candidate, the exact Goal ref when known and the host check time. `list_items`, `list_reviews` and `read_guidance` expose the check time when requested with `with_check_time=True`.
+
+- formalize-interface-guarantees: The vault database is `vault.sqlite3` with SQLite application ID `0x43564c54` (`CVLT`) and the schema version in `user_version`. Schema version 1 stored `vault_id` and `instance_epoch` in `vault_metadata` at singleton key `1`. The v1-to-v2 migration enforced the singleton constraint and preserved both values.
